@@ -320,7 +320,7 @@ export function textBubbleGroups(texts, whenFn = defaultWhen, dayFn = defaultDay
 export const CAPTURE_STATE_LABELS = {
   fresh: 'Fresh',
   behind: 'Behind',
-  silent: 'Not coming in',
+  silent: 'Not checking in',
   no_permission: 'No permission',
   held_back: 'Held back',
   off: 'Off',
@@ -333,8 +333,7 @@ function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-// Explain one entry of `capture_status` in plain words, keeping check-in time,
-// unsent queue and newest kept text separate.
+// Explain one entry of `capture_status`, keeping check-in and intake separate.
 export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen) {
   const meta = lineMap.get(entry.line);
   const label = meta?.label ?? entry.line;
@@ -344,6 +343,8 @@ export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen
   const attention = ATTENTION_STATES.has(state);
   const lastTryAt = entry.last_try?.at ? whenFn(entry.last_try.at) : null;
   const lastCompleteAt = entry.last_check_in?.at ? whenFn(entry.last_check_in.at) : null;
+  const textFeed = entry.feeds?.texts;
+  const callFeed = entry.feeds?.calls;
   const storedTextAt = entry.stored_text_at ? whenFn(entry.stored_text_at) : null;
   const reportedTextAt = entry.newest_text_at ? whenFn(entry.newest_text_at) : null;
 
@@ -360,15 +361,15 @@ export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen
     const oldest = entry.oldest_unsent_at ? `, oldest from ${whenFn(entry.oldest_unsent_at)}` : '';
     explanation = `${label} is behind: ${plural(count, 'item', 'items')} left to send${oldest}.`;
   } else if (state === 'silent') {
-    short = 'texts not coming in';
+    short = 'not checking in';
     explanation = lastTryAt
-      ? `Texts are not coming in on ${label}. The device last checked in ${lastTryAt}.`
-      : `Texts are not coming in on ${label}. The device has not checked in yet.`;
+      ? `${label} has not checked in since ${lastTryAt}.`
+      : `${label} has not checked in yet.`;
   } else if (state === 'no_permission') {
     short = 'no permission';
     const missing = [
-      entry.sms_permission === false ? 'SMS' : null,
-      entry.call_log_permission === false ? 'call log' : null,
+      textFeed !== false && entry.sms_permission === false ? 'SMS' : null,
+      callFeed !== false && entry.call_log_permission === false ? 'call log' : null,
     ].filter(Boolean);
     const what = missing.length > 0 ? `${missing.join(' and ')} permission` : 'a required permission';
     explanation = `${label} lost ${what} on the phone. Allow it in the phone app to resume capture.`;
@@ -408,22 +409,28 @@ export function captureLineInfo(entry, lineMap = new Map(), whenFn = defaultWhen
   const checkInText = `${checkInParts.join(' · ')}.`;
 
   const newestParts = [];
-  newestParts.push(storedTextAt ? `Newest kept text: ${storedTextAt}` : 'Newest kept text: none');
-  if (reportedTextAt) {
-    newestParts.push(`Device newest text: ${reportedTextAt}`);
+  const feeds = [textFeed === true ? 'Texts' : null, callFeed === true ? 'Calls and voicemail' : null].filter(Boolean);
+  if (feeds.length > 0) newestParts.push(`Feeds: ${feeds.join(', ')}`);
+  if (textFeed === true || (textFeed === undefined && (storedTextAt || reportedTextAt))) {
+    newestParts.push(storedTextAt ? `Newest kept text: ${storedTextAt}` : 'Newest kept text: none');
+    if (reportedTextAt) newestParts.push(`Device newest text: ${reportedTextAt}`);
+  }
+  if (callFeed === true || (callFeed === undefined && (entry.stored_call_at || entry.newest_call_at))) {
+    newestParts.push(entry.stored_call_at ? `Newest kept call or voicemail: ${whenFn(entry.stored_call_at)}` : 'Newest kept call or voicemail: none');
+    if (entry.newest_call_at) newestParts.push(`Device newest call or voicemail: ${whenFn(entry.newest_call_at)}`);
   }
   if (typeof entry.repaired === 'number' && entry.repaired > 0) {
-    newestParts.push(`Caught up: ${plural(entry.repaired, 'text', 'texts')}`);
+    newestParts.push(`Caught up: ${plural(entry.repaired, 'item', 'items')}`);
   }
   if (entry.app_version) {
     newestParts.push(`App ${entry.app_version}`);
   }
-  const newestText = `${newestParts.join(' · ')}.`;
+  const newestText = newestParts.length > 0 ? `${newestParts.join(' · ')}.` : '';
 
   const lines = [
     { kind: attention ? 'capture-attention' : 'capture', text: explanation },
     { kind: 'capture-meta', text: checkInText },
-    { kind: 'capture-meta', text: newestText },
+    ...(newestText === '' ? [] : [{ kind: 'capture-meta', text: newestText }]),
   ];
 
   return {
@@ -458,7 +465,8 @@ export function captureHealthSummary(captureStatus, lineMap = new Map(), selecte
     };
   }
   const all = Array.isArray(captureStatus.lines) ? captureStatus.lines : [];
-  const scoped = selectedLine !== '' ? all.filter((entry) => entry.line === selectedLine) : all;
+  const scoped = all.filter((entry) =>
+    (selectedLine === '' || entry.line === selectedLine) && entry.feeds?.texts !== false);
   if (scoped.length === 0) {
     return null;
   }

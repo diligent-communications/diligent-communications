@@ -1,14 +1,18 @@
 import { accessOperations } from '../../access/src/operations.ts';
 import { briefOperations } from '../../brief/src/operations.ts';
 import { connectionsOperations } from '../../connections/src/operations.ts';
+import { agentMailOperations } from '../../effects/src/agent-mail.ts';
 import { calendarOperations } from '../../effects/src/calendar.ts';
 import { draftOperations } from '../../effects/src/drafts.ts';
 import { githubIssueOperations } from '../../effects/src/github-issues.ts';
 import { preparedOperations } from '../../effects/src/prepared.ts';
 import { sendOperations } from '../../effects/src/send.ts';
+import { smsOperations } from '../../effects/src/sms.ts';
+import { smsPreviewOperation } from '../../effects/src/sms-preview.ts';
 import { linksOperations } from '../../links/src/links.ts';
 import { projectLinkOperations } from '../../links/src/projects.ts';
 import { suggestionOperations } from '../../people/src/contact-suggestions.ts';
+import { googleContactsOperations } from '../../people/src/google-contacts.ts';
 import { peopleOperations } from '../../people/src/people.ts';
 import { plansOperations } from '../../plans/src/operations.ts';
 import { sortingOperations } from '../../sorting/src/operations.ts';
@@ -27,12 +31,16 @@ export const operationList: readonly Operation[] = [
   ...projectLinkOperations,
   ...peopleOperations,
   ...suggestionOperations,
+  ...googleContactsOperations,
   ...plansOperations,
   ...sortingOperations,
   ...connectionsOperations,
   ...sourcesOperations,
   ...draftOperations,
   ...sendOperations,
+  ...smsOperations,
+  smsPreviewOperation,
+  ...agentMailOperations,
   ...preparedOperations,
   ...calendarOperations,
   ...githubIssueOperations,

@@ -67,7 +67,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 - `password_set` with the current password writes only if that is still the password and the caller's session still stands. If the session was ended meanwhile it answers `not_signed_in`.
 - `agent_set` lands while the person's session still stands and the agent's level, switch and token fingerprint are as read. It writes only the given fields and the new fingerprint on a grant. The answer says how the agent was left.
 
-**Act.** Settings calls this level “Act for you.” The person's signed-in session gives or takes it through `agent_set`. Signing in is enough. Raising an agent to Act replaces its token in the same landing as the level and the `act_granted` activity line. The old token fails on its next request. A repeat of the grant returns the kept answer without the token. Lowering an agent keeps its token at the lower level from its next request and records `act_removed`. Act has no time or inactivity limit. An ordinary signed-in password change preserves agent levels.
+**Act.** Settings calls this level “Act for you.” The person's signed-in session gives or takes it through `agent_set`. Signing in is enough. Raising an agent to Act replaces its token in the same landing as the level and the `act_granted` activity line. The old token fails on its next request. A repeat of the grant returns the kept answer without the token. Lowering an agent keeps its token at the lower level and records `act_removed`. A call that requires Act also checks the agent, token, switch and level in the same landing as the work or exact replay. Act has no time or inactivity limit. An ordinary signed-in password change preserves agent levels.
 
 **Sessions.** The password is typed once per device. A session ends at `sign_out` on that device, at a password change or reset as above, or by itself after 90 days without use (a proposal). Using it starts the 90 days again.
 
@@ -104,7 +104,7 @@ The lock stops new sign-ins only: a device that is already signed in keeps worki
 | `sign_out` ends that device's session and no other | "sign_out ends the session on that device" |
 | A session ends by itself when unused | "a session ends by itself" |
 | A caller with no sign-in may call `sign_in`, `password_set`, `account_connect_finish` and `capture_pair_finish` only | "a caller with no sign-in" |
-| Act reaches the same operations as Prepare on every way in, including being refused agent management | [cli](../cli/CONTEXT.md)'s `test/bridge.test.ts`, "Read, Prepare and Act meet the same operation floors on each way in" |
+| Each agent level reaches the same catalog entries on every way in. Agent management requires the owner's session | [cli](../cli/CONTEXT.md)'s `test/bridge.test.ts`, "Read, Prepare and Act meet the same operation floors on each way in" |
 | A switched-off agent is refused on its very next call, on every operation and on the agent connection, and switching it off erases nothing | "a switched-off agent is refused everything" |
 | The Act grant rotates the token once. A repeat never shows it, and a demotion keeps it at the lower level | "only an explicit grant rotates the token" and [store](../store/CONTEXT.md)'s secret check |
 

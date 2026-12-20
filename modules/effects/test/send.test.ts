@@ -2522,7 +2522,7 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   assert.doesNotMatch(await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8'), /"queues"|"durable_objects"|"workflows"/);
   const send = await code('modules/effects/src/send.ts');
   assert.doesNotMatch(send, /setTimeout|setInterval|waitUntil|\bretry|\bfor\s*\(|\bwhile\s*\(|\.forEach\(/i);
-  assert.equal(send.split('.ask({ call:').length - 1, 7, 'the Sent search, three draft reads, one send, one trial header read and one withdrawal delete');
+  assert.equal(send.split('.ask({ call:').length - 1, 11, 'the Sent search, five draft reads, one guarded original read, two send transports, one trial header read and one withdrawal delete');
   // No clock decides anything about a claim: the send's own file compares no time.
   assert.doesNotMatch(send, /Date\.now\(\)|getTime\(\)|Date\.parse|HOLD_LAPSE_MS|_at\s*[<>]/);
   // Once the claim is written, mail_send can never return any result it names
@@ -2684,7 +2684,7 @@ test('the Gmail ID upgrade preserves rows from before and after cancellation, ro
     ).bind(account, draft, state, 'request-0001', 'v-1', id, now,
       state === 'open' ? null : now, state === 'not_sent' ? 'refused' : null, state === 'withdrawn' ? now : null,
       state === 'withdrawn' ? now : null, state === 'sent' ? 'sent-1' : null, state === 'sent' ? 'thread-1' : null).run();
-    const read = () => store.rows('SELECT * FROM effects_send_claims ORDER BY draft');
+    const read = () => store.rows<Record<string, unknown>>('SELECT * FROM effects_send_claims ORDER BY draft');
     const steps = () => store.rows("SELECT step FROM store_upgrades WHERE part = 'effects' ORDER BY step");
 
     if (previousStep > 0) {
@@ -2710,8 +2710,8 @@ test('the Gmail ID upgrade preserves rows from before and after cancellation, ro
     }
     await openStore(db, [effectsTables]);
     await openStore(db, [effectsTables]);
-    assert.deepEqual(await steps(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((step) => ({ step })));
-    assert.deepEqual(await read(), before);
+    assert.deepEqual(await steps(), effectsTables.steps.map((_, index) => ({ step: index + 1 })));
+    assert.deepEqual(await read(), before.map((row) => ({ ...row, transport: 'draft', reply_parent: null })));
     await insertClaim('r-new', 'open', gmailId);
     await insertClaim('r-at-bound', 'open', gmailMessageIdOfLength(200));
     await assert.rejects(insertClaim('r-past-bound', 'open', gmailMessageIdOfLength(201)), /SQLITE_CONSTRAINT/);
@@ -2739,8 +2739,10 @@ test('the cancel upgrade preserves every earlier state and its fields', async (t
   }
   const read = () => older.store.rows('SELECT * FROM effects_send_claims ORDER BY draft');
   const before = await read();
-  const upgraded = await openStore(older.database as unknown as D1Database, [{ ...effectsTables, steps: effectsTables.steps.slice(0, 6) }]);
+  const database = older.database as unknown as D1Database;
+  await openStore(database, [{ ...effectsTables, steps: effectsTables.steps.slice(0, 6) }]);
   assert.deepEqual(await read(), before);
+  const upgraded = await openStore(database, [effectsTables]);
   assert.equal((await older.runOn(upgraded)(you, 'send_cancel', { account, draft: 'new-draft' })).result, 'cancelled');
   assert.deepEqual(await upgraded.rows("SELECT state FROM effects_send_claims WHERE draft = 'new-draft'"), [{ state: 'cancelled' }]);
 });
@@ -2757,9 +2759,29 @@ test('an install made before this slice gains the table when its database is nex
   assert.deepEqual(await tables(), []);
   // The next request opens the database, which applies the effects steps.
   await openStore(older.database as unknown as D1Database, PART_TABLES);
-  assert.deepEqual(await tables(), ['effects_calendar_claims', 'effects_calendar_proposals', 'effects_github_issues', 'effects_github_requests', 'effects_prepared_replies', 'effects_send_claims']);
+  assert.deepEqual(await tables(), [
+    'effects_agent_mail_approvals',
+    'effects_agent_mail_policies',
+    'effects_calendar_claims',
+    'effects_calendar_proposals',
+    'effects_github_comment_attempts',
+    'effects_github_comments',
+    'effects_github_issues',
+    'effects_github_requests',
+    'effects_prepared_replies',
+    'effects_reply_recovery',
+    'effects_reply_saves',
+    'effects_send_claims',
+    'effects_sms_attempts',
+    'effects_sms_held_receipts',
+    'effects_sms_history',
+    'effects_sms_outbox',
+    'effects_sms_replacements',
+    'effects_sms_seq',
+  ]);
   const sent = await older.run(you, 'mail_send', { account, draft: saved.draft, version: saved.version });
   assert.equal(sent.result, 'sent');
+  assert.deepEqual((await older.database.prepare('SELECT receipt FROM effects_reply_recovery').all()).results, []);
   assert.equal(older.gmail.mailbox(sub).sent.length, 1);
   assert.equal(older.gmail.calls.filter(isSend).length, 1);
 });

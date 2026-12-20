@@ -11,7 +11,7 @@ export const connectionsOperations: readonly Operation[] = [
     name: 'account_connect_start',
     part: 'connections',
     meaning:
-      "Begin connecting a Gmail mailbox, or signing one in again, or, with grant calendar, granting a connected account's calendar on its own. Returns Google's own permission page. For a mailbox it asks which account this is and its address, and to read, organise and draft mail. Only the owner's Discard can permanently delete an unsent draft.",
+      "Begin connecting a Gmail mailbox, signing one in again, granting a connected account's calendar, or connecting read-only Google Contacts. Returns Google's own permission page. For a mailbox it asks which account this is and its address, and to read, organise and draft mail. Only the owner's Discard can permanently delete an unsent draft.",
     level: 'you',
     // It keeps a one-time value. It takes no request ID, because its answer
     // carries that value and its input a secret, and a kept answer would hold
@@ -30,9 +30,9 @@ export const connectionsOperations: readonly Operation[] = [
       client_secret: { kind: 'text', meaning: "The client secret of the person's own Google set-up.", required: false, max: 200, secret: true },
       grant: {
         kind: 'choice',
-        meaning: "calendar asks, for the connected account given as account, only for permission to add events to its own calendar, apart from its mail permission. Takes no label, client_id or client_secret.",
+        meaning: "calendar takes only account. contacts takes only client_id and client_secret from a dedicated Google Contacts set-up.",
         required: false,
-        choices: ['calendar'],
+        choices: ['calendar', 'contacts'],
       },
     },
     results: {
@@ -56,8 +56,29 @@ export const connectionsOperations: readonly Operation[] = [
     },
     results: {
       connected: 'The mailbox is connected.',
+      contacts_connected: 'Google Contacts is connected for read-only previews.',
       refused: 'The return was refused, and nothing was kept from it.',
     },
+  },
+  {
+    name: 'contacts_status',
+    part: 'connections',
+    meaning: 'Show the saved read-only Google Contacts connection, without contacting Google.',
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: {},
+    results: { contacts_ready: 'The saved Contacts account address.', not_granted: 'No Contacts sign-in is saved.', not_reachable: 'The saved Contacts sign-in could not be opened.' },
+  },
+  {
+    name: 'contacts_disconnect',
+    part: 'connections',
+    meaning: 'Erase the saved Contacts sign-in and cancel any pending Contacts connection on this install.',
+    level: 'you',
+    changes: true,
+    request_id: false,
+    input: {},
+    results: { contacts_disconnected: 'The saved Contacts sign-in was erased. Suggestions and decisions stay.' },
   },
   {
     name: 'account_list',

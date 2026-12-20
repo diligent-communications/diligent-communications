@@ -1190,6 +1190,25 @@ body:has(> .status-bar:not([hidden])) > .notice-stack {
   grid-column: 1 / -1;
 }
 
+[data-google-contacts] {
+  overflow-wrap: anywhere;
+}
+
+.contacts-preview-list {
+  list-style: none;
+  padding: 0;
+  margin-block: var(--base-size-8);
+}
+
+.contacts-preview-list li {
+  padding-block: var(--base-size-8);
+  border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+.contacts-preview-list .settings-description {
+  display: block;
+}
+
 details.op > summary,
 .settings-more > summary,
 details.setup-again > summary {
@@ -3035,6 +3054,26 @@ main > section[data-view="texts"] {
 
 [data-github-status]:empty {
   display: none;
+}
+
+[data-github-sync] li {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+[data-github-sync] dd {
+  margin-inline-start: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#github-issue form > .agent-dialog-actions,
+[data-github-issue-buttons] {
+  flex-wrap: wrap;
+}
+
+[data-github-issue-buttons] {
+  justify-content: start;
 }
 
 .row-next,

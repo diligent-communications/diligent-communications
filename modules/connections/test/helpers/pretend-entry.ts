@@ -12,6 +12,7 @@
 // be given swaps one for the other.
 import { RETURN_PATH } from '../../../host/src/addresses.ts';
 import { program } from '../../../host/src/worker.ts';
+import { REPLY_CLOCK } from '../../../effects/src/reply-recovery.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { HOME, MAILS, WORK, bodyOf, senderOf, subjectOf } from '../../../sources/test/helpers/pretend-mails.ts';
 import { GMAIL_BODY_LIMIT } from '../../src/google.ts';
@@ -19,7 +20,51 @@ import { NATIVE_DRAFT_SHAPES, WORDS, addNativeDraft, pretendGmail } from './pret
 import type { PretendMailbox } from './pretend-gmail.ts';
 import { PRETEND_ACCOUNTS, PRETEND_PAGE, pretendGoogle, pretendPage } from './pretend-google.ts';
 
-const gmail = pretendGmail({ minimal: 'everything', fields: 'ignored' });
+let loseCopyReply = false;
+let copyHold: { stage: 'read' | 'send'; reached: boolean; released: boolean } | null = null;
+let nextReplySave: 'gone' | 'refused' | 'late' | null = null;
+let joinedReads: { path: string; format: string | null }[] | null = null;
+
+// Each fake request polls its own timer so no Worker request awaits another
+// request's IO objects.
+async function waitForCopy(condition: () => boolean): Promise<boolean> {
+  const until = Date.now() + 7_000;
+  while (!condition()) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+const gmail = pretendGmail({
+  minimal: 'everything',
+  fields: 'ignored',
+  async behave(request, url) {
+    if (joinedReads !== null && request.method === 'GET' && /\/(messages|threads)\/[^/]+$/.test(url.pathname)) {
+      joinedReads.push({ path: url.pathname, format: url.searchParams.get('format') });
+    }
+    if (nextReplySave === 'gone' && request.method === 'GET' && url.searchParams.getAll('metadataHeaders').includes('References')) {
+      nextReplySave = null;
+      return { status: 404, body: { error: { code: 404 } } };
+    }
+    if (nextReplySave !== null && nextReplySave !== 'gone' && request.method === 'POST' && url.pathname.endsWith('/drafts')) {
+      const result = nextReplySave;
+      nextReplySave = null;
+      return result === 'late' ? 'late' : { status: 400, body: { error: { code: 400 } } };
+    }
+    const reading = request.method === 'GET' && url.searchParams.get('format') === 'raw' && /\/drafts\/[^/]+$/.test(url.pathname);
+    const sending = request.method === 'POST' && /\/(?:messages|drafts)\/send$/.test(url.pathname);
+    if (copyHold !== null && (copyHold.stage === 'read' ? reading : sending)) {
+      const held = copyHold;
+      held.reached = true;
+      if (!await waitForCopy(() => held.released)) throw new Error('The simulated draft copy request was not released.');
+    }
+    if (loseCopyReply && sending) {
+      loseCopyReply = false;
+      return { status: 503, sendBeforeAnswer: true };
+    }
+    return 'answer';
+  },
+});
 
 // The runtime reads the clock as 1970 while a module loads, so the mail is
 // put in on the first request, with times before that request.
@@ -83,13 +128,82 @@ function fill(): void {
 }
 
 const inner = program(gmailReader, pretendGoogle({ gmail }));
+// Use the synthetic Store clock that the Effects fixtures use for exact
+// cutoffs. The value stays with this test store across a Host restart.
+const timed = program(gmailReader, pretendGoogle({ gmail }), undefined, undefined, undefined,
+  `COALESCE((SELECT at FROM fixture_clock), ${REPLY_CLOCK})`);
+type PretendEnv = Env & { TEST_REPLY_RECOVERY_CLOCK?: 'scripted' };
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     fill();
     const url = new URL(request.url);
     if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
-      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && /\/(?:drafts|messages)\/send$/.test(new URL(url).pathname)).length);
+    }
+    if (url.pathname === '/__test/gmail-create-count' && request.method === 'GET') {
+      return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts')).length);
+    }
+    if (url.pathname === '/__test/reply-resume') {
+      const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
+      if (request.method === 'GET') {
+        return Response.json({
+          drafts: [...box.drafts].filter(([, draft]) => !draft.message.deleted).map(([id, draft]) => ({ id, version: draft.message.id })),
+          calls: gmail.requests.flatMap(({ method, url }) => {
+            const { pathname, searchParams } = new URL(url);
+            const draft = /\/drafts(?:\/[^/]+)?$/.exec(pathname)?.[0];
+            return draft === undefined ? [] : [{ method, draft, format: searchParams.get('format') }];
+          }),
+        });
+      }
+      const draft = box.drafts.get(url.searchParams.get('draft') ?? '');
+      if (request.method === 'POST' && draft !== undefined) {
+        const result = url.searchParams.get('result');
+        if (result === 'ambiguous') {
+          box.drafts.set('resume-twin', { ...draft, message: { ...draft.message, id: 'resume-twin-version' } });
+        } else if (result === 'clear') box.drafts.delete('resume-twin');
+        else if (result === 'hide' || result === 'show') draft.message.deleted = result === 'hide';
+        else if (result === 'wrong-parent' || result === 'restore-parent') {
+          const header = draft.payload.headers.find(({ name }) => name.toLowerCase() === 'in-reply-to');
+          if (header === undefined) return new Response(null, { status: 400 });
+          header.value = result === 'wrong-parent' ? '<pw-exact-newer@example.test>' : '<pw-exact-older@example.test>';
+        }
+        else return new Response(null, { status: 400 });
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 400 });
+    }
+    if (url.pathname === '/__test/next-reply-save' && request.method === 'POST') {
+      const result = url.searchParams.get('result');
+      if (result !== 'gone' && result !== 'refused' && result !== 'late') return new Response(null, { status: 400 });
+      nextReplySave = result;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/lose-copy-send-reply' && request.method === 'POST') {
+      loseCopyReply = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/hold-copy' && request.method === 'POST') {
+      if (copyHold !== null) return new Response(null, { status: 409 });
+      copyHold = { stage: url.searchParams.get('stage') === 'send' ? 'send' : 'read', reached: false, released: false };
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/held-copy' && request.method === 'GET') {
+      return Response.json(await waitForCopy(() => copyHold?.reached === true));
+    }
+    if (url.pathname === '/__test/release-copy' && request.method === 'POST') {
+      if (copyHold !== null) copyHold.released = true;
+      copyHold = null;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/replace-work-draft' && request.method === 'POST') {
+      const { id, raw } = await request.json<{ id: string; raw: string }>();
+      if (typeof id !== 'string' || !/^r-\d+$/.test(id)) return new Response(null, { status: 400 });
+      return gmail.send(new Request(`https://gmail.googleapis.com/gmail/v1/users/me/drafts/${id}`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer pretend-short.${PRETEND_ACCOUNTS.work}.fixture`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { raw } }),
+      }));
     }
     if (url.pathname === '/__test/seed-separate-reply' && request.method === 'POST') {
       const thread = 'pt-reply-subject-spacing';
@@ -100,13 +214,41 @@ export default {
         headers: [{ name: 'Message-ID', value: '<shelf-note@example.test>' }] });
       return Response.json({ thread });
     }
+    if (url.pathname === '/__test/seed-reply-originals' && request.method === 'POST') {
+      if (url.searchParams.get('sample') === 'joined') {
+        joinedReads = [];
+        for (const [mailbox, words] of Object.entries({
+          work: { sender: 'Cedar Workshop <workshop@example.test>', subject: 'Workshop delivery', body: 'The fictional cedar order arrives Tuesday.' },
+          home: { sender: 'Orchard Club <orchard@example.test>', subject: 'Orchard volunteer shift', body: 'The fictional orchard shift starts Saturday.' },
+        } as const)) {
+          const id = `p-${mailbox}-joined-original`;
+          gmail.mailbox(mailbox === 'work' ? PRETEND_ACCOUNTS.work : PRETEND_ACCOUNTS.home).add({
+            id, thread: `pt-${mailbox}-joined`, at: Date.now(), labels: ['INBOX'],
+            says: words.body, words, headers: [{ name: 'Message-ID', value: `<${id}@example.test>` }],
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
+      const thread = 'pt-exact-reply';
+      const box = gmail.mailbox(PRETEND_ACCOUNTS.work);
+      for (const [index, id] of ['pw-exact-older', 'pw-exact-newer'].entries()) {
+        const body = `Fictional delivery message ${index + 1}.`;
+        box.add({ id, thread, labels: ['INBOX'], at: Date.now() - (1 - index) * 3600_000, says: body,
+          words: { sender: 'Timber Yard <orders@example.test>', subject: 'Fictional delivery', body },
+          headers: [{ name: 'Message-ID', value: `<${id}@example.test>` }] });
+      }
+      return Response.json({ thread });
+    }
+    if (url.pathname === '/__test/joined-mailbox-reads' && request.method === 'GET' && joinedReads !== null) {
+      return Response.json(joinedReads);
+    }
     if (url.pathname === PRETEND_PAGE && request.method === 'GET') {
       return pretendPage(url, RETURN_PATH);
     }
-    return inner.fetch!(request, env, ctx);
+    return (env.TEST_REPLY_RECOVERY_CLOCK === 'scripted' ? timed : inner).fetch!(request, env, ctx);
   },
   async scheduled(controller, env, ctx): Promise<void> {
     fill();
-    await inner.scheduled!(controller, env, ctx);
+    await (env.TEST_REPLY_RECOVERY_CLOCK === 'scripted' ? timed : inner).scheduled!(controller, env, ctx);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<PretendEnv>;

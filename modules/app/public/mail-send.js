@@ -14,6 +14,7 @@ const WINDOW_ENDED = 'Diligent stopped trying because the send window ended.';
 const NO_CLAIM_YET = 'There is no send claim yet. An earlier request may still finish.';
 const CANCEL_BUSY = 'Diligent is still checking this send.';
 const NO_SEND = 'No send of that draft is recorded.';
+const GMAIL_DRAFT_KEPT = 'Diligent left the Gmail draft in place.';
 const CLAIM_WORDS = {
   sent: 'Gmail took the mail. That does not say it arrived.',
   not_sent: 'Gmail refused to send this draft. It was not sent, and Diligent will not send this draft again.',
@@ -23,6 +24,7 @@ const CLAIM_WORDS = {
 const BEFORE_CLAIM = {
   draft_busy: 'Diligent is saving, discarding or sending this draft right now.',
   draft_changed: 'The draft changed since it was saved.',
+  draft_parent_changed: 'The draft could not be matched to its saved original.',
   gone: 'Gmail no longer has this draft.',
   no_recipient: 'Add at least one address in To or Cc.',
   has_bcc: 'This draft has a Bcc address.',
@@ -42,9 +44,9 @@ const BEFORE_CLAIM = {
   request_id_reused: 'Diligent could not identify this send.',
 };
 const SIGN_IN = new Set(['disconnected', 'needs_sign_in', 'needs_wider_permission']);
-const REOPEN = new Set(['draft_busy', 'draft_changed', 'no_recipient', 'has_bcc', 'not_own_draft', 'not_reachable', 'rate_limited']);
+const REOPEN = new Set(['draft_busy', 'draft_changed', 'draft_parent_changed', 'no_recipient', 'has_bcc', 'not_own_draft', 'not_reachable', 'rate_limited']);
 // Only kept refusals fixed by this draft can settle an unanswered request.
-const DRAFT_REFUSALS = new Set(['draft_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft']);
+const DRAFT_REFUSALS = new Set(['draft_changed', 'draft_parent_changed', 'gone', 'no_recipient', 'has_bcc', 'not_own_draft']);
 const CANCELED = 'The send was canceled. Nothing was sent.';
 const KEY = (account, id) => `${account}:${id}`;
 const replyContext = ({ kind, parent, originalSubject, thread }) => ({ kind, parent, originalSubject, thread });
@@ -160,16 +162,22 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     return true;
   }
 
-  function start(draft, restore, hide) {
+  function start(draft, restore, hide, release, recovery) {
     if (!draft.area.valid() || !available(draft.area.account, draft.id)) return;
     const ticket = {
-      area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore,
-      input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID() },
+      area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore, release,
+      recoveryKey: recovery === undefined ? undefined : draft.sharedReply.key,
+      input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID(),
+        ...(draft.sharedReply?.bound ? { reply_attempt: draft.sharedReply.attempt, ...recovery } : {}) },
       ...now(), page,
     };
     cancellation = '';
     wait = ticket;
-    ticket.timer = clock.set(() => void finishSend(ticket), UNDO_MS);
+    ticket.timer = clock.set(() => void finishSend(ticket).finally(() => {
+      const entry = records.get(KEY(ticket.area.account, ticket.id));
+      if (entry !== undefined && entry.releaseReply === release) entry.releaseReply = undefined;
+      release?.();
+    }), UNDO_MS);
     hide();
     draw();
   }
@@ -177,12 +185,15 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
   function undo() {
     if (wait === null) return;
     const ticket = wait;
-    stopWaiting();
-    if (ticket.area.valid()) ticket.restore();
+    stopWaiting(false);
+    if (!ticket.area.valid() || !ticket.restore()) ticket.release?.();
   }
 
-  function stopWaiting() {
-    if (wait !== null) clock.clear(wait.timer);
+  function stopWaiting(release = true) {
+    if (wait !== null) {
+      clock.clear(wait.timer);
+      if (release) wait.release?.();
+    }
     wait = null;
     draw();
   }
@@ -209,12 +220,19 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const { subject, to, cc } = ticket.words;
     Object.assign(entry, { busy: true, blocked: true, dismissed: false, quiet: false, locallyCancelled: false, check: false, withdraw: false, reopen: false, copy: false, signIn: false,
       line: 'Sending…', detail: '', words: ticket.words, name: { subject, to, cc }, raw: null,
-      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false });
+      localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false,
+      releaseReply: ticket.release });
     const current = () => live(entry) && ticket.page === page;
     draw();
     // Finish the device write before the network call. A reload can Check,
     // but lacks both the request ID and the input needed to replay a send.
     await entry.area.cache.put('send', entry.area.account, entry.id, { name: entry.name, context: entry.context });
+    if (ticket.recoveryKey !== undefined && current()) {
+      const marker = (await entry.area.cache.get('compose', entry.area.account, ticket.recoveryKey))?.data;
+      if (current() && marker?.draft === ticket.id && marker.attempt === ticket.input.reply_attempt) {
+        await entry.area.cache.put('compose', entry.area.account, ticket.recoveryKey, { ...marker, recoveryRequested: true });
+      }
+    }
     if (!current()) return;
     if (!onTime()) {
       void entry.area.cache.remove('send', entry.area.account, entry.id);
@@ -263,6 +281,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const answer = confirmed ?? await call('send_status', { account, draft: entry.id });
     if (!live(entry)) return;
     const result = answer.result;
+    entry.draftKept ||= answer.gmail_draft_kept === true;
     if (result === 'no_send' && entry.quiet && !entry.recovering) {
       Object.assign(entry, { busy: false, blocked: false, check: false, withdraw: false });
       return draw();
@@ -274,13 +293,14 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       entry.settled = true;
       stopReplays(entry);
       entry.line = CLAIM_WORDS[result];
+      if (entry.draftKept) entry.detail = GMAIL_DRAFT_KEPT;
       entry.check = entry.withdraw = false;
       void entry.area.cache.remove('send', account, entry.id);
       if (result !== 'sent' && entry.words === null) await readWords(entry);
       if (!live(entry)) return;
       entry.copy = result !== 'sent' && entry.words !== null;
       if (result !== 'sent' && entry.words === null) entry.detail = 'The draft text is unavailable.';
-      const leftDrafts = result === 'sent' || result === 'withdrawn';
+      const leftDrafts = !entry.draftKept && (result === 'sent' || result === 'withdrawn');
       if (leftDrafts) void entry.area.cache.remove('draft-context', account, entry.id);
       updated(entry.area, leftDrafts ? entry.context?.thread ?? null : null);
     } else if (result === 'no_send') {
@@ -307,9 +327,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
         entry.claimKnown = true;
         stopReplays(entry);
       }
-      entry.withdraw = entry.claimKnown && !entry.settled;
+      entry.withdraw = entry.claimKnown && !entry.settled && !entry.draftKept;
       uncertain(entry, result === 'draft_gone' ? 'The draft is no longer in Drafts and was not found in Sent. To send this mail, start a new draft.'
-        : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
+        : entry.draftKept ? GMAIL_DRAFT_KEPT : answer.in_drafts ? 'The draft is still in Drafts.' : entry.replaying ? '' : BEFORE_CLAIM[result]);
     }
     draw();
   }
@@ -448,8 +468,9 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (view !== showing || !area.visible()) return;
       if (!entry.busy && !entry.settled) {
         stopReplays(entry);
-        Object.assign(entry, { claimKnown: true, blocked: true, quiet: false, dismissed: false, check: true, withdraw: true, copy: false, reopen: false });
-        uncertain(entry);
+        entry.draftKept ||= claim.gmail_draft_kept === true;
+        Object.assign(entry, { claimKnown: true, blocked: true, quiet: false, dismissed: false, check: true, withdraw: !entry.draftKept, copy: false, reopen: false });
+        uncertain(entry, entry.draftKept ? GMAIL_DRAFT_KEPT : '');
       }
     }
     draw();
@@ -464,6 +485,8 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (account !== undefined && entry.area.account !== account) continue;
       stopReplays(entry);
       records.delete(key);
+      // The cleared record fences off the result even if its response is still on the way.
+      entry.releaseReply?.();
     }
   }
 

@@ -8,13 +8,25 @@ export const SEARCH_LIMIT = 50;
 export const WORDS_LIMIT = 200;
 // How many conversations `matter_by_thread` takes at most.
 export const THREADS_LIMIT = 100;
+export const PERSON_HISTORY_SIZE = 30;
+export const PERSON_HISTORY_LIMIT = 100;
 
 const matterInput = { kind: 'text', meaning: 'The ID of the matter.', required: true, max: 64 } as const;
-const versionOf = (what: string, required: boolean) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max: 2_147_483_647 }) as const;
+const versionOf = (what: string, required: boolean, max = 2_147_483_647) => ({ kind: 'count', meaning: `The version of the ${what} that was shown.`, required, min: 1, max }) as const;
+// Leave one safe integer for the version written by Undo.
+const MAX_DONE_VERSION = Number.MAX_SAFE_INTEGER - 1;
 const fieldInput = { kind: 'text', meaning: 'The ID of the field.', required: true, max: 64 } as const;
 const choicesMeaning = `One choice to a line, at most ${FIELD_LIMITS.choices}, each 1 to ${FIELD_LIMITS.choice} characters.`;
 
 const unknownMatter = 'No matter has that ID.';
+export const REPLY_CONTEXT_RESULTS = {
+  mail_parent: 'The selected email has a saved mailbox, conversation and original for Mail to check.',
+  unknown_matter: unknownMatter,
+  changed_since: 'The matter changed. Choose the email again.',
+  not_linked: 'The selected original is no longer linked here.',
+  not_mail: 'The selected original is not email.',
+  source_unavailable: 'Diligent cannot open this saved email in Mail.',
+};
 
 // The operations brief offers in this slice, as the operations list shows them.
 export const briefOperations: readonly Operation[] = [
@@ -22,15 +34,15 @@ export const briefOperations: readonly Operation[] = [
     name: 'brief_list',
     part: 'brief',
     meaning:
-      'The Brief, grouped by kind: money, do, reply, each with its count, the matter that has waited longest first. Open matters, and snoozed ones whose time has come, or with show set to waiting the matters marked waiting. A lane narrows it to that lane.',
+      'Matters grouped by kind: money, do, reply, each with its count. The Brief shows open matters and due snoozes. Waiting shows matters marked waiting. Both put the matter that has waited longest first. History shows done and dismissed matters, newest disposition first within each kind. A lane narrows the selection.',
     level: 'read',
     changes: false,
     request_id: false,
     input: {
-      show: { kind: 'choice', meaning: 'brief for the Brief, waiting for the matters marked waiting. brief unless given.', required: false, choices: ['brief', 'waiting'] },
+      show: { kind: 'choice', meaning: 'brief for the Brief, waiting for matters marked waiting, history for done and dismissed matters. brief unless given.', required: false, choices: ['brief', 'waiting', 'history'] },
       lane: { kind: 'text', meaning: 'Only the matters in this lane.', required: false, max: MATTER_LIMITS.lane },
     },
-    results: { brief: 'The matters on the Brief, grouped by kind.' },
+    results: { brief: 'The selected matters, grouped by kind.' },
   },
   {
     name: 'matter_get',
@@ -41,6 +53,21 @@ export const briefOperations: readonly Operation[] = [
     request_id: false,
     input: { matter: matterInput },
     results: { matter: 'The matter with that ID.', unknown_matter: unknownMatter },
+  },
+  {
+    name: 'reply_context',
+    part: 'brief',
+    meaning: 'Find the saved mailbox, conversation and original of the selected email on this matter.',
+    level: 'you',
+    changes: false,
+    request_id: false,
+    input: {
+      matter: matterInput,
+      version: versionOf('matter', true, Number.MAX_SAFE_INTEGER),
+      link: { kind: 'text', meaning: 'The selected link from matter_get.', required: true, max: 64 },
+      source: { kind: 'text', meaning: 'The original ID on that link from matter_get.', required: true, max: 64 },
+    },
+    results: REPLY_CONTEXT_RESULTS,
   },
   {
     name: 'matter_search',
@@ -64,6 +91,20 @@ export const briefOperations: readonly Operation[] = [
       threads: { kind: 'text', meaning: `The conversations' IDs, as mail_list gives them, separated by commas, at most ${THREADS_LIMIT}.`, required: true, max: THREADS_LIMIT * 201 },
     },
     results: { found: 'Each conversation linked to a matter, with the matter.' },
+  },
+  {
+    name: 'person_history',
+    part: 'brief',
+    meaning: 'Read linked history for one saved person, newest first. Includes confirmed matter assignments and their active message links.',
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {
+      person: { kind: 'text', meaning: 'The ID of the saved person.', required: true, max: 64 },
+      page: { kind: 'text', meaning: 'The next cursor from the previous answer for this person and size.', required: false, max: 200 },
+      size: { kind: 'count', meaning: `Rows per page, ${PERSON_HISTORY_SIZE} unless given.`, required: false, min: 1, max: PERSON_HISTORY_LIMIT },
+    },
+    results: { listed: 'The person’s linked history on this page.', unknown_person: 'No person has that ID.' },
   },
   {
     name: 'matter_edit',
@@ -91,20 +132,54 @@ export const briefOperations: readonly Operation[] = [
   {
     name: 'matter_set_state',
     part: 'brief',
-    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open.',
+    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open. Give the version shown to apply the change only to that version.',
     level: 'you',
     changes: true,
     request_id: true,
     input: {
       matter: matterInput,
       to: { kind: 'choice', meaning: 'The state: open reopens it.', required: true, choices: MATTER_STATES },
+      version: versionOf('matter', false, MAX_DONE_VERSION),
       until: { kind: 'text', meaning: 'With snoozed only: the UTC time it comes back, such as 2026-12-01T08:00:00Z.', required: false, max: 30 },
     },
     results: {
       changed: 'The matter is now in that state.',
       already_so: 'The matter was already in that state. Nothing was changed.',
+      changed_since: 'The matter changed first. Read it again.',
       unknown_matter: unknownMatter,
     },
+  },
+  {
+    name: 'matter_done',
+    part: 'brief',
+    meaning: 'Mark the version of a matter you read Done. Only a change returns a done_version for matter_undo_done.',
+    level: 'act',
+    changes: true,
+    request_id: true,
+    input: { matter: matterInput, version: versionOf('matter', true, MAX_DONE_VERSION - 1) },
+    results: {
+      changed: 'The matter was marked Done. Keep done_version to undo this change.',
+      already_so: 'The matter was already Done. Nothing was changed.',
+      unknown_matter: unknownMatter,
+    },
+  },
+  {
+    name: 'matter_undo_done',
+    part: 'brief',
+    meaning: 'Undo your own exact matter_done change if the matter is still at that version. An elapsed snooze returns to Open.',
+    level: 'act',
+    changes: true,
+    request_id: true,
+    input: {
+      matter: matterInput,
+      done_version: { ...versionOf('matter', true, MAX_DONE_VERSION), meaning: 'The done_version returned by your matter_done change.' },
+    },
+    results: {
+      changed: 'The matter returned to its prior disposition, or to Open if its snooze elapsed.',
+      not_own_done: 'There is no Done change by this caller to undo at that matter version.',
+      unknown_matter: unknownMatter,
+    },
+    refusals: ['not_own_done'],
   },
   {
     // The work is brief's: it knows whether the matter the message goes to

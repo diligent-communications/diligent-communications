@@ -15,6 +15,8 @@
     <link rel="stylesheet" href="/grid/dilli-grid.css">
     <link rel="stylesheet" href="/app.css">
     <link rel="stylesheet" href="/calls.css">
+    <link rel="stylesheet" href="/sms-composer.css">
+    <link rel="stylesheet" href="/contacts.css">
     <link rel="stylesheet" href="/projects.css">
     <link rel="stylesheet" href="/calendar.css">
     <!-- The grid component, a pinned copy, then the screen's script. They run in this order, after the page is read. -->
@@ -32,6 +34,7 @@
         <a class="nav-link" href="#/mail" data-nav="mail"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 9.5 4 3.5h8l1.5 6v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Mail</span></a>
         <a class="nav-link" href="#/texts" data-nav="texts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="nav-name">Texts</span></a>
         <a class="nav-link" href="#/calls" data-nav="calls"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.1 2.5H2.8c-.5 0-.8.4-.8.8 0 5.9 4.8 10.7 10.7 10.7.5 0 .8-.4.8-.8v-1.5l-3.4-1.5-1.2 1.2a9.7 9.7 0 0 1-4.2-4.2L6 5.9 4.7 2.8a.6.6 0 0 0-.6-.3Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="nav-name">Calls</span></a>
+        <a class="nav-link nav-wide" href="#/contacts" data-nav="contacts"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2" width="10" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8.5" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 11c.5-2.4 4.5-2.4 5 0M2 5h2.5M2 11h2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Contacts</span></a>
         <a class="nav-link nav-wide" href="#/projects" data-nav="projects"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m10.5 11.75 1.25 1.25 2.25-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Projects &amp; Goals</span></a>
         <a class="nav-link" href="#/search" data-nav="search"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.25 10.25 3.25 3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="nav-name">Search</span></a>
         <a class="nav-link nav-wide" href="#/held" data-nav="held"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 6.5v5.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.5M6.5 9h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nav-name">Held</span></a>
@@ -47,6 +50,7 @@
       <section data-view="brief" class="brief" aria-labelledby="brief-title">
         <div class="brief-main">
           <header class="view-head">
+            <a class="back" href="#/settings?part=activity" data-brief-history-back hidden>Back to Settings</a>
             <h1 id="brief-title" data-brief-title>The Brief</h1>
           </header>
           <!-- The saved views, then one row of tools: the filter and the grid's own controls, and at its end the controls for views and for the person's own fields. The views and those two controls are shown with any Brief, an empty one too. How many matters the filter shows has a place of its own, kept whether it says anything or not, so nothing moves when it does. The filter's label is also its hint, shown in the box where the row has no room for the label beside it. -->
@@ -152,7 +156,7 @@
           <article class="mail-reading" data-mail-reading data-scroll="reading" tabindex="-1" aria-label="The conversation" hidden>
             <a class="back" href="#/mail" data-mail-back>
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              Close
+              <span data-mail-back-label>Close</span>
             </a>
             <p class="state-line" data-mail-reading-state role="status" hidden></p>
             <div data-mail-thread></div>
@@ -259,7 +263,7 @@
         <header class="view-head">
           <a class="back" href="#/" data-matter-back>
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            The Brief
+            <span data-matter-back-label>The Brief</span>
           </a>
         </header>
         <div class="view-body" data-scroll="page" tabindex="-1">
@@ -301,6 +305,41 @@
       <!-- Projects & Goals: projects.js draws its header strip and body. -->
       <section data-view="projects" aria-label="Projects and goals" hidden></section>
 
+      <section class="contacts" data-view="contacts" aria-labelledby="contacts-title" hidden>
+        <header class="view-head"><h1 id="contacts-title">Contacts</h1></header>
+        <div class="contacts-layout">
+          <div class="contacts-list" data-contacts-list data-scroll="contacts" tabindex="-1">
+            <form class="contacts-search" role="search" data-contacts-search data-operation="person_list">
+              <label class="filter"><span class="visually-hidden">Search contacts</span>
+                <input type="search" name="search" data-contacts-query maxlength="254" autocomplete="off" spellcheck="false" placeholder="Name, full phone or email">
+              </label>
+              <button class="button" type="submit">Search</button>
+              <button class="button button-quiet" type="button" data-contacts-clear hidden>Clear</button>
+            </form>
+            <p class="state-line" data-contacts-state role="status" hidden></p>
+            <button class="button" type="button" data-contacts-retry hidden>Try again</button>
+            <div data-contacts-grid hidden>
+              <div data-grid-host="contacts"></div>
+            </div>
+            <ul class="contacts-rows" data-contacts-rows aria-label="Saved contacts" hidden></ul>
+            <button class="button button-quiet" type="button" data-contacts-more hidden>Show more contacts</button>
+          </div>
+          <article class="contacts-detail" data-contact-detail data-scroll="contact-detail" tabindex="-1" aria-labelledby="contact-name" hidden>
+            <a class="back" href="#/contacts">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Back to Contacts
+            </a>
+            <h2 id="contact-name" data-contact-name tabindex="-1">Contact</h2>
+            <div class="contacts-facts" data-contact-facts></div>
+            <h3 data-contact-history-title hidden>Linked history</h3>
+            <p class="state-line" data-contact-state role="status" hidden></p>
+            <button class="button" type="button" data-contact-retry hidden>Try again</button>
+            <ol class="contacts-history" data-contact-history aria-label="Linked history"></ol>
+            <button class="button button-quiet" type="button" data-contact-more hidden>Show more history</button>
+          </article>
+        </div>
+      </section>
+
       <!-- More: on a screen with no room for them in the navigation, the views it shows only on a wide screen. -->
       <section data-view="more" aria-label="More" hidden>
         <header class="view-head">
@@ -308,6 +347,7 @@
         </header>
         <div class="view-body" data-scroll="page" tabindex="-1">
           <ul class="plans-links">
+            <li><a class="plans-link" href="#/contacts">Contacts</a></li>
             <li><a class="plans-link" href="#/projects">Projects &amp; Goals</a></li>
             <li><a class="plans-link" href="#/held">Held</a></li>
             <li><a class="plans-link" href="#/accounts">Mailboxes</a></li>
@@ -770,7 +810,7 @@
                   <div class="settings-row">
                     <div class="settings-label">
                       <label class="settings-title" for="agent-set-level">Level</label>
-                      <p class="settings-description" id="agent-set-level-help">Act for you reaches the same operations as Prepare for now. Choosing it from another level replaces the agent’s token.</p>
+                      <p class="settings-description" id="agent-set-level-help">Act for you can add confirmed contacts and their numbers or email addresses. Granting Act replaces the agent’s token.</p>
                     </div>
                     <div class="settings-control">
                       <select id="agent-set-level" aria-describedby="agent-set-level-help" name="level">
@@ -1518,6 +1558,10 @@
             <section aria-labelledby="people">
               <h2 class="settings-group-title" id="people">People</h2>
               <p class="settings-section-note">Give the people on your matters their phone numbers and mail addresses, so a text, a call or a mail from one finds them. A phone number belongs to one person. Agents can find who holds a number they were given, but cannot list or change anyone’s numbers.</p>
+              <section class="settings-more" aria-labelledby="google-contacts">
+                <h3 class="settings-title" id="google-contacts">Google Contacts</h3>
+                <div data-google-contacts></div>
+              </section>
 
               <form data-operation="person_find">
                 <div class="settings-row">
@@ -1635,6 +1679,13 @@
 
             <section aria-labelledby="activity">
               <h2 class="settings-group-title" id="activity">Activity</h2>
+
+              <div class="settings-row">
+                <h3 class="settings-title">Brief history</h3>
+                <div class="settings-control">
+                  <a class="button" href="#/?show=history">Open Brief history</a>
+                </div>
+              </div>
 
               <form data-operation="activity_list">
                 <div class="settings-row">
@@ -2018,18 +2069,23 @@
         </div>
         <p class="sheet-title" id="more-day-error" data-more-day-error role="status" hidden></p>
         <button type="button" class="sheet-item" data-more="dismissed">Dismiss</button>
-        <button type="button" class="sheet-item" data-more="github">Create GitHub issue</button>
+        <button type="button" class="sheet-item" data-more="github">GitHub issue</button>
         <button type="button" class="sheet-item sheet-cancel" data-more="cancel">Cancel</button>
       </div>
     </div>
 
     <dialog class="agent-dialog" aria-labelledby="github-issue-heading" id="github-issue">
-      <h3 id="github-issue-heading">Create GitHub issue</h3>
+      <h3 id="github-issue-heading">GitHub issue</h3>
       <p class="settings-description" data-github-matter></p>
       <p class="settings-description" data-github-destination></p>
       <fieldset class="github-issue-fields" data-github-recovery hidden>
         <label class="sheet-field">Existing issue number <input type="number" min="1" max="2147483647" inputmode="numeric" required></label>
         <button type="button" class="button" data-github-review>Review issue</button>
+        <div data-github-inventory hidden>
+          <button type="button" class="button" data-github-check-unlinked>Check unlinked issues</button>
+          <p role="status" data-github-inventory-status></p>
+          <ul data-github-unlinked hidden></ul>
+        </div>
       </fieldset>
       <form data-operation="github_issue_create" data-request-id>
         <fieldset class="github-issue-fields" hidden>
@@ -2037,8 +2093,10 @@
           <label class="sheet-field">Body <textarea name="body" rows="6" maxlength="10000" data-empty></textarea></label>
         </fieldset>
         <p role="status" data-github-status></p>
+        <div data-github-sync></div>
         <div class="agent-dialog-actions">
           <button type="button" class="button" data-github-close>Cancel</button>
+          <button type="button" class="button" data-github-link-existing hidden>Link existing issue</button>
           <button type="button" class="button button-main" data-github-confirm hidden>Create GitHub issue</button>
         </div>
       </form>

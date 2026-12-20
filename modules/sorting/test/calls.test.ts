@@ -8,7 +8,7 @@ import { signedInScreen } from '../../connections/test/helpers/connect.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
-import { callV2Steps } from '../../sources/src/call-add.ts';
+import { callV2Steps, directVoicemailSteps } from '../../sources/src/call-add.ts';
 import { sourcesTables } from '../../sources/src/sources.ts';
 import { openStore } from '../../store/src/store.ts';
 
@@ -233,11 +233,12 @@ test('expiry hides words before scheduled cleanup and discards stale parts witho
   assert.deepEqual((await f.query('SELECT id FROM sources_messages WHERE id = ?', added.message).all()).results, [{ id: added.message }]);
 });
 
-test('Calls reads and Brief Source use the same retained call and current words', async (t) => {
+test('Calls reads and Brief Source bind a checked call to its retained revision', async (t) => {
   const f = await fixture(t);
   const original = await f.send('call_add', f.input({ direction: undefined, via: undefined, number: '+12025550105',
     duration_seconds: 93, words: talk, words_by: producer }));
-  const voicemail = await f.send('call_add', f.input());
+  const voicemailInput = f.input();
+  const voicemail = await f.send('call_add', voicemailInput);
   assert.equal(original.result, 'added');
   assert.equal(voicemail.result, 'added');
   const message = String(original.message);
@@ -262,7 +263,7 @@ test('Calls reads and Brief Source use the same retained call and current words'
     ['call', talk, producer, '+12025550105', 93, linkedMatter]);
   assert.equal((offered(await f.person.call('matter_get', { matter }))[0]?.call as unknown as { direction: string }).direction, 'unknown');
   const open = await f.person.call('source_open', { message });
-  assert.deepEqual([open.result, open.address], ['open_this', '/#/calls/' + message]);
+  assert.deepEqual([open.result, open.address], ['open_this', `/#/calls/${message}?revision=1`]);
   assert.equal(JSON.stringify(open).includes(talk), false);
 
   const readAgent = await f.person.call('agent_create', { name: 'Fixture reader', level: 'read' });
@@ -273,6 +274,25 @@ test('Calls reads and Brief Source use the same retained call and current words'
   assert.equal((await reader.call('source_open', { message })).address, open.address);
   assert.equal((await f.send('call_get', { message })).result, 'not_allowed');
   assert.equal((await f.person.call('call_get', { message: 'absentcall' })).result, 'unknown_call');
+  // Open the checked voicemail at revision zero, then complete new words
+  // through the capture door between the check and the read.
+  const voicemailId = String(voicemail.message);
+  const checked = await f.person.call('source_open', { message: voicemailId });
+  assert.equal(checked.address, `/#/calls/${voicemailId}?revision=0`);
+  assert.equal((await f.person.call('call_get', { message: voicemailId, revision: 0 })).result, 'call');
+  const newWords = 'The revised fixture voicemail.';
+  assert.equal((await f.send('call_words_add', { ...f.part(voicemailInput.provider_id), last: true, words: newWords })).result, 'words_added');
+  const stale = await f.person.call('call_get', { message: voicemailId, revision: 0 });
+  assert.equal(stale.result, 'revision_changed');
+  assert.equal('call' in stale, false);
+  assert.equal(JSON.stringify(stale).includes(newWords), false);
+  assert.equal((await f.person.call('source_open', { message: voicemailId })).address, `/#/calls/${voicemailId}?revision=1`);
+  for (const input of [{ message: voicemailId }, { message: voicemailId, revision: 1 }]) {
+    const current = await f.person.call('call_get', input);
+    assert.equal(current.result, 'call');
+    assert.equal((current.call as { words: string }).words, newWords);
+  }
+
   await f.query("UPDATE sources_words SET remove_after = '2000-01-01T00:00:00.000Z' WHERE message = ?", message).run();
   assert.equal((await f.person.call('call_get', { message })).result, 'gone');
   assert.equal((await f.person.call('source_open', { message })).result, 'gone');
@@ -316,7 +336,7 @@ test('upgrading the V1 words table preserves existing calls and texts', async (t
   t.after(() => install.close());
   const database = (await install.database()) as unknown as D1Database;
   const beforeV2 = PART_TABLES.map((tables) => tables === sourcesTables
-    ? { ...tables, steps: tables.steps.slice(0, -callV2Steps.length) } : tables);
+    ? { ...tables, steps: tables.steps.slice(0, -(callV2Steps.length + directVoicemailSteps.length)) } : tables);
   const old = await openStore(database, beforeV2);
   const at = new Date().toISOString();
   const ends = new Date(Date.now() + 86_400_000).toISOString();
@@ -332,5 +352,8 @@ test('upgrading the V1 words table preserves existing calls and texts', async (t
   const before = await old.rows('SELECT * FROM sources_words ORDER BY message');
   const upgraded = await openStore(database, PART_TABLES);
   assert.deepEqual(await upgraded.rows('SELECT * FROM sources_words ORDER BY message'), before);
-  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_calls'), [{ message: 'call', revision: 1, remove_after: ends, duration_seconds: null }]);
+  assert.deepEqual(await upgraded.rows('SELECT * FROM sources_calls'), [{
+    message: 'call', revision: 1, remove_after: ends, duration_seconds: null,
+    automatic_direct_accepted_at: null, automatic_direct_transcript_at: null,
+  }]);
 });

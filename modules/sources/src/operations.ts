@@ -5,7 +5,7 @@ import type { Store } from '../../store/src/store.ts';
 import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
-import { goneMarkWrite, linkedSources, messageById, stillAvailableCall, stillReturnableTexts } from './sources.ts';
+import { availableCallRevision, goneMarkWrite, linkedSources, messageById, stillReturnableCalls, stillReturnableTexts } from './sources.ts';
 import { callReadOperations } from './call-read.ts';
 import type { Entry, EntryResult } from './mail-check.ts';
 import { mailChangeOperations, mailChangeWork } from './mail-change.ts';
@@ -54,7 +54,7 @@ export const sourcesOperations: readonly Operation[] = [
       message: { kind: 'text', meaning: "The ID of the message, as a matter's messages give it.", required: true, max: 64 },
     },
     results: {
-      open_this: "The source is available. The address is in Gmail's web mail for mail or in this install for a text.",
+      open_this: "The source is available. The address is in Gmail's web mail for mail or in this install for a text or the checked revision of a call.",
       gone: 'The source no longer has the message.',
       not_reachable: 'The source could not be asked about the message now.',
       unknown_message: 'No message has that ID.',
@@ -137,12 +137,13 @@ export function sourcesWork(store: Store, connections: Connections): Readonly<Re
         };
       }
       if (message.kind === 'call') {
-        if ((await linkedSources(store, [message.id])).get(message.id)?.reachable !== 'yes') {
+        const revision = await availableCallRevision(store, message.id);
+        if (revision === undefined) {
           return { ...gone, writes: [goneMarkWrite(message.id)] };
         }
         return {
-          answer: { result: 'open_this', description: 'The call is available in Calls.', address: `/#/calls/${message.id}` },
-          finalCheck: stillAvailableCall(message.id),
+          answer: { result: 'open_this', description: 'The call is available in Calls.', address: `/#/calls/${message.id}?revision=${revision}` },
+          finalCheck: stillReturnableCalls(new Map([[message.id, { revision }]])),
         };
       }
       const notReachable = { answer: { result: 'not_reachable', description: `The source of the message ${message.id} could not be asked about it now.` } };

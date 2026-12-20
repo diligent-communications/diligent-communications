@@ -6,7 +6,10 @@
 
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
+import { mountSmsComposer, smsPreviewScope } from './sms-composer.js';
+import { smsDraftStore } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
+import { makeContactsView } from './contacts.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
 import { calendarOnMatter, calendarOpened, waitingByMatter } from './calendar.js';
 import { CAPTURE_DOOR_WORDS, CAPTURE_KIND_WORDS, CAPTURE_STATE_LABELS, TEXT_GRID_COLUMNS, TEXT_RETENTION_NOTE, TEXT_SEARCH_NOTE, TEXT_VIEWS, captureCodeLifetimeMs, captureDeviceSummary, captureHealthSummary, captureLineInfo, captureStatusItems, conversationKey, nameBatches, nameLookupValues, nameOf, parseTextsRoute, soleHolderNames, textBubbleGroups, textDefaultView, textGridValues, textNameValues, textOriginal, textRowWords, textsHref } from './texts.js';
@@ -15,6 +18,7 @@ export { TEXT_RETENTION_NOTE, captureCodeLifetimeMs, captureHealthSummary, captu
 
 export const OPERATION_PATH = '/api/';
 let callsPage;
+let contactsPage;
 
 // The request the screen sends for one operation. The session travels as a
 // cookie the browser keeps, which this script cannot read.
@@ -109,6 +113,8 @@ export const CHANGES = [
   'held_release',
   'sort_stop',
   'account_disconnect',
+  'brief_reply_recovery_discard',
+  'agent_mail_set',
   'agent_set',
   'view_save',
   'view_remove',
@@ -123,6 +129,10 @@ export const CHANGES = [
   'contact_suggestion_dismiss',
   'github_issue_create',
   'github_issue_attach',
+  'github_issue_update',
+  'github_issue_edit_details',
+  'github_issue_change_member',
+  'github_issue_comment',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -198,7 +208,8 @@ function sourceName(origin, seen) {
   const ambiguous = labels && [...labels].some(([id, name]) => id !== origin.account && name.toLowerCase() === label.toLowerCase());
   const mailbox = origin.kind === 'mail' ? seen.mailboxAddresses?.get(origin.account) : undefined;
   const qualifier = ambiguous ? ` (${mailbox ?? origin.account})` : '';
-  return { kind: origin.kind, name: `${SOURCE_CHANNEL[origin.kind]}, ${label}${qualifier}` };
+  const voicemail = origin.kind === 'call' && origin.via === 'voicemail';
+  return { kind: voicemail ? 'voicemail' : origin.kind, name: `${voicemail ? 'Voicemail' : SOURCE_CHANNEL[origin.kind]}, ${label}${qualifier}` };
 }
 
 // The words of one matter's row on the Brief: its title with the next action
@@ -551,12 +562,19 @@ function beginsSession(operation, input, answer) {
 // view, a control, a form of Settings or Mailboxes. An answer that begins a
 // new session ends the one before it on the screen the same way, so nothing
 // asked for in it reaches the new one.
-async function send(operation, input, signal) {
+const SMS_VIEW_HEADER = 'x-diligent-view-session';
+const SMS_VIEW = Symbol('sms view');
+let simulatedSms = false;
+let smsDrafts = null;
+let smsMount = null;
+
+async function send(operation, input, signal, smsView) {
   const session = drawn.session;
   const { path, init } = requestFor(operation, input);
   let answer;
   let framed = false;
   try {
+    if (smsView !== undefined) init.headers[SMS_VIEW_HEADER] = smsView;
     const response = await fetch(path, signal === undefined ? init : { ...init, signal });
     // A file comes as a file frame: whole, or not a file. Its bytes travel
     // beside the answer, under a name no answer field can have.
@@ -566,11 +584,19 @@ async function send(operation, input, signal) {
       answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
     } else {
       answer = await response.json();
+      if (session === drawn.session) {
+        simulatedSms ||= response.headers.get('x-diligent-local-sms') === 'simulated';
+        const scope = response.headers.get(SMS_VIEW_HEADER);
+        if (scope !== null && answer && typeof answer === 'object') answer[SMS_VIEW] = scope;
+      }
     }
   } catch {
     answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
   if (session !== drawn.session) {
+    if (operation === 'sign_out' && answer?.result === 'signed_out') {
+      tellTabs({ kind: 'signed-out', confirmed: true });
+    }
     return SESSION_ENDED;
   }
   // How many requests of this session the install answered, and how many it
@@ -582,12 +608,28 @@ async function send(operation, input, signal) {
     drawn.heard += 1;
   }
   if (answer?.result === 'not_signed_in') {
-    signInFirst();
-  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {
-    forgetSession();
+    // A refusal for a session the screen has already ended is what a read sent
+    // after a sign-out hears. It is no second ending, and it must not take away
+    // the session a sign-in on its way is beginning, or its answer. While one
+    // is deciding, it is kept for after that answer; otherwise the person is
+    // sent to sign in as usual, which also wipes what this device kept.
+    if (drawn.ended === session && beginning > 0) {
+      refusedWhileBeginning = true;
+      location.hash = SIGN_IN_FIRST;
+    } else {
+      signInFirst();
+    }
+  } else if (answer?.result === 'signed_out') {
+    signInFirst({ confirmedSignOut: true });
+  } else if (beginsSession(operation, input, answer)) {
+    forgetSession({ began: true });
   } else if (answer !== NO_ANSWER) {
     // The install answered this session as one signed in.
     drawn.answered = drawn.session;
+    // A form that changes the session can refuse without one: signing in with
+    // a wrong password begins nothing. That must not revive the session the
+    // screen already ended.
+    if (!SESSION_OPERATIONS.includes(operation)) drawn.ended = -1;
   }
   return answer;
 }
@@ -729,7 +771,7 @@ function expireNotice(box) {
 }
 
 // A short notice at the foot of the screen, with an Undo when one is given.
-function showNotice(text, undo, matter = null, done = false) {
+function showNotice(text, undo, matter = null, done = false, actionLabel = 'Undo') {
   const box = document.querySelector('[data-notice]');
   const button = box.querySelector('[data-notice-undo]');
   // The single notice can offer a different inverse even with the same words.
@@ -756,6 +798,7 @@ function showNotice(text, undo, matter = null, done = false) {
   notice.matterReceipt = null;
   notice.waiting = false;
   button.hidden = undo === undefined;
+  button.textContent = actionLabel;
   if (undo !== undefined && matter) button.setAttribute('aria-label', `Undo change to ${matter.title}`);
   else button.removeAttribute('aria-label');
   button.removeAttribute('aria-disabled');
@@ -811,9 +854,11 @@ function showSnoozeRefusal(matter, answer, focus) {
 // `views` are the saved views view_list gave, or null when they could not be
 // loaded; `fields` the person's fields in use; and `from` the view last chosen
 // on this page, which Update offers once the layout has changed.
-const view = { waiting: false, lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
+const view = { show: 'brief', lanes: [], picked: [], walkAgent: null, agents: null, drafts: new Map(), filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map(), github: new Map() };
 let briefEntry = null;
 let pendingBriefBack = null;
+let matterLinkEntry = null;
+let matterCallEntry = null;
 let briefScrollIntent = 0;
 let briefFocusIntent = 0;
 let briefPhoneRefits = 0;
@@ -827,7 +872,18 @@ let fitNotesEditor = () => {};
 // put on the screen only while its number is still the latest: an answer that
 // comes back after another row was selected, another view was opened, or the
 // person signed out, is let go.
-const drawn = { latest: 0, session: 0, answered: -1, view: null, heard: 0, unanswered: 0 };
+// `ended` is the session the screen has already taken away, by signing out or
+// by an answer that no one is signed in. A refusal in that same session says
+// nothing new, and must not take away the session a sign-in is beginning. An
+// answer that proves a signed-in session, or one that begins a new session,
+// clears it.
+const drawn = { latest: 0, session: 0, answered: -1, ended: -1, view: null, heard: 0, unanswered: 0 };
+
+// How many requests that can begin this device's session are on their way, and
+// whether a refusal was heard while one was. That refusal waits for the
+// answer, and is acted on only if it began no session.
+let beginning = 0;
+let refusedWhileBeginning = false;
 
 function latest(token) {
   return token === drawn.latest;
@@ -840,10 +896,18 @@ function latest(token) {
 // of Settings and Mailboxes, with any request ID a form kept. Any answer
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
-function forgetSession() {
+function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false } = {}) {
+  retireSmsMount();
+  smsDrafts?.store.retire();
+  smsDrafts = null;
+  simulatedSms = false;
   drawn.latest += 1;
   drawn.session += 1;
+  // What was taken away is this session, unless a new one began: then there is
+  // nothing ended for a later refusal to be measured against.
+  drawn.ended = began ? -1 : drawn.session;
   callsPage?.clear();
+  contactsPage?.clear();
   Object.assign(view, { lanes: [], picked: [], walkAgent: null, agents: null, filter: '', brief: null, matters: new Map(), open: null, labels: new Map(), mailboxAddresses: new Map(), lineLabels: new Map(), views: null, fields: [], from: null, calendar: new Map() });
   view.github.clear();
   view.drafts.clear();
@@ -865,6 +929,8 @@ function forgetSession() {
   donePressed = 0;
   briefEntry = null;
   pendingBriefBack = null;
+  matterLinkEntry = null;
+  matterCallEntry = null;
   document.querySelector('[data-brief-motion-status]').textContent = '';
   moreFor = null;
   agentTokenQueue.length = 0;
@@ -960,9 +1026,10 @@ function forgetSession() {
   sources.matter = null;
   sources.states = new Map();
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
-  forgetMail();
+  forgetMail({ fromPeer, confirmedSignOut });
   forgetTexts();
   forgetSuggestions();
+  clearGoogleContacts();
   // Projects & Goals and the project picker: what each held open, and what
   // the view showed.
   projects.forget();
@@ -972,9 +1039,9 @@ function forgetSession() {
 }
 
 // An answer that no one is signed in here sends the person to sign in, with
-// nothing of the session left on the screen. Only `send` calls this.
-function signInFirst() {
-  forgetSession();
+// nothing of the session left on the screen.
+function signInFirst(options) {
+  forgetSession(options);
   location.hash = SIGN_IN_FIRST;
 }
 
@@ -1036,6 +1103,35 @@ function doneRow(button) {
 
 function visibleControl(node) {
   return node?.checkVisibility?.() ?? Boolean(node && !node.closest('[hidden]'));
+}
+
+function rememberMatterLink(href, event) {
+  if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  matterLinkEntry = { href, origin: location.hash, session: drawn.session, returnFocus: null };
+}
+
+function restoreMatterLink(entry, link) {
+  const focus = entry?.returnFocus;
+  if (!focus || entry !== matterLinkEntry || entry.origin !== location.hash || entry.session !== drawn.session ||
+      !link || link.getAttribute('href') !== entry.href || !visibleControl(link)) return;
+  matterLinkEntry = null;
+  // A read may finish after the person has moved focus or scrolled elsewhere.
+  if (focus.changes !== briefFocusIntent || focus.scroll !== briefScrollIntent ||
+      (document.activeElement && document.activeElement !== document.body)) return;
+  link.focus();
+}
+
+function restoreMatterCallSource(box, route) {
+  const entry = matterCallEntry;
+  if (!entry?.returnFocus || entry.origin !== route || entry.session !== drawn.session) return false;
+  matterCallEntry = null;
+  const active = document.activeElement;
+  if (entry.returnFocus.changes !== briefFocusIntent || entry.returnFocus.scroll !== briefScrollIntent ||
+      (active !== document.body && active?.isConnected && visibleControl(active))) return true;
+  const source = box.querySelector(`[data-message-source="${entry.link}"] button`);
+  if (!visibleControl(source) || source.disabled) return false;
+  source.focus();
+  return true;
 }
 
 function overlapsRect(rect, other) {
@@ -1529,7 +1625,8 @@ function updateMatterAction(control) {
   if (control.getAttribute('aria-disabled') !== disabled) control.setAttribute('aria-disabled', disabled);
   if (reopen) {
     setMatterReplayDescription(control, replay);
-    const label = saving ? 'Reopening…' : 'Reopen';
+    const restoring = control.hasAttribute('data-restore');
+    const label = restoring ? (saving ? 'Restoring…' : 'Restore') : (saving ? 'Reopening…' : 'Reopen');
     if (control.textContent !== label) control.textContent = label;
   } else if (stale && control.getAttribute('data-more-anchor') === 'on') {
     closeMore();
@@ -2061,6 +2158,9 @@ async function runMatterWrite(write, button, keyboardDone = false) {
       : newerKnown();
     releaseMatterWrite(write);
     if (!stale && !noticeUndoes(id)) showAnswer(answer);
+    if (action === 'Reopen' && answer.result === 'changed_since' && focus.route === location.hash) {
+      void rerender(null, { stateRefresh: true });
+    }
     return;
   }
   // Even a superseded receipt can prove what this exact version held.
@@ -2377,8 +2477,6 @@ function openMore(matter, button) {
   button.setAttribute('data-more-anchor', 'on');
   const sheet = document.getElementById('more');
   sheet.querySelector('[data-more-title]').textContent = matter.title;
-  const issue = view.brief?.[matter.kind]?.find((row) => row.id === matter.id)?.github;
-  sheet.querySelector('[data-more="github"]').textContent = issue === undefined ? 'Create GitHub issue' : 'GitHub issue';
   // A matter that is off the Brief is offered the way back instead.
   const back = pageState(matter, new Date()).offerBack;
   const waiting = sheet.querySelector('[data-more-state]');
@@ -2486,12 +2584,14 @@ function closeGitHubIssue() {
   if (dialog.open) dialog.close();
   const form = dialog.querySelector('form');
   dialog.querySelector('[data-github-confirm]').onclick = null;
+  dialog.querySelector('[data-github-link-existing]').onclick = null;
   const recovery = dialog.querySelector('[data-github-recovery]');
   recovery.querySelector('button').onclick = null;
   recovery.querySelector('input').oninput = null;
   recovery.querySelector('input').value = '';
   form.reset();
   dialog.querySelector('[data-github-status]').replaceChildren();
+  dialog.querySelector('[data-github-sync]').replaceChildren();
   dialog.querySelector('[data-github-destination]').textContent = '';
   dialog.querySelector('[data-github-matter]').textContent = '';
 }
@@ -2503,6 +2603,214 @@ function githubIssueLink(issue) {
   return el('a', { href: issue.url, target: '_blank', rel: 'noopener noreferrer', text: `GitHub issue #${issue.number}` });
 }
 
+const GITHUB_STATUS_CHOICES = [
+  { state: 'open', label: 'Open' },
+  { state: 'closed', reason: 'completed', label: 'Closed as completed' },
+  { state: 'closed', reason: 'not_planned', label: 'Closed as not planned' },
+  { state: 'closed', reason: 'duplicate', label: 'Closed as duplicate' },
+];
+
+function githubStatusText(state, reason) {
+  return GITHUB_STATUS_CHOICES.find((choice) => choice.state === state && choice.reason === (state === 'open' ? undefined : reason))?.label
+    ?? (state === 'closed' ? 'Closed' : '');
+}
+
+function githubIssueActions(issue, current, refresh) {
+  const pending = typeof issue.pending_comment === 'string' ? issue.pending_comment : null;
+  const status = el('p', { role: 'status' });
+  const panel = el('div', { 'data-github-issue-actions': true });
+  const editor = el('div', { class: 'github-issue-fields', hidden: true });
+  const detailsButton = el('button', { type: 'button', class: 'button', text: 'Edit title and description', hidden: !issue.details });
+  const membersButton = el('button', { type: 'button', class: 'button', text: 'Edit assignees and labels' });
+  const statusButton = el('button', { type: 'button', class: 'button', text: 'Change GitHub status' });
+  const commentButton = el('button', { type: 'button', class: 'button',
+    text: pending === null ? 'Add GitHub comment' : 'Check pending comment', disabled: issue.comments_fresh !== true });
+  const buttons = el('div', { class: 'agent-dialog-actions', 'data-github-issue-buttons': true }, detailsButton, statusButton, membersButton, commentButton);
+  panel.append(buttons, editor, status);
+
+  function edit(trigger, fields, apply, submit, context = []) {
+    if (!current()) return;
+    const confirm = el('button', { type: 'button', class: 'button button-main', text: apply });
+    const cancel = el('button', { type: 'button', class: 'button', text: 'Cancel edit' });
+    const actions = el('div', { class: 'agent-dialog-actions' }, cancel, confirm);
+    editor.replaceChildren(...fields.map(({ label, field }) => label === undefined ? field : el('label', { class: 'sheet-field', text: label }, field)), ...context, actions);
+    editor.hidden = false;
+    buttons.hidden = true;
+    status.textContent = '';
+    (fields[0].field.readOnly ? confirm : fields[0].field).focus();
+    cancel.onclick = () => {
+      editor.replaceChildren();
+      editor.hidden = true;
+      buttons.hidden = false;
+      status.textContent = '';
+      trigger.focus();
+    };
+    confirm.onclick = async () => {
+      if (!current() || confirm.disabled) return;
+      for (const { field } of fields) field.disabled = true;
+      confirm.disabled = cancel.disabled = true;
+      status.textContent = 'Checking GitHub…';
+      const result = await submit();
+      if (!current() || endedAnswer(result)) return;
+      if (!result.retryLabel && ['issue_updated', 'issue_unchanged', 'issue_details_unchanged', 'issue_member_unchanged', 'issue_conflict', 'issue_unknown', 'comment_added'].includes(result.result)) {
+        await refresh(result.description);
+        return;
+      }
+      for (const { field } of fields) field.disabled = false;
+      confirm.disabled = result.result === 'comment_ambiguous';
+      cancel.disabled = false;
+      if (result.retryLabel) confirm.textContent = result.retryLabel;
+      status.textContent = result.description;
+      (confirm.disabled ? cancel : confirm).focus();
+    };
+  }
+
+  detailsButton.onclick = () => {
+    const title = el('input', { type: 'text', maxlength: '256' });
+    const description = el('textarea', { rows: '6', maxlength: '65536' });
+    title.value = issue.details.title;
+    description.value = issue.details.description;
+    let original = issue.details;
+    let request = null;
+    const compared = el('div', { 'data-github-issue-conflict': true });
+    edit(detailsButton, [{ label: 'Issue title', field: title }, { label: 'Issue description', field: description }], 'Save details to GitHub', async () => {
+      const nextTitle = title.value.trim();
+      if (!nextTitle) return { result: 'invalid_input', description: 'Enter an issue title.' };
+      const fields = {
+        ...(title.value === original.title ? {} : { title: nextTitle, original_title: original.title }),
+        ...(description.value === original.description ? {} : { description: description.value, original_description: original.description }),
+      };
+      if (Object.keys(fields).length === 0) return { result: 'issue_details_unchanged', description: 'No issue details were changed.' };
+      const edited = JSON.stringify(fields);
+      if (request === null || request.edited !== edited) request = { edited, id: crypto.randomUUID() };
+      const result = await call('github_issue_edit_details', { matter: issue.matter, issue_id: issue.issue_id,
+        confirm: true, request_id: request.id, ...fields });
+      if (!current() || endedAnswer(result)) return result;
+      if (result.result === 'issue_conflict') {
+        const { remote } = result;
+        compared.replaceChildren(el('p', { text: 'Current values on GitHub' }), el('dl', {},
+          el('dt', { text: 'Title' }), el('dd', { text: remote.title }),
+          el('dt', { text: 'Description' }), el('dd', { text: remote.description })));
+        if (fields.title === undefined) title.value = remote.title;
+        if (fields.description === undefined) description.value = remote.description;
+        original = remote;
+        return { ...result, description: 'GitHub changed while you were editing. Your changes are still here.', retryLabel: 'Save my edits to GitHub' };
+      }
+      if (result.result === 'issue_details_unknown' || result.result === 'unavailable') {
+        return { ...result, retryLabel: 'Retry the issue edit', description: result.result === 'unavailable'
+          ? 'Diligent did not get an answer from the install. You can retry your issue edit.' : result.description };
+      }
+      request = null;
+      return result;
+    }, [compared]);
+  };
+
+  membersButton.onclick = () => {
+    const actions = [
+      { collection: 'assignees', action: 'add', text: 'Add assignee' },
+      { collection: 'assignees', action: 'remove', text: 'Remove assignee' },
+      { collection: 'labels', action: 'add', text: 'Add label' },
+      { collection: 'labels', action: 'remove', text: 'Remove label' },
+    ];
+    const kind = el('select', {}, ...actions.map(({ text }, index) => el('option', { value: String(index), text })));
+    kind.value = '0';
+    const filter = el('input', { type: 'text', maxlength: '80', autocomplete: 'off' });
+    const search = el('button', { type: 'button', class: 'button', text: 'Find GitHub choices' });
+    const pick = el('select');
+    const notes = el('p', { role: 'status' });
+    const target = () => ({ matter: issue.matter, issue_id: issue.issue_id,
+      collection: actions[Number(kind.value)].collection, action: actions[Number(kind.value)].action });
+    let matches = [];
+    let request = null;
+    let version = 0;
+
+    function clearChoices() {
+      version += 1;
+      matches = [];
+      pick.replaceChildren(el('option', { value: '', text: 'Find choices first' }));
+      notes.textContent = '';
+    }
+    clearChoices();
+    kind.onchange = filter.oninput = clearChoices;
+    search.onclick = async () => {
+      if (!current() || pick.disabled) return;
+      clearChoices();
+      const asking = version;
+      notes.textContent = 'Finding choices on GitHub…';
+      const answer = await call('github_issue_member_choices', { ...target(), query: filter.value.trim() });
+      if (!current() || !editor.contains(pick) || asking !== version || endedAnswer(answer)) return;
+      if (answer.result !== 'issue_member_choices' || answer.issue_id !== issue.issue_id) {
+        notes.textContent = answer.description;
+        return;
+      }
+      matches = answer.members;
+      pick.replaceChildren(el('option', { value: '', text: matches.length ? 'Choose one' : 'No matching choices' }),
+        ...matches.map(({ name, node }) => el('option', { value: node, text: name })));
+      notes.textContent = answer.more ? 'Narrow your search to see more choices.' : '';
+      pick.focus();
+    };
+
+    edit(membersButton, [{ label: 'Change to make', field: kind }, { label: 'Filter by name', field: filter }, { field: search },
+      { label: 'GitHub choice', field: pick }], 'Apply to GitHub issue', async () => {
+      const choice = matches.find((one) => one.node === pick.value);
+      if (!choice) return { result: 'invalid_input', description: 'Find and select a GitHub choice first.' };
+      const input = { ...target(), node: choice.node, name: choice.name, confirm: true };
+      const edited = JSON.stringify(input);
+      if (request === null || request.edited !== edited) request = { edited, id: crypto.randomUUID() };
+      const result = await call('github_issue_change_member', { ...input, request_id: request.id });
+      if (result.result !== 'unavailable' && result.result !== 'issue_member_unknown') request = null;
+      return result;
+    }, [notes]);
+  };
+
+  statusButton.onclick = () => {
+    const field = el('select', {}, el('option', { value: '', text: 'Choose a status' }),
+      ...GITHUB_STATUS_CHOICES.map((choice, index) => el('option', { value: String(index), text: choice.label })));
+    let request = null;
+    edit(statusButton, [{ label: 'New status', field }], 'Update issue on GitHub', async () => {
+      const picked = field.value === '' ? undefined : GITHUB_STATUS_CHOICES[Number(field.value)];
+      if (!picked) return { result: 'invalid_input', description: 'Choose a status first.' };
+      if (request === null || request.state !== picked.state || request.reason !== picked.reason) {
+        request = { matter: issue.matter, state: picked.state, reason: picked.reason, confirm: true, request_id: crypto.randomUUID() };
+      }
+      const result = await call('github_issue_update', request);
+      if (result.result !== 'unavailable') request = null;
+      return result;
+    });
+  };
+
+  commentButton.onclick = () => {
+    const field = el('textarea', { rows: '4', maxlength: '10000' });
+    let recoverOnly = pending !== null;
+    let request = null;
+    field.value = pending ?? '';
+    field.readOnly = recoverOnly;
+    edit(commentButton, [{ label: 'GitHub comment', field }], recoverOnly ? 'Check comment on GitHub' : 'Post comment to GitHub', async () => {
+      const body = field.value;
+      if (body.trim() === '') return { result: 'invalid_input', description: 'Write a comment to post to GitHub.' };
+      if (request === null || request.body !== body || Boolean(request.recover_only) !== recoverOnly) {
+        request = { matter: issue.matter, body, confirm: true, request_id: crypto.randomUUID(), ...(recoverOnly ? { recover_only: true } : {}) };
+      }
+      const result = await call('github_issue_comment', request);
+      if (result.result === 'unavailable') {
+        field.readOnly = true;
+        return { ...result, retryLabel: recoverOnly ? 'Check comment on GitHub' : 'Retry same comment',
+          description: 'Diligent did not get an answer. You can retry this same request.' };
+      }
+      if (result.result === 'comment_unknown' || result.result === 'issue_in_progress' || result.result === 'comment_ambiguous') {
+        recoverOnly = field.readOnly = true;
+        return { ...result, retryLabel: 'Check comment on GitHub', description: result.legacy_pending === true ? result.description : result.recoverable === false
+          ? 'There is no matching pending comment to check. Close and reopen the issue to refresh its comments.'
+          : result.result === 'comment_unknown' ? 'GitHub has not confirmed the comment. You can check again without posting.' : result.description };
+      }
+      request = null;
+      field.readOnly = recoverOnly;
+      return result;
+    }, recoverOnly ? [] : [el('p', { class: 'settings-description', text: 'The raw GitHub comment includes a recovery ID.' })]);
+  };
+  return panel;
+}
+
 async function openGitHubIssue(matter) {
   const dialog = document.getElementById('github-issue');
   const form = dialog.querySelector('form');
@@ -2511,38 +2819,150 @@ async function openGitHubIssue(matter) {
   const body = form.querySelector('[name="body"]');
   const recovery = dialog.querySelector('[data-github-recovery]');
   const number = recovery.querySelector('input');
-  const review = recovery.querySelector('button');
+  const review = recovery.querySelector('[data-github-review]');
+  const inventoryPanel = recovery.querySelector('[data-github-inventory]');
+  const checkUnlinked = inventoryPanel.querySelector('[data-github-check-unlinked]');
+  const inventoryStatus = inventoryPanel.querySelector('[data-github-inventory-status]');
+  const unlinked = inventoryPanel.querySelector('[data-github-unlinked]');
   const submit = form.querySelector('[data-github-confirm]');
+  const linkChoice = form.querySelector('[data-github-link-existing]');
   const close = form.querySelector('[data-github-close]');
   const status = form.querySelector('[data-github-status]');
+  const sync = form.querySelector('[data-github-sync]');
   const destination = dialog.querySelector('[data-github-destination]');
   const heading = document.getElementById('github-issue-heading');
   const opened = ++githubIssueView;
   const route = githubIssueRoute = location.hash;
   const current = () => opened === githubIssueView && dialog.open && location.hash === route;
+  let choiceVersion = 0;
   const showFields = (show) => {
     fields.hidden = submit.hidden = !show;
     close.textContent = show ? 'Cancel' : 'Close';
   };
 
-  async function showReceipt() {
+  async function showReceipt(feedback = '') {
+    ++choiceVersion;
+    recovery.hidden = linkChoice.hidden = true;
     heading.textContent = 'GitHub issue';
+    const notice = feedback === '' ? null : el('p', { text: feedback, role: 'status', tabindex: '-1' });
+    sync.replaceChildren(...(notice === null ? [] : [notice]));
+    notice?.focus();
     status.textContent = 'Verifying the GitHub issue…';
     const read = await call('github_issue_lookup', { matter: matter.id });
     if (!current() || endedAnswer(read)) return;
     if (read.result === 'issue_found') destination.textContent = `Private destination · ${read.repository}`;
     const link = read.result === 'issue_found' ? githubIssueLink(read) : null;
     status.replaceChildren(link ?? document.createTextNode('Diligent could not verify this issue in the original private repository.'));
+    if (link === null) return;
+
+    const details = el('p', { role: 'status', text: 'Loading issue status and comments…' });
+    sync.append(details);
+    const issue = await call('github_issue_read', { matter: matter.id });
+    if (!current() || endedAnswer(issue)) return;
+    const hasState = issue.result === 'issue_read' || issue.result === 'issue_stale';
+    if (issue.result === 'issue_unverified' || (hasState && (
+      typeof read.issue_id !== 'string' || issue.issue_id !== read.issue_id ||
+      issue.number !== read.number || issue.matter !== matter.id
+    ))) {
+      details.remove();
+      status.textContent = 'Diligent could not verify this issue in the original private repository.';
+      return;
+    }
+    if (!hasState) {
+      details.textContent = 'Issue details could not be loaded.';
+      return;
+    }
+    const state = issue.state === 'open' ? 'Open' : issue.state === 'closed' ? 'Closed' : '';
+    if (issue.result === 'issue_stale') {
+      details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `Last known status · ${state}. GitHub could not be reached.`;
+      return;
+    }
+    details.textContent = state === '' ? 'GitHub issue status is unavailable.' : `${state} on GitHub`;
+    if (issue.details) {
+      const fields = el('dl', { 'data-github-issue-details': true }, el('dt', { text: 'Title' }), el('dd', { text: issue.details.title }));
+      if (issue.details.description !== '') fields.append(el('dt', { text: 'Description' }), el('dd', { text: issue.details.description }));
+      for (const [label, members, field] of [['Assignees', issue.assignees, 'login'], ['Labels', issue.labels, 'name']]) {
+        if (!members) continue;
+        const list = members.values.map((member) => member[field]).join(', ');
+        const value = (list || (members.complete ? 'None' : 'Unavailable')) + (list && !members.complete ? ' (partial list)' : '');
+        fields.append(el('dt', { text: label }), el('dd', { text: value }));
+      }
+      sync.append(fields);
+    }
+    if (issue.sync === 'conflict' || issue.sync === 'unknown') {
+      const choice = githubStatusText(issue.pending?.state, issue.pending?.close_reason);
+      const remote = githubStatusText(issue.state, issue.close_reason);
+      sync.append(el('p', { text: choice && remote ? `Your change was ${choice.toLowerCase()}. GitHub shows ${remote.toLowerCase()}.`
+        : 'A status change still needs to be resolved.' }));
+    }
+    const comments = Array.isArray(issue.comments)
+      ? issue.comments.filter((comment) => typeof comment?.body === 'string')
+      : [];
+    if (comments.length !== 0) {
+      sync.append(el('h4', { text: issue.comments_fresh === true ? 'GitHub comments' : 'Saved GitHub comments' }),
+        el('ul', {}, ...comments.map((comment) => el('li', { text: comment.body }))));
+    }
+    if (issue.comments_fresh !== true) sync.append(el('p', { text: 'GitHub comments could not be refreshed.' }));
+    if (issue.can_sync === true) sync.append(githubIssueActions(issue, current, showReceipt));
   }
 
-  function showRecovery(issue) {
-    heading.textContent = 'GitHub issue status';
-    destination.textContent = `Original destination · ${issue.repository}`;
-    status.textContent = issue.recoverable
-      ? 'Diligent cannot confirm whether GitHub created the issue. Enter the number of the existing issue you want to attach.'
-      : 'Creation may still be in progress. Reopen the GitHub action to check its outcome.';
-    if (!issue.recoverable) return;
+  function showExisting(issue, recovering, back) {
+    ++choiceVersion;
+    showFields(false);
+    heading.textContent = recovering ? 'GitHub issue status' : 'Link existing GitHub issue';
+    destination.textContent = `${recovering ? 'Original destination' : 'Private destination'} · ${issue.repository}`;
+    status.textContent = recovering
+      ? issue.recoverable ? 'Diligent cannot confirm whether GitHub created the issue. Enter the number of the existing issue you want to attach.'
+        : 'Creation may still be in progress. Reopen the GitHub action to check its outcome.'
+      : '';
+    linkChoice.hidden = back === undefined;
+    linkChoice.textContent = 'Back to create issue';
+    linkChoice.onclick = back ?? null;
+    if (recovering && !issue.recoverable) return;
     recovery.hidden = false;
+    review.disabled = false;
+    number.focus();
+    const pin = recovering ? {} : { repository_id: issue.id };
+    inventoryPanel.hidden = recovering;
+    checkUnlinked.onclick = null;
+    checkUnlinked.disabled = false;
+    inventoryStatus.textContent = '';
+    unlinked.replaceChildren();
+    unlinked.hidden = true;
+    if (!recovering) {
+      const refreshUnlinked = async () => {
+        if (!current() || checkUnlinked.disabled) return;
+        checkUnlinked.disabled = true;
+        unlinked.replaceChildren();
+        unlinked.hidden = true;
+        inventoryStatus.textContent = 'Checking the private issue list…';
+        const found = await call('github_issue_inventory', pin);
+        if (!current() || recovery.hidden || checkUnlinked.onclick !== refreshUnlinked || endedAnswer(found)) return;
+        checkUnlinked.disabled = false;
+        if (found.result !== 'issue_inventory' || found.repository_id !== issue.id) {
+          inventoryStatus.textContent = found.description ?? 'Diligent could not verify the private issue list.';
+          return;
+        }
+        const rows = found.issues.filter((row) => row.link === 'unlinked');
+        const unresolved = found.issues.some((row) => row.link === 'unknown');
+        inventoryStatus.textContent = rows.length ? 'Unlinked issues' : 'No verified unlinked issues.';
+        if (unresolved) inventoryStatus.textContent += ' Some links could not be verified.';
+        for (const row of rows) {
+          const state = row.state === 'closed' ? 'Closed' : 'Open';
+          const select = el('button', { type: 'button', class: 'button button-plain', text: `#${row.number} · ${row.title} · ${state}` });
+          select.onclick = () => {
+            if (!current() || review.disabled || checkUnlinked.onclick !== refreshUnlinked) return;
+            number.value = String(row.number);
+            number.oninput();
+            review.focus();
+            void review.onclick();
+          };
+          unlinked.append(el('li', {}, select));
+        }
+        unlinked.hidden = rows.length === 0;
+      };
+      checkUnlinked.onclick = refreshUnlinked;
+    }
     let checked = null;
     number.oninput = () => {
       checked = null;
@@ -2552,37 +2972,40 @@ async function openGitHubIssue(matter) {
     review.onclick = async () => {
       if (!current() || review.disabled || !number.reportValidity()) return;
       const wanted = number.valueAsNumber;
+      const preview = ++choiceVersion;
       submit.hidden = true;
       review.disabled = true;
       status.textContent = 'Verifying the existing issue…';
-      const read = await call('github_issue_lookup', { matter: matter.id, number: wanted });
-      if (!current() || endedAnswer(read)) return;
+      const read = await call('github_issue_lookup', { matter: matter.id, number: wanted, ...pin });
+      if (!current() || choiceVersion !== preview || endedAnswer(read)) return;
       review.disabled = false;
       if (number.valueAsNumber !== wanted) return;
-      const link = read.result === 'issue_found' ? githubIssueLink(read) : null;
+      const link = read.result === 'issue_found' && (recovering || read.repository_id === issue.id) ? githubIssueLink(read) : null;
       if (link === null) {
         status.textContent = 'Diligent could not verify that issue in the original private repository.';
+        number.focus();
         return;
       }
       checked = read;
       destination.textContent = `Private destination · ${read.repository}`;
       status.replaceChildren(link, document.createTextNode(` · ${read.title}`));
-      submit.textContent = 'Attach existing issue';
+      submit.textContent = recovering ? 'Attach existing issue' : 'Link this issue';
       submit.hidden = false;
+      submit.focus();
     };
     submit.onclick = async () => {
       if (!current() || submit.hidden || submit.disabled || checked === null || checked.number !== number.valueAsNumber) return;
-      submit.disabled = recovery.disabled = true;
-      const answer = await call('github_issue_attach', { matter: matter.id, number: checked.number, issue_id: checked.issue_id, confirm: true });
+      linkChoice.disabled = submit.disabled = recovery.disabled = true;
+      const answer = await call('github_issue_attach', { matter: matter.id, number: checked.number, issue_id: checked.issue_id, confirm: true, ...pin });
       if (endedAnswer(answer)) return;
       if (current()) {
         submit.hidden = true;
-        submit.disabled = recovery.disabled = false;
+        linkChoice.disabled = submit.disabled = recovery.disabled = false;
         if (answer.result === 'issue_attached' || answer.result === 'issue_already_attached') {
-          recovery.hidden = true;
-          await showReceipt();
+          await showReceipt(answer.description);
         } else {
           status.textContent = answer.description;
+          number.focus();
         }
       }
       if (answer.result === 'issue_attached' || answer.result === 'issue_already_attached') await rerender();
@@ -2591,11 +3014,12 @@ async function openGitHubIssue(matter) {
 
   form.reset();
   submit.onclick = null;
-  recovery.hidden = true;
-  fields.disabled = submit.disabled = recovery.disabled = review.disabled = false;
+  sync.replaceChildren();
+  recovery.hidden = linkChoice.hidden = true;
+  fields.disabled = submit.disabled = recovery.disabled = review.disabled = linkChoice.disabled = false;
   submit.textContent = 'Create GitHub issue';
   showFields(false);
-  heading.textContent = 'Create GitHub issue';
+  heading.textContent = 'GitHub issue';
   dialog.querySelector('[data-github-matter]').textContent = matter.title;
   status.textContent = 'Checking GitHub issue status…';
   destination.textContent = '';
@@ -2609,7 +3033,7 @@ async function openGitHubIssue(matter) {
   const issue = found.issues[0];
   if (issue !== undefined) {
     destination.textContent = `Original destination · ${issue.repository}`;
-    if (issue.number === null) showRecovery(issue);
+    if (issue.number === null) showExisting(issue, true);
     else await showReceipt();
     return;
   }
@@ -2619,14 +3043,24 @@ async function openGitHubIssue(matter) {
   }
   destination.textContent = `Private destination · ${found.destination.repository}`;
   if (!found.can_create) {
-    status.textContent = 'GitHub issue creation is disabled for this installation.';
+    showExisting(found.destination, false);
     return;
   }
-  status.textContent = '';
   title.value = matter.title;
-  showFields(true);
-  title.focus();
-  submit.onclick = async () => {
+  function showCreate() {
+    ++choiceVersion;
+    recovery.hidden = true;
+    linkChoice.hidden = false;
+    linkChoice.textContent = 'Link existing issue';
+    linkChoice.onclick = () => showExisting(found.destination, false, showCreate);
+    submit.textContent = 'Create GitHub issue';
+    heading.textContent = 'Create GitHub issue';
+    status.textContent = '';
+    showFields(true);
+    title.focus();
+    submit.onclick = createIssue;
+  }
+  async function createIssue() {
     if (!current() || submit.disabled || submit.hidden || !form.reportValidity()) return;
     if (!title.value.trim()) {
       status.textContent = 'Enter an issue title.';
@@ -2635,25 +3069,27 @@ async function openGitHubIssue(matter) {
     }
     const input = { matter: matter.id, repository: found.destination.repository, repository_id: found.destination.id,
       title: title.value, body: body.value, confirm: true };
-    fields.disabled = submit.disabled = true;
+    linkChoice.disabled = fields.disabled = submit.disabled = true;
     close.textContent = 'Close';
     status.textContent = 'Creating GitHub issue…';
     const answer = await call('github_issue_create', input);
     if (endedAnswer(answer)) return;
-    const created = answer.result === 'issue_created';
+    const created = answer.result === 'issue_created' || answer.result === 'issue_already_attached';
     if (current()) {
       showFields(!created && !['issue_unknown', 'unavailable', 'issue_destination_changed', 'issue_creation_held'].includes(answer.result));
       const message = answer.result === 'unavailable'
         ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
         : answer.description;
       status.textContent = message;
-      fields.disabled = submit.disabled = false;
+      linkChoice.disabled = fields.disabled = submit.disabled = false;
+      linkChoice.hidden = submit.hidden;
       if (submit.hidden) close.focus();
-      if (created) await showReceipt();
-      else if (answer.result === 'issue_unknown') showRecovery(answer);
+      if (created) await showReceipt(answer.result === 'issue_already_attached' ? answer.description : '');
+      else if (answer.result === 'issue_unknown') showExisting(answer, true);
     }
     if (created || answer.result === 'issue_unknown') await rerender();
-  };
+  }
+  showCreate();
 }
 
 function drawBriefIssue(container, receipt, matter) {
@@ -2781,10 +3217,13 @@ export function gridValues(words) {
 // The grid's columns with the person's fields in use: each field is a column
 // after Owes, titled with its name, which the component escapes before
 // Tabulator writes it. A field of choices can also be a grouping.
-export function gridColumns(fields) {
+export function gridColumns(fields, history = false) {
   const at = GRID_COLUMNS.findIndex((column) => column.key === 'next');
   const own = fields.map((field) => ({ key: fieldKey(field), title: columnTitle(field.name), type: 'text', width: FIELD_WIDTH, binding: { mode: 'source', summary: 'your own field, kept on the matter' } }));
-  return [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
+  const columns = [...GRID_COLUMNS.slice(0, at), ...own, ...GRID_COLUMNS.slice(at)];
+  return history ? columns.map((column) => column.key === 'done'
+    ? { ...column, title: 'Status', binding: { mode: 'source', summary: 'the saved disposition of the matter' } }
+    : column) : columns;
 }
 
 export function gridGroups(fields) {
@@ -3160,7 +3599,7 @@ const grid = { instance: null, mode: '', shape: '', rows: null, follow: 0, broke
 
 // The titles of the columns that gave way, for the line beside the filter.
 function gaveTitles() {
-  const titles = new Map(gridColumns(view.fields).map((column) => [column.key, column.title]));
+  const titles = new Map(gridColumns(view.fields, view.show === 'history').map((column) => [column.key, column.title]));
   return grid.gave.filter((key) => key !== 'from').map((key) => titles.get(key) ?? key);
 }
 
@@ -3380,10 +3819,14 @@ function followLayout() {
   }, 0);
 }
 
-// A matter's address. Opened from Waiting, a matter keeps Waiting behind it
-// on a wide screen, from a row of the grid or of the plain list.
-function fromList(href) {
-  return view.waiting ? `${href}${href.includes('?') ? '&' : '?'}show=waiting` : href;
+function briefListMode(params) {
+  const show = params.get('show');
+  return show === 'waiting' || show === 'history' ? show : 'brief';
+}
+
+// A matter opened from a filtered list keeps that list behind it.
+function fromList(href, show = view.show) {
+  return show === 'brief' ? href : `${href}${href.includes('?') ? '&' : '?'}show=${show}`;
 }
 
 function drawBriefNext(cell, main) {
@@ -3471,7 +3914,7 @@ function rowNodes(words, sourceInMatter) {
     done: [
       cell(
         'cell-done',
-        doneButton(record, controls.done.label, true),
+        view.show === 'history' ? el('span', { text: STATE_NAMES[record.state] }) : doneButton(record, controls.done.label, true),
       ),
     ],
     from: [cell('cell-source', source === null
@@ -3517,7 +3960,7 @@ async function drawGridNow(byKind, fence) {
   const mode = screenIs(NARROW) ? 'narrow' : 'wide';
   // The person's fields are columns: when they change, the grid is made again
   // with them, as it is when the screen crosses to the other layout.
-  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields, view.show === 'history')) : gridColumns(view.fields, view.show === 'history');
   const groups = gridGroups(view.fields);
   const shape = JSON.stringify([columns.map((column) => [column.key, column.title]), groups.map((group) => [group.key, group.label])]);
   // A narrow grid is made again to fit: for the room `fitGridToRoom` read
@@ -3621,7 +4064,7 @@ function fallbackList(rows) {
       'li',
       { class: 'fallback-row' },
       withGitHubIssue(el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }), words.github, record),
-      doneButton(record, rowControls(words).done.label, true),
+      view.show === 'history' ? el('span', { text: STATE_NAMES[record.state] }) : doneButton(record, rowControls(words).done.label, true),
     );
   });
 }
@@ -3631,7 +4074,7 @@ function fallbackList(rows) {
 // A phone's layout is the one kept, the person's own choices, with nothing
 // the fit to a room made.
 function layoutNow(mode) {
-  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields)) : gridColumns(view.fields);
+  const columns = mode === 'narrow' ? phoneColumns(gridColumns(view.fields, view.show === 'history')) : gridColumns(view.fields, view.show === 'history');
   const groups = gridGroups(view.fields);
   const room = gridRoom();
   const store = layoutStore(mode, columns, groups, room);
@@ -4096,7 +4539,8 @@ async function readBriefCounts(current, refresh, reply = call('brief_list'), det
 async function renderBrief(token, current, counts, stateRefresh, { deferCountEffects, prepaintCounts, rowContinuation }) {
   const state = document.querySelector('[data-brief-state]');
   const retry = document.querySelector('[data-retry]');
-  const list = call('brief_list', view.waiting ? { show: 'waiting' } : {});
+  const show = view.show;
+  const list = call('brief_list', show === 'brief' ? {} : { show });
   let rowsReady = false;
   const viewsRead = call('view_list').then((listed) => {
     if (!current()) return;
@@ -4125,7 +4569,8 @@ async function renderBrief(token, current, counts, stateRefresh, { deferCountEff
     return;
   }
   retry.hidden = true;
-  document.querySelector('[data-brief-title]').textContent = view.waiting ? 'Waiting' : 'The Brief';
+  document.querySelector('[data-brief-title]').textContent = { brief: 'The Brief', waiting: 'Waiting', history: 'Brief history' }[show];
+  document.querySelector('[data-brief-history-back]').hidden = show !== 'history';
   if (answer.result !== 'brief') {
     view.brief = null;
     state.textContent = 'The Brief could not be loaded.';
@@ -4184,7 +4629,7 @@ async function drawBriefRows(current, rowContinuation) {
   tools.hidden = total === 0;
   kinds.hidden = showing === 0;
   if (total === 0) {
-    state.textContent = emptyLine(view.waiting);
+    state.textContent = view.show === 'history' ? 'No completed or dismissed matters.' : emptyLine(view.show === 'waiting');
   } else if (showing === 0) {
     state.textContent = 'No matter here holds those words.';
   }
@@ -4633,7 +5078,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     drawnMatterDetails.delete(box);
     closeMore();
     state.hidden = true;
-    const back = `#/matter/${matter.id}${params.get('show') === 'waiting' ? '?show=waiting' : ''}`;
+    const back = fromList(`#/matter/${matter.id}`, briefListMode(params));
     await calendarOnMatterView.page(box, { matter, proposal, back });
     drawMatterPending();
     return;
@@ -4769,9 +5214,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     await rerender();
   }
 
-  async function setState(to, until) {
+  async function reopenMatter() {
     if (reopenSaving(matter.id)) return;
-    const input = until === undefined ? { matter: matter.id, to } : { matter: matter.id, to, until };
+    const input = { matter: matter.id, to: 'open', ...(restoring ? { version: matter.version } : {}) };
     await otherMatterChange(matter, input, box.closest('[data-scroll]'));
   }
 
@@ -4780,7 +5225,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
   more?.addEventListener('click', () => openMore(matter, more));
   if (more) registerMatterAction(more, matter);
-  const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id, 'aria-label': 'Reopen', onclick: () => void setState('open') }) : null;
+  const restoring = briefListMode(params) === 'history';
+  const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id,
+    ...(restoring ? { 'data-restore': '' } : {}), 'aria-label': restoring ? 'Restore' : 'Reopen', onclick: () => void reopenMatter() }) : null;
   if (reopen) registerMatterAction(reopen, matter);
   const stateRow = el(
     'div',
@@ -4939,6 +5386,9 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
         message.call === undefined ? null : el('p', { class: 'muted message-call-direction', text: `Call · ${callDirection(message.call.direction)}` }),
         message.quote === '' ? null : el('blockquote', { text: message.quote }),
         messageSource(message, matter),
+        message.can_reply_mail === true ? mailReplyButton(message, matter) : null,
+        message.reply_channel === 'text' ? smsReplyControl({ origin: 'brief_text', matter: matter.id, message: message.message })
+          : message.reply_channel === 'call' ? smsReplyControl({ origin: 'call', matter: matter.id, call: message.message }) : null,
       );
       const move = el('button', { type: 'button', class: 'button button-quiet', text: 'Move to another matter' });
       move.addEventListener('click', () => {
@@ -5000,7 +5450,8 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   state.hidden = true;
   drawMatterPending();
   void projectOnMatter.draw(projectBox, matter.id);
-  void calendarOnMatterView.summary(calendarBox, matter.id);
+  const returning = matterLinkEntry;
+  void calendarOnMatterView.summary(calendarBox, matter.id).then((link) => restoreMatterLink(returning, link));
   const focused = document.activeElement;
   if (enterSummary && followsMatterNotice(recoveryInspection)) {
     recoveryInspection.ready = true;
@@ -5009,10 +5460,11 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     }
   }
   if (atSummary) fitRecoveryRoom();
-  if (enterMessages) {
+  const restoredCallSource = restoreMatterCallSource(box, route);
+  if (!restoredCallSource && enterMessages) {
     box.querySelector('[id="messages-title"]').focus({ preventScroll: true });
     box.querySelector('[id="messages"]').scrollIntoView();
-  } else if (!focused || focused === document.body || (closingMore && focused === active)) {
+  } else if (!restoredCallSource && (!focused || focused === document.body || (closingMore && focused === active))) {
     let control = formKey ? box.querySelector(`[data-draft-key="${formKey}"]`)?.elements[controlIndex]
       : editKey ? box.querySelector(`[data-edit-key="${editKey}"]`) : null;
     if (actionFocus) {
@@ -5071,6 +5523,138 @@ function fieldControl(field, value) {
   return el('input', { type: 'text', maxlength: 200, value });
 }
 
+function retireSmsMount() {
+  if (smsMount === null) return;
+  const previous = smsMount;
+  smsMount = null;
+  previous.editor?.destroy();
+  previous.restore(false);
+}
+
+function smsReplyControl(input) {
+  if (!simulatedSms || !window.navigator?.locks) return null;
+  const host = el('div', { class: 'sms-reply' });
+  const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply by text' });
+  const result = el('div', { role: 'status' });
+  const slot = el('div');
+  host.append(button, result, slot);
+  button.addEventListener('click', async () => {
+    const session = drawn.session;
+    const route = location.hash;
+    const current = () => session === drawn.session && route === location.hash && (host.isConnected ?? host.parentElement !== null);
+    if (button.disabled || !current()) return;
+    button.disabled = true;
+    try {
+      const owner = await send('whoami', {}, undefined, 'read');
+      const proof = owner[SMS_VIEW];
+      if (!current() || owner.result !== 'you' || typeof proof !== 'string') return;
+      const ownerCurrent = () => session === drawn.session;
+      const scoped = async (operation, data, live) => {
+        if (!ownerCurrent() || !live()) return SESSION_ENDED;
+        const answer = await send(operation, data, undefined, proof);
+        return ownerCurrent() && live() && (answer[SMS_VIEW] === proof || answer.result === 'session_changed')
+          ? answer : SESSION_ENDED;
+      };
+      const resolve = () => scoped('text_send_preview', input, current);
+      const lookup = await resolve();
+      if (!current()) return;
+      const scope = smsPreviewScope(lookup, input);
+      if (scope === null) {
+        result.textContent = lookup.description ?? 'The original could not be verified.';
+        return;
+      }
+      if (smsDrafts?.proof !== proof) {
+        smsDrafts?.store.retire();
+        const store = smsDraftStore(window, proof, ownerCurrent,
+          (data) => scoped('local_sms_inspect', { proof: JSON.stringify(data) }, ownerCurrent),
+          (data, live) => scoped('local_sms_replace', data, live));
+        if (store === null) {
+          result.textContent = 'This browser could not open the simulated reply store.';
+          return;
+        }
+        smsDrafts = { proof, store };
+      }
+      const drafts = smsDrafts.store;
+      if (lookup.result === 'no_line' && !(await drafts.read(scope.key).catch(() => null))?.active) {
+        if (current()) result.textContent = lookup.description;
+        return;
+      }
+      if (!current()) return;
+      result.textContent = '';
+      retireSmsMount();
+      const opened = { route, editor: null, restore: (focus) => {
+        button.hidden = false;
+        if (focus && current()) button.focus();
+      } };
+      smsMount = opened;
+      button.hidden = true;
+      const live = () => smsMount === opened && current();
+      opened.editor = mountSmsComposer(slot, {
+        scope, store: drafts, resolve, isCurrent: live,
+        call: (operation, data) => operation === 'text_send_status' ? drafts.readSmsStatus(scope.key, scope, data.intent)
+          : scoped(operation, data, live),
+        openOriginal(_original, target) {
+          if (!live()) return;
+          const destination = target.kind === 'conversation'
+            ? textsHref({ view: texts.mode, openLine: target.line, thread: target.thread, message: target.message })
+            : target.kind === 'call' ? `#/calls/${target.call}` : `#/matter/${target.matter}?at=messages`;
+          if (!destination) return;
+          retireSmsMount();
+          if (destination === location.hash) button.focus();
+          else location.hash = destination;
+        },
+        onClose() {
+          if (smsMount === opened) smsMount = null;
+          opened.restore(true);
+        },
+      });
+      opened.editor.focus();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return host;
+}
+
+let briefMailLaunch = null;
+
+function mailReplyButton(message, matter) {
+  const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply',
+    'aria-label': `Reply to email from ${message.sender}`, 'data-brief-mail-reply': message.link });
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    const back = location.hash;
+    const session = drawn.session;
+    const current = () => drawn.session === session && location.hash === back &&
+      matterBoxes(matter.id).some((box) => box.querySelector(`[data-brief-mail-reply="${message.link}"]`) === button);
+    button.disabled = true;
+    try {
+      const selection = { matter: matter.id, version: matter.version, link: message.link, source: message.message };
+      const parent = await call('reply_context', selection);
+      if (!current()) return;
+      if (parent.result !== 'mail_parent') {
+        showAnswer(parent);
+        return;
+      }
+      const route = mailHref({ account: parent.account, place: 'primary' }, parent.thread);
+      const verifySent = parent.reply_sent === true ? async () => {
+        const checked = await call('reply_context', selection);
+        if (checked.result !== 'mail_parent' || checked.reply_sent !== true || checked.account !== parent.account ||
+            checked.thread !== parent.thread || checked.parent !== parent.parent || checked.reply_receipt !== parent.reply_receipt) return null;
+        const key = { account: checked.account, thread: checked.thread, parent: checked.parent, receipt: checked.reply_receipt };
+        const started = performance.now();
+        const copy = await call('brief_reply_recovery', key);
+        return { key, copy, deadline: started + copy.remaining_ms };
+      } : undefined;
+      briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent, verifySent };
+      location.hash = route;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 // What a message offers to open its original. A message its source said it no
 // longer has says so, in the screen's own words. Any other has Source, which
 // asks `source_open` at the moment it is pressed: the source is checked live.
@@ -5092,7 +5676,12 @@ function messageSource(message, matter) {
     return place;
   }
   if (state?.kind === 'open-call') {
-    place.append(el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' }));
+    const open = el('a', { class: 'button button-quiet', href: state.address, text: 'Open in Calls' });
+    open.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      matterCallEntry = { href: state.address, origin: location.hash, link: message.link, session: drawn.session, returnFocus: null };
+    });
+    place.append(open);
     return place;
   }
   const checking = state?.kind === 'checking';
@@ -5253,6 +5842,7 @@ async function renderSearch(words, token) {
     input.focus();
     return;
   }
+  const returning = matterLinkEntry;
   const answer = await call('matter_search', { words });
   if (!latest(token)) {
     return;
@@ -5264,11 +5854,12 @@ async function renderSearch(words, token) {
   state.textContent = answer.matters.length === 0 ? 'No matter holds those words.' : '';
   state.hidden = answer.matters.length !== 0;
   found.replaceChildren(
-    ...answer.matters.map((matter) =>
-      el(
+    ...answer.matters.map((matter) => {
+      const href = `#/matter/${matter.id}`;
+      return el(
         'li',
         { class: 'line' },
-        el('a', { class: 'line-title', href: `#/matter/${matter.id}`, text: matter.title }),
+        el('a', { class: 'line-title', href, text: matter.title, onclick: (event) => rememberMatterLink(href, event) }),
         el(
           'p',
           { class: 'meta' },
@@ -5276,9 +5867,13 @@ async function renderSearch(words, token) {
           el('span', { text: KIND_NAMES[matter.kind] }),
           el('span', { class: 'lane', text: laneName(matter.lane) }),
         ),
-      ),
-    ),
+      );
+    }),
   );
+  if (returning?.returnFocus) {
+    const link = [...found.querySelectorAll('a')].find((anchor) => anchor.getAttribute('href') === returning.href);
+    restoreMatterLink(returning, link);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -5510,9 +6105,9 @@ export function googlePage(address, here) {
 
 // Starts a connection and opens Google's page. The scope and full notice
 // are available above the mailbox controls.
-async function startConnect(input, output) {
+async function startConnect(input, output, current = () => true) {
   const answer = await call('account_connect_start', input);
-  if (endedAnswer(answer)) {
+  if (endedAnswer(answer) || !current()) {
     return;
   }
   const page = answer.result === 'open_this' ? googlePage(answer.address, location.origin) : null;
@@ -5623,11 +6218,97 @@ async function renderAccounts(params, token) {
           line.checked === null ? null : el('p', { class: 'settings-description', 'data-mail-checked': '', text: line.checked }),
           line.calendar === null ? null : el('p', { class: 'settings-description', 'data-calendar-granted': '', text: line.calendar }),
         ),
-        el('div', { class: 'settings-control account-actions' }, ...buttons),
+        el('div', { class: 'settings-control account-actions' }, ...buttons, agentMailSettings(account.id, token)),
         output,
       );
     }),
   );
+}
+
+function agentMailSettings(account, token) {
+  const mode = el('select', {},
+    el('option', { value: 'never', text: 'Never send' }),
+    el('option', { value: 'approved', text: 'Only approved drafts' }),
+    el('option', { value: 'free', text: 'Allow without draft approval' }),
+  );
+  const name = el('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
+  const preview = el('p', { class: 'settings-description' });
+  const output = el('p', { class: 'state-line', role: 'status' });
+  const save = el('button', { type: 'submit', class: 'button button-main', text: 'Save agent mail policy' });
+  const reload = el('button', { type: 'button', class: 'button', text: 'Reload policy', hidden: true });
+  const form = el('form', { hidden: true },
+    settingsField(`agent-mail-mode-${account}`, 'Agent mail rule', 'Applies to this mailbox only.', mode),
+    settingsField(`agent-mail-name-${account}`, 'Sign on behalf of', 'Enter the person or business named in the signature.', name),
+    preview,
+    el('div', { class: 'settings-actions' }, save),
+  );
+  const panel = el('details', { class: 'setup-again', 'data-agent-mail-policy': account },
+    el('summary', { class: 'button', text: 'Agent mail policy' }), form, output, reload);
+  let revision = null;
+  let busy = false;
+  const current = () => latest(token) && panel.isConnected;
+  const sync = () => {
+    const signed = mode.value !== 'never';
+    name.required = signed;
+    mode.disabled = busy;
+    name.disabled = busy || !signed;
+    save.disabled = busy || revision === null || (signed && name.value.trim() === '');
+    preview.textContent = signed && name.value.trim() !== '' ? `On behalf of ${name.value.trim()}` : '';
+  };
+  async function load() {
+    if (busy || !current()) return;
+    busy = true;
+    reload.hidden = true;
+    output.textContent = 'Loading policy…';
+    sync();
+    const answer = await call('agent_mail_get', { account });
+    if (!current() || endedAnswer(answer)) return;
+    busy = false;
+    if (answer.result === 'mail_policy') {
+      revision = answer.policy_revision;
+      mode.value = answer.mode;
+      name.value = answer.name ?? '';
+      form.hidden = false;
+      output.textContent = '';
+    } else {
+      form.hidden = true;
+      reload.hidden = false;
+      output.textContent = 'The agent mail policy could not be loaded.';
+    }
+    sync();
+  }
+  panel.addEventListener('toggle', () => {
+    if (panel.open && revision === null) void load();
+  });
+  reload.addEventListener('click', () => void load());
+  mode.addEventListener('change', sync);
+  name.addEventListener('input', sync);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || revision === null || !current()) return;
+    const input = { account, policy_revision: revision, mode: mode.value,
+      ...(mode.value === 'never' ? {} : { name: name.value.trim() }),
+    };
+    busy = true;
+    output.textContent = 'Saving policy…';
+    sync();
+    const answer = await change('agent_mail_set', input);
+    if (!current() || endedAnswer(answer)) return;
+    busy = false;
+    if (answer.result === 'mail_policy_saved') {
+      revision = answer.policy_revision;
+      if (answer.mode === 'never') name.value = '';
+      output.textContent = 'Agent mail policy saved.';
+    } else {
+      output.textContent = answer.description;
+      if (answer.result === 'mail_policy_changed') {
+        revision = null;
+        reload.hidden = false;
+      }
+    }
+    sync();
+  });
+  return panel;
 }
 
 // Entering a mailbox's Google set-up again: its client ID and client secret,
@@ -5736,14 +6417,16 @@ function scrollToSettingsPart(part) {
 }
 
 async function renderSettings(token, params = new URLSearchParams()) {
+  clearGoogleContacts();
   const sortingVersion = ++sortingCurrentVersion;
-  const [settings, agents, devices, capture, linesList, suggestions] = await Promise.all([
+  const [settings, agents, devices, capture, linesList, suggestions, contacts] = await Promise.all([
     call('settings_get'),
     call('agent_list'),
     call('capture_list'),
     call('capture_status'),
     call('line_list'),
     call('contact_suggestion_list'),
+    call('contacts_status'),
   ]);
   if (!latest(token)) {
     return;
@@ -5755,10 +6438,161 @@ async function renderSettings(token, params = new URLSearchParams()) {
   drawAgents(agents);
   drawCapture(devices, capture, linesList);
   drawSuggestions(suggestions, agents);
+  drawGoogleContacts(contacts, token, params.get('contacts'));
   const part = params.get('part');
   if (part && ['set-up', 'mailboxes', 'capture', 'agents', 'sorting', 'views-fields', 'people', 'activity'].includes(part)) {
     scrollToSettingsPart(part);
   }
+}
+
+function clearGoogleContacts() {
+  document.querySelector('[data-google-contacts]').replaceChildren();
+}
+
+function drawGoogleContacts(status, token, returned, reconnecting = false) {
+  const box = document.querySelector('[data-google-contacts]');
+  const state = el('p', { class: 'settings-description', role: 'status', text: status.description });
+  const notices = {
+    refused: 'The Contacts connection was refused. If your session ended, sign in and start again.',
+    unavailable: 'The Contacts connection could not be completed. Try again from here.',
+  };
+  const notice = Object.hasOwn(notices, returned) ? notices[returned] : '';
+  if (notice) state.textContent = `${notice} ${state.textContent}`;
+  box.replaceChildren(state);
+  const current = () => latest(token) && state.isConnected;
+  if (status.result !== 'contacts_ready' || reconnecting) {
+    if (!reconnecting && !['not_granted', 'not_reachable'].includes(status.result)) return;
+    const clientId = el('input', { id: 'contacts-client', required: true, autocomplete: 'off', maxlength: 200 });
+    const secret = el('input', { id: 'contacts-secret', type: 'password', required: true, autocomplete: 'off', maxlength: 200 });
+    const output = el('output');
+    const submit = el('button', { type: 'submit', class: 'button button-main', text: 'Continue to Google' });
+    const cancel = reconnecting ? el('button', {
+      type: 'button', class: 'button', text: 'Cancel reconnect', onclick: () => drawGoogleContacts(status, token, null),
+    }) : null;
+    const form = el('form', {},
+      settingsField('contacts-client', 'Client ID', 'Use a Web application OAuth client with the Contacts redirect URI and the People API enabled.', clientId),
+      settingsField('contacts-secret', 'Client secret', 'Use the secret from that Contacts client.', secret),
+      el('div', { class: 'settings-actions' }, submit),
+      output,
+    );
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!current() || submit.disabled) return;
+      submit.disabled = true;
+      if (cancel !== null) cancel.disabled = true;
+      const start = startConnect({ grant: 'contacts', client_id: clientId.value.trim(), client_secret: secret.value }, output, current);
+      secret.value = '';
+      await start;
+      if (current()) {
+        submit.disabled = false;
+        if (cancel !== null) cancel.disabled = false;
+      }
+    });
+    box.append(
+      el('p', { class: 'settings-description', text: 'Google lets Diligent read contact names, numbers and email addresses. You decide which suggestions to accept in People.' }),
+      el('p', { class: 'settings-description', text: `Authorized redirect URI: ${returnAddress()}/contacts` }),
+      el('details', { class: 'settings-more', open: reconnecting }, el('summary', { class: 'button', text: reconnecting ? 'Reconnect Google Contacts' : 'Connect Google Contacts' }), form),
+    );
+    if (cancel !== null) box.append(cancel);
+    return;
+  }
+  state.textContent += ` Signed in as ${status.address}.`;
+  const feedback = el('p', { class: 'state-line', role: 'status', hidden: true });
+  const results = el('div', { 'data-contacts-preview': '' });
+  const first = el('button', { type: 'button', class: 'button button-main', text: 'Preview contacts' });
+  const disconnect = el('button', { type: 'button', class: 'button', text: 'Disconnect' });
+  const reconnect = el('button', {
+    type: 'button', class: 'button', text: 'Reconnect Google Contacts',
+    hidden: !notice, onclick: () => drawGoogleContacts(status, token, null, true),
+  });
+  const say = (text) => {
+    feedback.textContent = text;
+    feedback.hidden = text === '';
+  };
+  const refreshConnection = async () => {
+    results.replaceChildren();
+    const fresh = await call('contacts_status');
+    if (current()) drawGoogleContacts(fresh, token, null);
+  };
+  const showRefusal = (result) => {
+    if (result === 'access_refused') reconnect.hidden = false;
+    if (result === 'access_refused' || result === 'page_expired') results.replaceChildren();
+  };
+  let busy = false;
+  const run = async (work) => {
+    if (!current() || busy) return;
+    busy = true;
+    for (const button of box.querySelectorAll('button')) button.disabled = true;
+    say(WAITING_LINE);
+    try {
+      await work();
+    } finally {
+      busy = false;
+      if (current()) for (const button of box.querySelectorAll('button')) button.disabled = false;
+    }
+  };
+  const preview = (next) => run(async () => {
+    const answer = await call('contacts_preview', next === undefined ? {} : { next });
+    if (!current() || endedAnswer(answer)) return;
+    say(answer.description);
+    showRefusal(answer.result);
+    if (answer.result === 'not_granted') await refreshConnection();
+    if (answer.result !== 'contacts_preview') return;
+    results.replaceChildren();
+    const disposition = {
+      available: 'Ready to stage', pending: 'Pending review', accepted: 'Accepted',
+      dismissed: 'Dismissed', earlier_pending: 'An earlier version is pending review',
+    };
+    const list = el('ul', { class: 'contacts-preview-list' }, ...answer.contacts.map((contact) => {
+      const names = contact.holders.map((person) => person.name).join(', ');
+      const match = contact.match === 'unmatched' ? 'No exact match' : `${contact.match === 'ambiguous' ? 'Multiple matches' : 'Exact match'} · ${names}`;
+      return el('li', {},
+        el('strong', { text: contact.name }),
+        ...contact.values.map((value) => el('span', { class: 'settings-current', text: value })),
+        el('span', { class: 'settings-description', text: `${match} · ${disposition[contact.disposition]}` }),
+      );
+    }));
+    const actions = el('div', { class: 'settings-actions' });
+    if (answer.preview !== null) {
+      const stage = el('button', { type: 'button', class: 'button button-main', text: 'Stage this page for review' });
+      stage.onclick = () => void run(async () => {
+        const staged = await call('contacts_stage', { preview: answer.preview });
+        if (!current() || endedAnswer(staged)) return;
+        say(staged.description);
+        showRefusal(staged.result);
+        if (staged.result === 'contacts_staged') {
+          list.remove();
+          stage.remove();
+          const [listed, agents] = await Promise.all([call('contact_suggestion_list'), call('agent_list')]);
+          if (current()) drawSuggestions(listed, agents);
+        } else if (staged.result === 'page_changed') {
+          results.replaceChildren(el('button', { type: 'button', class: 'button', text: 'Preview this page again', onclick: () => void preview(next) }));
+        } else if (staged.result === 'not_granted') {
+          await refreshConnection();
+        }
+      });
+      actions.append(stage);
+    }
+    if (answer.next !== null) {
+      actions.append(el('button', { type: 'button', class: 'button', text: 'Next page', onclick: () => void preview(answer.next) }));
+    }
+    results.append(
+      answer.skipped > 0 ? el('p', { class: 'settings-description', text: answer.skipped === 1
+        ? 'Skipped 1 contact with incomplete, invalid or duplicate data.'
+        : `Skipped ${answer.skipped} contacts with incomplete, invalid or duplicate data.` }) : '',
+      answer.partial ? el('p', { class: 'settings-description', text: 'Google did not provide a usable next page. This preview is incomplete.' }) : '',
+      list,
+      actions,
+    );
+  });
+  first.onclick = () => void preview();
+  disconnect.onclick = () => void run(async () => {
+    const answer = await call('contacts_disconnect');
+    if (!current() || endedAnswer(answer)) return;
+    say(answer.description);
+    if (answer.result === 'contacts_disconnected') drawGoogleContacts({ ...answer, result: 'not_granted' }, token, null);
+  });
+  box.append(el('div', { class: 'settings-actions' }, first, reconnect, disconnect), feedback, results);
 }
 
 // ---------------------------------------------------------------------------
@@ -6281,7 +7115,7 @@ function captureLineRow(line, statusEntry, lineMap) {
       ),
       info === null ? null : el('p', { class: `settings-description${info.attention ? ' capture-attention-text' : ''}`, text: info.explanation }),
       info === null ? null : el('p', { class: 'settings-description', text: info.checkInText }),
-      info === null ? null : el('p', { class: 'settings-description', text: info.newestText }),
+      info === null || info.newestText === '' ? null : el('p', { class: 'settings-description', text: info.newestText }),
       el('p', { class: 'settings-description' }, 'Line ID: ', el('code', { class: 'agent-id', text: line.id })),
     ),
     el('div', { class: 'settings-control capture-line-controls' }, labelInput, saveBtn),
@@ -6939,7 +7773,21 @@ async function submit(form) {
   setBusy(together, true);
   output.replaceChildren(el('p', { class: 'muted', text: WAITING_LINE }));
   if (form.dataset.operation === 'sign_out') writer.cancelWait();
+  // A sign-in, or the first password, decides the session: a refusal heard
+  // meanwhile is kept until its answer (see `send`).
+  const decides = form.dataset.operation === 'sign_in' ||
+    (form.dataset.operation === 'password_set' && form.querySelector('[name="code"]') !== null);
+  if (decides) beginning += 1;
   const answer = await send(form.dataset.operation, input);
+  if (decides) {
+    beginning -= 1;
+    const began = !endedAnswer(answer) && beginsSession(form.dataset.operation, input, answer);
+    const refusal = refusedWhileBeginning;
+    refusedWhileBeginning = false;
+    // The kept refusal is acted on only when this attempt began no session:
+    // one that began has already taken away and wiped what it was for.
+    if (refusal && !began && !endedAnswer(answer)) signInFirst();
+  }
   setBusy(together, false);
   if (endedAnswer(answer)) {
     return;
@@ -7270,9 +8118,19 @@ export const MAIL_EXPIRE_MS = 15 * 60_000;
 const NO_CACHE = mailCache(null);
 
 const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMailScope, readParent: writeMailParent,
-  readOnly: writeMailReadOnly, updated: writeMailUpdated,
-  draftsHref: (account) => mailHref({ account, place: 'drafts' }),
-  returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); } });
+  readOnly: writeMailReadOnly, updated: writeMailUpdated, expiryChanged: awaitTooOld,
+  draftsHref: (account, parent) => mailHref({ account, place: 'drafts',
+    ...(parent === undefined ? {} : { reply_thread: parent.thread, reply_parent: parent.message }) }),
+  returnToMail: (account, thread) => { location.hash = mailHref({ account, place: 'primary' }, thread); },
+  returnToAdoptedReply(account, thread, message, adoption) {
+    const previous = briefMailLaunch;
+    const session = drawn.session;
+    const back = previous?.session === session && previous.account === account && previous.thread === thread &&
+      previous.message === message ? previous.back : null;
+    const route = mailHref({ account, place: 'primary' }, thread);
+    briefMailLaunch = { route, back, session, account, thread, message, adoption };
+    location.hash = route;
+  } });
 
 // Projects & Goals, and the project on a matter's Details, drawn by
 // projects.js through this screen's own call, change and notice. A linked
@@ -7281,7 +8139,16 @@ const projects = projectsView({ el, icon, call, change, notice: showNotice, advi
   openMatter: (matter) => { location.hash = `#/matter/${encodeURIComponent(matter)}`; } });
 const projectOnMatter = projectPicker({ el, call, change, notice: showNotice, advice: ADVICE, ended: endedAnswer });
 const calendarOnMatterView = calendarOnMatter({ el, call, notice: showNotice, advice: ADVICE, ended: endedAnswer,
-  accountName: (account) => view.labels.get(account) ?? 'Your account' });
+  accountName: (account) => view.labels.get(account) ?? 'Your account',
+  openFromSummary: rememberMatterLink });
+
+function mailRecoveryRoute(account) {
+  const { path, params } = readRoute();
+  if (path !== '/mail' || params.get('place') !== 'drafts' || params.get('account') !== account || params.has('search')) return null;
+  const thread = params.get('reply_thread');
+  const message = params.get('reply_parent');
+  return GMAIL_MESSAGE_ID.test(thread ?? '') && GMAIL_MESSAGE_ID.test(message ?? '') ? { thread, message } : null;
+}
 
 function writeMailScope() {
   const box = mailboxShown();
@@ -7296,7 +8163,8 @@ function writeMailScope() {
       (replyThread === null || path === `/mail/thread/${replyThread}`);
   };
   return { account: box.id, address: box.address, canChange: box.can_change !== false, cache: cacheOf(fence), valid,
-    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere };
+    thread: () => mail.thread, visible: () => valid() && box.id === mail.account && mailShown(), sendHere,
+    recovery: () => mailRecoveryRoute(box.id) };
 }
 
 async function writeMailParent(thread, id) {
@@ -7328,11 +8196,11 @@ function writeMailUpdated(area, previous = null) {
 function openMailDraft(event, row) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || typeof row.draft !== 'string') return;
   event.preventDefault();
-  void writer.openDraft(row.draft, event.currentTarget);
+  void writer.openDraftRow(row.draft, row.thread, event.currentTarget);
 }
 
-// The other tabs of this browser, told when this one signs out or
-// disconnects a mailbox, so that they too let go of its mail.
+// The other tabs of this browser, told when this one replaces or ends its
+// session or disconnects a mailbox.
 let mailChannel = null;
 
 function tellTabs(message) {
@@ -7422,18 +8290,20 @@ function forgetMailbox() {
   mail.view += 1;
 }
 
-// Signing out, and an answer that no one is signed in, take every mail off the
-// screen and off this device: the store itself is deleted, and the other tabs
-// are told to let go of it. A store this page never opened is deleted too, as
-// one a page before it kept. A delete that fails or is blocked leaves the
-// store marked, so it is never read and is deleted when next opened.
-function forgetMail() {
+// Clear this page's mail. A tab that ends its own session also deletes the
+// shared store and notifies peers. A delete that fails or is blocked leaves
+// the store marked for deletion when next opened.
+function forgetMail({ fromPeer, confirmedSignOut }) {
   clearTimeout(mail.poll);
   clearTimeout(mail.sweep);
   const cache = mail.cache;
   mail.claims += 1;
-  void (cache !== null ? cache.wipe() : wipeDevice(window));
-  tellTabs({ kind: 'signed-out' });
+  if (fromPeer) {
+    cache?.drop();
+  } else {
+    void (cache !== null ? cache.wipe() : wipeDevice(window));
+    tellTabs(confirmedSignOut ? { kind: 'signed-out', confirmed: true } : { kind: 'signed-out' });
+  }
   forgetMailbox();
   Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1, uncertain: new Map() });
   clearMailScreen();
@@ -7464,7 +8334,19 @@ function mailLost(cache) {
 
 // What another tab said.
 function heardFromTabs(message) {
-  if (message?.kind === 'signed-out') {
+  if (message?.kind === 'signed-out' && message.confirmed === true) {
+    forgetSession({ fromPeer: true });
+    const session = drawn.session;
+    // The browser may have signed in again before this message arrived.
+    void call('whoami').then((answer) => {
+      if (session !== drawn.session) return;
+      if (answer.result === 'you') {
+        void rerender();
+      } else {
+        location.hash = SIGN_IN_FIRST;
+      }
+    });
+  } else if (message?.kind === 'signed-out') {
     letGoOfMail();
   } else if (message?.kind === 'disconnected' && typeof message.account === 'string') {
     void mailDisconnected(message.account, false);
@@ -7542,10 +8424,6 @@ function interruptMailList(fence) {
     mail.listInterrupted = true;
   }
   return mailListFence(fence);
-}
-
-function warmFence(account, run) {
-  return { session: drawn.session, page: document, warm: run, account, cut: mail.cuts.get(account) ?? 0, cache: mail.cache };
 }
 
 function holds(fence) {
@@ -7747,6 +8625,7 @@ async function placeRows(fence, order, fresh) {
 // one is open. Each drawing is a view of its own.
 async function renderMail(path, params) {
   const session = drawn.session;
+  const launch = briefMailLaunch?.session === session && briefMailLaunch.route === location.hash ? briefMailLaunch : null;
   const page = document;
   mail.view += 1;
   mail.listInterrupted = false;
@@ -7832,7 +8711,23 @@ async function renderMail(path, params) {
     document.querySelector('[data-mail-layout]').hidden = true;
     return;
   }
-  const account = mail.accounts.find((one) => one.id === params.get('account')) ?? mail.accounts[0];
+  const requested = mail.accounts.find((one) => one.id === params.get('account'));
+  if (path === '/mail' && key === 'drafts' && (params.has('reply_thread') || params.has('reply_parent')) &&
+      (requested === undefined || mailRecoveryRoute(requested.id) === null)) {
+    state.textContent = 'The mailbox or original for this reply is unavailable. Go back and open Reply again.';
+    state.hidden = false;
+    document.querySelector('[data-mail-layout]').hidden = true;
+    return;
+  }
+  if (launch !== null && requested?.id !== launch.account) {
+    briefMailLaunch = null;
+    state.replaceChildren(el('span', { text: 'The mailbox for this reply is unavailable. ' }));
+    if (launch.back !== null) state.append(el('a', { href: launch.back, text: 'Back to Brief' }));
+    state.hidden = false;
+    document.querySelector('[data-mail-layout]').hidden = true;
+    return;
+  }
+  const account = requested ?? mail.accounts[0];
   if (mail.account !== account.id) {
     // Another mailbox: nothing of the one before stays on the screen, its
     // rows or its conversation, while this one is read.
@@ -7844,7 +8739,9 @@ async function renderMail(path, params) {
   mail.place = search === '' ? key : '';
   writer.enter(mail.place, thread);
   mail.search = search;
-  reading.querySelector('[data-mail-back]').setAttribute('href', mailHref(mailWhere()));
+  const back = reading.querySelector('[data-mail-back]');
+  back.setAttribute('href', launch?.back ?? mailHref(mailWhere()));
+  back.querySelector('[data-mail-back-label]').textContent = launch?.back ? 'Back to Brief' : 'Close';
   mail.pickedIn = pickedIn;
   state.hidden = true;
   document.querySelector('[data-mail-layout]').hidden = false;
@@ -7893,7 +8790,19 @@ async function renderMail(path, params) {
     mailStatus('Reading from Gmail…');
   }
   if (thread !== null) {
-    void openThread(mailFence(), thread);
+    const threadFence = mailFence();
+    const opened = openThread(threadFence, thread);
+    if (launch !== null && !launch.opening) {
+      launch.opening = true;
+      void opened.then(() => {
+        if (!here() || briefMailLaunch !== launch || location.hash !== launch.route || !holds(threadFence)) {
+          launch.opening = false;
+          return;
+        }
+        if (threadFence.account !== launch.account) return;
+        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption, launch.verifySent);
+      });
+    }
   }
   await refreshMail(mailFence(), false, place === null);
   startMailTimers(session);
@@ -8113,6 +9022,7 @@ async function mailStart(session) {
 function dropTooOld() {
   const now = Date.now();
   clearTimeout(mail.ends);
+  writer.expireRecovery();
   let drawRowsAgain = false;
   for (const [thread, held] of mail.rows) {
     if (tooOld(held.read_at, now)) {
@@ -8142,7 +9052,7 @@ function dropTooOld() {
   awaitTooOld();
 }
 
-// Waits for the moment the oldest thing this page holds or shows turns a day old.
+// The existing Mail expiry wake-up also retires an open owner recovery copy.
 function awaitTooOld() {
   clearTimeout(mail.ends);
   const times = [...mail.rows.values()].map((held) => held.read_at);
@@ -8152,9 +9062,9 @@ function awaitTooOld() {
   if (mail.labels !== null) {
     times.push(mail.labelsAt);
   }
-  if (times.length === 0) {
-    return;
-  }
+  const mailDelay = Math.min(...times) + MAIL_KEEP_MS - Date.now() + 1_000;
+  const delay = Math.min(mailDelay, writer.recoveryDeadline() - performance.now());
+  if (!Number.isFinite(delay)) return;
   const session = drawn.session;
   const page = document;
   mail.ends = setTimeout(
@@ -8163,7 +9073,7 @@ function awaitTooOld() {
         dropTooOld();
       }
     },
-    Math.max(0, Math.min(...times) + MAIL_KEEP_MS - Date.now()) + 1_000,
+    Math.max(0, Math.ceil(delay)),
   );
 }
 
@@ -8195,12 +9105,13 @@ async function readAhead(session) {
     return;
   }
   // A list asked for before a disconnect was heard: the reading ahead waits for the next session's.
-  if (heard !== mail.disconnects || !(await checkMailboxes(listed.accounts, cache, heard))) {
+  if (heard !== mail.disconnects || !(await checkMailboxes(listed.accounts, cache, heard)) ||
+      session !== drawn.session || !samePage(page)) {
     return;
   }
   void cache.expire();
   for (const account of listed.accounts.filter((one) => one.state === 'connected')) {
-    const fence = warmFence(account.id, run);
+    const fence = { session, page, warm: run, account: account.id, cut: mail.cuts.get(account.id) ?? 0, cache };
     if (!holds(fence)) {
       continue;
     }
@@ -10204,6 +11115,9 @@ function drawTextsConversation() {
       ),
     ),
   );
+  const open = texts.thread.thread == null ? { message: texts.selected.message } : { thread: texts.thread.thread };
+  const sms = smsReplyControl({ origin: 'conversation', line: texts.thread.line, ...open });
+  if (sms !== null) messagesBox.append(sms);
   reading.hidden = false;
   if (texts.focusMessage !== '') {
     [...messagesBox.querySelectorAll('[data-text-message]')]
@@ -10459,6 +11373,7 @@ export function viewsFor(path, beside) {
     mail: path === '/mail' || path.startsWith('/mail/thread/'),
     texts: path === '/texts' || path.startsWith('/texts/'),
     calls: path === '/calls' || path.startsWith('/calls/'),
+    contacts: path === '/contacts' || path.startsWith('/contacts/'),
     search: path === '/search',
     held: path === '/held',
     accounts: path === '/accounts',
@@ -10496,6 +11411,7 @@ export function scrollResets(before, now, wide, beside = wide) {
     }
     return [...(same('line') && same('search') && same('view') ? [] : ['list']), ...(same('open_line') && same('thread') && same('message') && before.path === now.path ? [] : ['reading'])];
   }
+  if (from.contacts && to.contacts && wide) return ['contact-detail'];
   return 'all';
 }
 
@@ -10512,16 +11428,18 @@ export function scrollOwnerFor(views, reading) {
   if (views.mail || views.texts) {
     return reading ? 'reading' : 'list';
   }
+  if (views.contacts) return reading ? 'contact-detail' : 'contacts';
   return 'page';
 }
 
 // The views the navigation shows only on a wide screen, which More lists.
-const MORE_VIEWS = ['projects', 'held', 'accounts', 'start'];
+const MORE_VIEWS = ['contacts', 'projects', 'held', 'accounts', 'start'];
 
 // The navigation entry an address belongs to.
 function navFor(path, params) {
   if (path === '/' || path.startsWith('/matter/')) {
-    return params.get('show') === 'waiting' ? 'waiting' : 'brief';
+    const show = briefListMode(params);
+    return show === 'history' ? 'settings' : show;
   }
   if (path.startsWith('/mail')) {
     return 'mail';
@@ -10530,6 +11448,7 @@ function navFor(path, params) {
     return 'texts';
   }
   if (path === '/calls' || path.startsWith('/calls/')) return 'calls';
+  if (path === '/contacts' || path.startsWith('/contacts/')) return 'contacts';
   if (path === '/projects' || path.startsWith('/projects/')) {
     return 'projects';
   }
@@ -10640,6 +11559,11 @@ function wireBriefColumnMotion(toolbar) {
 }
 
 async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
+  if (smsMount?.route !== location.hash) retireSmsMount();
+  if (briefMailLaunch !== null && briefMailLaunch.route !== location.hash) {
+    const recovery = mailRecoveryRoute(briefMailLaunch.account);
+    if (recovery?.thread !== briefMailLaunch.thread || recovery?.message !== briefMailLaunch.message) briefMailLaunch = null;
+  }
   drawn.latest += 1;
   const token = drawn.latest;
   const session = drawn.session;
@@ -10675,6 +11599,8 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     mailLeft();
   }
   if (!views.calls) callsPage?.clear();
+  if (!views.contacts) contactsPage?.leave();
+  if (!views.settings) clearGoogleContacts();
   const here = navFor(path, params);
   for (const link of document.querySelectorAll('[data-nav]')) {
     link.setAttribute('aria-current', link.getAttribute('data-nav') === here ? 'page' : 'false');
@@ -10712,9 +11638,9 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   }
   drawMatterPending();
   if (views.brief) {
-    view.waiting = params.get('show') === 'waiting';
+    view.show = briefListMode(params);
     view.open = open;
-    document.querySelector('[data-panel-close]').setAttribute('href', view.waiting ? '#/?show=waiting' : '#/');
+    document.querySelector('[data-panel-close]').setAttribute('href', fromList('#/'));
     const before = matterReads.get(open);
     // The panel can disprove an attributable total even when the write
     // concerned a different row. Let that list show its totals while the
@@ -10762,11 +11688,24 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
   } else if (views.texts) {
     await renderTexts(path, params, token);
   } else if (views.calls) {
-    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph });
+    callsPage ??= makeCallsView({ root: document.querySelector('[data-view="calls"]'), el, call, whenName, rerender, personNames, sourceGlyph,
+      smsReply: (row) => smsReplyControl({ origin: 'call', call: row.message, ...(row.matter ? { matter: row.matter.id } : {}) }) });
     await callsPage.render(path);
+  } else if (views.contacts) {
+    contactsPage ??= makeContactsView({
+      root: document.querySelector('[data-view="contacts"]'), el,
+      call: (operation, input, valid) => valid?.() === false ? SESSION_ENDED : call(operation, input),
+      gmailOriginal, sourceIcon: sourceGlyph, within, gridLimit: GRID_START_LIMIT,
+    });
+    await contactsPage.render(path);
   } else if (views.matter) {
     view.open = null;
-    document.querySelector('[data-matter-back]')?.setAttribute('href', params.get('show') === 'waiting' ? '#/?show=waiting' : '#/');
+    const show = briefListMode(params);
+    const origin = matterLinkEntry?.href === route ? matterLinkEntry.origin : contactsPage?.matterOrigin(route);
+    const back = document.querySelector('[data-matter-back]');
+    back.setAttribute('href', origin ?? fromList('#/', show));
+    back.querySelector('[data-matter-back-label]').textContent = origin?.startsWith('#/contacts/') ? 'Back to contact'
+      : origin?.startsWith('#/search') ? 'Back to Search' : show === 'history' ? 'Brief history' : 'The Brief';
     await renderMatter(open, params, boxes[1].box, boxes[1].state, token, stateRefresh, keepMatter, matterReply);
   } else if (views.search) {
     await renderSearch(params.get('words') ?? '', token);
@@ -10866,7 +11805,7 @@ if (typeof document !== 'undefined') {
     const row = event.target.closest('.tabulator-row');
     const id = row?.querySelector('[data-row]')?.getAttribute('data-row') ?? undefined;
     if (id !== undefined) {
-      const href = `#/matter/${id}${view.waiting ? '?show=waiting' : ''}`;
+      const href = fromList(`#/matter/${id}`);
       rememberBriefEntry(href);
       location.hash = href;
     }
@@ -10973,7 +11912,7 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field, and Escape in Texts.
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !event.defaultPrevented && escapeTexts()) {
+    if (event.key === 'Escape' && !event.defaultPrevented && (contactsPage?.escape() || escapeTexts())) {
       event.preventDefault?.();
       return;
     }
@@ -10988,7 +11927,9 @@ if (typeof document !== 'undefined') {
       return;
     }
     const views = viewsFor(readRoute().path, screenIs(MATTER_BESIDE));
-    const readingOpen = views.texts
+    const readingOpen = views.contacts
+      ? !document.querySelector('[data-contact-detail]').hidden
+      : views.texts
       ? !document.querySelector('[data-texts-reading]').hidden
       : !document.querySelector('[data-mail-reading]').hidden;
     const owner = scrollOwnerFor(views, readingOpen);
@@ -11203,6 +12144,7 @@ if (typeof document !== 'undefined') {
   }
   document.querySelector('[data-view="texts"] [data-scroll="list"]')?.addEventListener('scroll', fitColumnsMenu);
   let shownBefore = readRoute();
+  let previousHash = location.hash;
   for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'input']) {
     document.addEventListener(event, (interaction) => {
       pendingBriefBack = null;
@@ -11245,10 +12187,22 @@ if (typeof document !== 'undefined') {
   window.addEventListener('hashchange', () => {
     clearSnoozeRefusal();
     briefFocusIntent += 1;
+    if (matterLinkEntry?.href === previousHash && matterLinkEntry.origin === location.hash) {
+      matterLinkEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
+    } else if (matterLinkEntry?.href !== location.hash) {
+      matterLinkEntry = null;
+    }
+    if (matterCallEntry?.href === previousHash && matterCallEntry.origin === location.hash) {
+      matterCallEntry.returnFocus = { changes: briefFocusIntent, scroll: briefScrollIntent };
+    } else if (matterCallEntry && (matterCallEntry.origin !== previousHash || matterCallEntry.href !== location.hash)) {
+      matterCallEntry = null;
+    }
+    previousHash = location.hash;
     recoveryInspection = recoveryAction = null;
     grid.sourceFocus = grid.doneFocus = grid.issueFocus = null;
     if (githubIssueRoute !== null && githubIssueRoute !== location.hash) closeGitHubIssue();
     const now = readRoute();
+    contactsPage?.remember(now.path);
     const restore = briefEntry && now.path === '/' && (location.hash || '#/') === briefEntry.origin
       && shownBefore.path === briefEntry.href.split('?')[0].slice(1) ? briefEntry : null;
     if (pendingBriefBack && (location.hash || '#/') !== pendingBriefBack.origin) pendingBriefBack = null;

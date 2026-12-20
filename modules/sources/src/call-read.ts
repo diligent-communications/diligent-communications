@@ -2,6 +2,7 @@ import type { CallDirection } from '../../../contracts/kept-words.ts';
 import type { Operation, Work } from '../../../contracts/operation.ts';
 import { isId } from '../../../contracts/who.ts';
 import type { Store } from '../../store/src/store.ts';
+import { MAX_REVISION } from './call-add.ts';
 import { LIVE_CALL, messageById, stillReturnableCalls } from './sources.ts';
 
 const PAGE = 30;
@@ -17,8 +18,14 @@ export const callReadOperations = [
   {
     name: 'call_get', part: 'sources', meaning: 'Read one call and its current retained transcript.',
     level: 'prepare', changes: false, request_id: false,
-    input: { message: { ...idField, required: true, meaning: "Diligent's source ID for the call." } },
-    results: { call: 'The retained call.', gone: 'The call is no longer available.', unknown_call: 'No call has that ID.' },
+    input: {
+      message: { ...idField, required: true, meaning: "Diligent's source ID for the call." },
+      revision: { kind: 'count', required: false, min: 0, max: MAX_REVISION, meaning: 'The exact revision checked by source_open, when opening a checked original.' },
+    },
+    results: {
+      call: 'The retained call.', gone: 'The call is no longer available.', unknown_call: 'No call has that ID.',
+      revision_changed: 'The checked transcript changed. Check the original again.',
+    },
   },
 ] as const satisfies readonly Operation[];
 
@@ -72,6 +79,9 @@ export function callReadWork(store: Store, linkedMatters: (ids: readonly string[
         return existing?.kind === 'call'
           ? { answer: { result: 'gone', description: 'The call is no longer available.' } }
           : { answer: { result: 'unknown_call', description: 'No call has that ID.' } };
+      }
+      if (input.revision !== undefined && row.revision !== input.revision) {
+        return { answer: { result: 'revision_changed', description: 'The checked transcript changed. Check the original again.' } };
       }
       const matter = (await linkedMatters([id])).get(id) ?? null;
       return {

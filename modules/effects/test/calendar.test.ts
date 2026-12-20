@@ -160,9 +160,11 @@ test('a Prepare agent leaves a pending proposal that keeps every field and write
   const listed = await run(reader, 'event_list', { matter });
   assert.deepEqual([listed.proposals, listed.waiting], [[proposal], [{ proposal, matter, state: 'pending' }]]);
 
-  // Owner operations are the owner's alone, at any agent level.
-  for (const caller of [preparer, actor]) {
+  for (const caller of [reader, preparer]) {
     assert.equal((await run(caller, 'event_edit', { request_id: requestId(), proposal, version: 1, title: 'x' })).result, 'not_allowed');
+  }
+  // Applying, dismissing or reconciling a proposal still needs the owner.
+  for (const caller of [preparer, actor]) {
     assert.equal((await run(caller, 'event_dismiss', { request_id: requestId(), proposal })).result, 'not_allowed');
     assert.equal((await run(caller, 'event_add', { request_id: requestId(), proposal, version: 1 })).result, 'not_allowed');
     assert.equal((await run(caller, 'event_status', { proposal })).result, 'not_allowed');

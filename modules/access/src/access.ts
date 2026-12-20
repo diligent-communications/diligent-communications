@@ -1,4 +1,5 @@
 import type { Agent } from '../../../contracts/agent.ts';
+import type { CaptureKind } from '../../../contracts/capture-device.ts';
 import type { Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import type { AgentLevel, Caller } from '../../../contracts/who.ts';
 import { activityForSubjects } from '../../store/src/activity.ts';
@@ -34,12 +35,16 @@ export const accessTables: Tables = {
 // `Bearer`. Either may be missing.
 export type Credentials = { session: string | null; token: string | null };
 
+export type OwnerSession = (id: string) => { holds(): Promise<boolean>; check: Write };
+
 export type Access = {
   // Says who is calling. `seen` are the writes that note the caller was seen.
-  // `standing` comes with a capture device and with no other caller: the
-  // door checks it in the landing of that device's call.
-  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing }>;
+  // The door checks standing when landing a capture-device call or a call
+  // that needs Act and presents an agent token. The device's kind comes
+  // from the same authenticated row.
+  identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing; deviceKind?: CaptureKind }>;
   work: Readonly<Record<string, Work>>;
+  sessionStanding: OwnerSession;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
   captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };
 };
@@ -53,6 +58,7 @@ type Tried = { right: true; hash: string; writes: Write[] } | { right: false; ou
 const AGENT_COLUMNS = 'id, name, level, is_on, made_at, last_used_at';
 const NOBODY: Caller = { kind: 'nobody' };
 const SESSION_STANDS = 'SELECT 1 FROM access_sessions WHERE id = ?';
+const SESSION_CURRENT = `${SESSION_STANDS} AND used_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)`;
 
 function agentOf(row: AgentRow): Agent {
   return { id: row.id, name: row.name, level: row.level, on: row.is_on === 1, made_at: row.made_at, last_used_at: row.last_used_at };
@@ -62,8 +68,16 @@ function before(now: Date, milliseconds: number): string {
   return new Date(now.getTime() - milliseconds).toISOString();
 }
 
-export function openAccess(options: { store: Store; setupCode: string | undefined }): Access {
+export function openAccess(options: { store: Store; setupCode: string | undefined; ownerReset?: Write }): Access {
   const { store, setupCode } = options;
+
+  async function agentFor(tokenFingerprint: string): Promise<AgentRow | undefined> {
+    return (await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents WHERE fingerprint = ?`, tokenFingerprint))[0];
+  }
+
+  function agentCaller(row: AgentRow): Caller {
+    return { kind: 'agent', id: row.id, name: row.name, level: row.level, on: row.is_on === 1 };
+  }
 
   // Checks a password for `sign_in` and for changing it while signed in.
   //
@@ -156,6 +170,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
               values: [hash, now.toISOString()],
             },
             { sql: 'INSERT INTO access_setup_codes (fingerprint, used_at) VALUES (?, ?)', values: [used, now.toISOString()] },
+            ...(options.ownerReset === undefined ? [] : [options.ownerReset]),
             { sql: 'DELETE FROM access_sessions', values: [] },
             begun.write,
             { sql: "DELETE FROM access_tries WHERE kind = 'password'", values: [] },
@@ -374,6 +389,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
 
   return {
     work,
+    sessionStanding(id) {
+      const values = [id, `-${SESSION_IDLE_DAYS} days`];
+      return {
+        holds: async () => (await store.rows(SESSION_CURRENT, ...values)).length === 1,
+        check: stillTrue(SESSION_CURRENT, values),
+      };
+    },
     capture: (lines) => captureWork(store, lines),
     captureHealth: {
       ...captureHealthAccess(store),
@@ -391,14 +413,29 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         if (!token.startsWith(TOKEN_PREFIX)) {
           return { caller: NOBODY, seen: [] };
         }
-        const row = (await store.rows<AgentRow>(`SELECT ${AGENT_COLUMNS} FROM access_agents WHERE fingerprint = ?`, await fingerprint(token)))[0];
+        const tokenFingerprint = await fingerprint(token);
+        const row = await agentFor(tokenFingerprint);
         if (row === undefined) {
           return { caller: NOBODY, seen: [] };
         }
         const stale = row.last_used_at === null || row.last_used_at < before(now, AGENT_SEEN_EVERY_SECONDS * 1000);
-        return {
-          caller: { kind: 'agent', id: row.id, name: row.name, level: row.level, on: row.is_on === 1 },
+        const identified = {
+          caller: agentCaller(row),
           seen: stale ? [{ sql: 'UPDATE access_agents SET last_used_at = ? WHERE id = ?', values: [now.toISOString(), row.id] }] : [],
+        };
+        if (row.level !== 'act') return identified;
+        return {
+          ...identified,
+          standing: {
+            holds: () => stillTrue(
+              "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND level = 'act'",
+              [row.id, tokenFingerprint],
+            ),
+            async again() {
+              const current = await agentFor(tokenFingerprint);
+              return current === undefined ? NOBODY : agentCaller(current);
+            },
+          },
         };
       }
       if (session === null || !session.startsWith(SESSION_PREFIX)) {

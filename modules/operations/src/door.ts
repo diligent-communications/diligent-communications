@@ -1,7 +1,7 @@
 import { isActivityEntry } from '../../../contracts/activity.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import { ANY_OPERATION_RESULTS, DOOR_OFF, REQUEST_ID_FIELD, checkInput } from '../../../contracts/operation.ts';
-import type { Answer, AnyOperationResult, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, AnyOperationResult, Call, KeptAnswerCheck, Operation, Outcome, Standing, Work, Write } from '../../../contracts/operation.ts';
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
@@ -47,6 +47,13 @@ export const operationsTables: Tables = {
       seen INTEGER NOT NULL CHECK (seen >= 0),
       PRIMARY KEY (actor, day)
     ) STRICT`,
+    // Old decision code can try to keep a refusal with the provider's
+    // proposed name without touching the pending suggestion row.
+    `CREATE TRIGGER operations_google_contact_reply_guard BEFORE INSERT ON operations_requests
+      WHEN json_extract(NEW.answer, '$.suggestion.made_by') = 'diligent'
+        AND (COALESCE(json_extract(NEW.answer, '$.suggestion.name'), '') != 'Google Contacts'
+          OR json_type(NEW.answer, '$.suggestion.reach') IS NOT NULL)
+      BEGIN SELECT RAISE(ABORT, 'Google Contacts replies require retention-aware People code'); END`,
   ],
 };
 
@@ -59,8 +66,8 @@ export type Door = {
   // with the call's first landing, or by themselves when the call makes none,
   // including an unknown name, an ordinary refusal or a failure. A device
   // request keeps its note separate while checking for a kept answer.
-  // `standing` is a capture device's, as access gave it with the caller: the
-  // door lands nothing of a device's call without checking it in the landing.
+  // The door checks standing in the landing of capture-device calls and
+  // agent calls to Act operations.
   run(caller: Caller, name: string, input: unknown, seen?: readonly Write[], standing?: Standing): Promise<Ran>;
   // The calls one request carries, as one function: each runs as `run` does,
   // and what access noted of the caller being seen lands once, with the
@@ -88,6 +95,14 @@ export function refusal(result: AnyOperationResult, about?: string): Answer {
   return { result, description: about === undefined ? meaning : `${meaning} ${about}` };
 }
 
+export const KEPT_REPLAY = Symbol.for('diligent.operations.keptReplay');
+export const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
+const CONDITIONAL_OUTCOME = Symbol.for('diligent.operations.conditionalOutcome');
+type ConditionalFallback = { when: Write; otherwise: { answer: Answer; on?: string } };
+type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash' | { answer: Answer; checks: readonly Write[] }>;
+type KeptFingerprint = (request: string, checked: string) => Promise<string | null>;
+type WorkWithKeptHooks = Work & { [KEPT_REPLAY]?: KeptReplayHook; [KEPT_FINGERPRINT]?: KeptFingerprint };
+
 // `operations` is the list the door serves. The running program gives none,
 // so it serves the operations list and nothing else. A test may give its own,
 // to put an operation of its own beside the list's.
@@ -97,8 +112,9 @@ export function openDoor(options: {
   now?: () => Date;
   operations?: readonly Operation[];
   keptChecks?: Readonly<Record<string, KeptAnswerCheck>>;
+  ownerViewGuard?: Write;
 }): Door {
-  const { store, work, keptChecks } = options;
+  const { store, work, keptChecks, ownerViewGuard } = options;
   const now = options.now ?? (() => new Date());
   const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
@@ -109,6 +125,13 @@ export function openDoor(options: {
   for (const name of Object.keys(work)) {
     if (!operations.has(name)) {
       throw new Error(`The work ${name} is not in the operations list.`);
+    }
+    const hooks = work[name] as WorkWithKeptHooks;
+    if (hooks[KEPT_REPLAY] !== undefined || hooks[KEPT_FINGERPRINT] !== undefined) {
+      const operation = operations.get(name);
+      if (operation?.level !== 'you' || !operation.request_id) {
+        throw new Error(`Kept-answer hooks for ${name} need an owner operation with a request ID.`);
+      }
     }
   }
   for (const name of Object.keys(keptChecks ?? {})) {
@@ -375,7 +398,7 @@ export function openDoor(options: {
   // with the first landing that starts, and comes back for the next if that
   // one does not land, so it lands once, even while the request's calls run
   // at the same time. `after` lands it by itself when no landing of a call
-  // has. A possible device replay takes its note out of this fallback.
+  // has. A protected replay takes its note out of this fallback.
   type Landing = (writes: readonly Write[], finalCheck?: Write) => Promise<'landed' | 'clash'>;
   function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void>; takeSeen(): readonly Write[]; returnSeen(writes: readonly Write[]): void } {
     let unseen = seen;
@@ -566,10 +589,9 @@ export function openDoor(options: {
     if (turned !== null && (caller.kind !== 'device' || operation.device !== true || !operation.request_id)) {
       return refuseAdmission(turned, who);
     }
-    // A device's call lands only with its standing checked in the landing,
-    // so a device let in with nothing to check it by is let no further.
-    if (turned === null && caller.kind === 'device' && standing === undefined) {
-      throw new Error('A capture device was let in with no standing to check its landing by.');
+    const requiresStanding = caller.kind === 'device' || (caller.kind === 'agent' && operation.level === 'act');
+    if (turned === null && requiresStanding && standing === undefined) {
+      throw new Error('A protected caller was let in with no standing to check its landing by.');
     }
 
     const check = checkInput(operation, input);
@@ -583,16 +605,21 @@ export function openDoor(options: {
     // agents keep their existing keys, including those already in the store.
     const requestKey = requestId !== null && caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
     // The fallback may write seen only after a lookup establishes that a
-    // device request has no matching reply. Once matched, the replay owns
+    // protected request has no matching reply. Once matched, the replay owns
     // the note across all retries, including a failed lookup or refresh.
     let replay: { seen: readonly Write[]; matched: boolean } | undefined;
     const stageReplay = () => {
-      if (caller.kind === 'device' && requestKey !== null) {
+      if (requiresStanding && requestKey !== null) {
         replay ??= { seen: takeSeen(), matched: false };
       }
     };
     stageReplay();
-    const fingerprint = requestKey === null ? null : await fingerprintOf(name, who, check.input);
+    const hooks = work[name] as WorkWithKeptHooks;
+    const protect = hooks[KEPT_FINGERPRINT];
+    const fingerprint = requestKey === null ? null : protect === undefined
+      ? await fingerprintOf(name, who, check.input)
+      : await protect(requestKey, fingerprintInput(name, who, check.input));
+    if (requestKey !== null && fingerprint === null) return { answer: refusal('unavailable') };
     const readKept = async () => {
       if (requestKey === null) {
         return undefined;
@@ -623,22 +650,12 @@ export function openDoor(options: {
     // same one when it is run again below, and no other call ever has it.
     const run = crypto.randomUUID();
 
-    // The caller the work is given. It is the caller as identified, until a
-    // device's landing clashes and the device is read again.
+    // A protected caller's authority is checked in the same landing as the
+    // work and on replay. A clash may mean that authority has changed.
     let reader = caller;
-    // A device is handed a result of a marked operation only out of a landing
-    // that begins with the check of its standing as it is at that moment:
-    // the device still there, still on, its token still the one this request
-    // came with, and the door the operation comes through still on. That
-    // holds for a result with rows to write, for one with nothing to write,
-    // and for a kept answer given again.
-    const standingNow = (): Write[] => (reader.kind === 'device' ? [standing!.holds(doorOf(operation))] : []);
-    // After a device's landing clashed, the clash may be its own standing.
-    // The device is read again and the first reading is never used again. The
-    // refusal is what a new call would get now, or nothing when a new call
-    // would be let in, and then the pass is made again.
+    const standingNow = (): Write[] => (requiresStanding ? [standing!.holds(doorOf(operation))] : []);
     const readAgain = async (): Promise<Ran | null> => {
-      if (reader.kind !== 'device') {
+      if (!requiresStanding) {
         return null;
       }
       // A clash can mean another call kept this request's reply. Keep seen
@@ -649,7 +666,7 @@ export function openDoor(options: {
       if (fresh === null) {
         return null;
       }
-      // A concurrent add may have kept this exact reply before the device
+      // A concurrent call may have kept this exact reply before the caller
       // lost standing, even if the first pass did not find it.
       if (replay?.matched || (await readKept())?.fingerprint === fingerprint) {
         skipSeenFallback();
@@ -663,15 +680,33 @@ export function openDoor(options: {
       if (requestKey !== null && fingerprint !== null) {
         const kept = await readKept();
         if (kept !== undefined) {
-          if (kept.fingerprint !== fingerprint) {
+          if (kept.fingerprint !== fingerprint &&
+            (protect === undefined || kept.fingerprint !== await fingerprintOf(name, who, check.input))) {
             return refuse(notes, skipSeenFallback, actor, operation, who, at, refusal('request_id_reused'));
           }
           // The repeat: the same answer. The change is not made again and no
           // line is written for it. A permitted repeat still notes that
-          // the caller was seen. A device gets its reply only while its
+          // the caller was seen. A protected caller gets its reply only while its
           // standing and any part-specific guard hold.
-          if (reader.kind !== 'device') {
-            return { answer: JSON.parse(kept.answer) as Answer };
+          if (!requiresStanding) {
+            if (ownerViewGuard !== undefined && (await store.land([ownerViewGuard])) !== 'landed') continue;
+            const answer = JSON.parse(kept.answer) as Answer;
+            const checked = await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run, authority: ownerViewGuard }, answer);
+            if (checked === 'clash') continue;
+            if (typeof checked === 'object') {
+              if (ownerViewGuard === undefined) continue;
+              if (!Object.hasOwn(operation.results, checked.answer.result)) {
+                throw new Error(`${name} reconciled to ${checked.answer.result}, which is not one of its named results.`);
+              }
+              const sameAnswer = stillTrue('SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = ?',
+                [requestKey, kept.fingerprint, kept.answer]);
+              // Keep the original request, fingerprint and retention time.
+              if ((await store.land([ownerViewGuard, sameAnswer, ...checked.checks, {
+                sql: 'UPDATE operations_requests SET answer = ? WHERE request_id = ?', values: [JSON.stringify(checked.answer), requestKey],
+              }])) !== 'landed') continue;
+              return { answer: checked.answer };
+            }
+            return { answer };
           }
           const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
           const guard = checked === undefined ? [] : [checked.guard];
@@ -689,7 +724,8 @@ export function openDoor(options: {
         }
       }
 
-      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run });
+      const [authority] = reader.kind === 'agent' ? standingNow() : [];
+      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run, ...(authority === undefined ? {} : { authority }) });
       const { answer } = outcome;
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
@@ -718,7 +754,98 @@ export function openDoor(options: {
       // effect's unkept warning or `text_add`'s `already_have`, keeps its line
       // unbounded.
       const isWorkRefusal = actor !== null && (WORK_REFUSALS.has(answer.result) || (operation.refusals ?? []).includes(answer.result));
-      if (isWorkRefusal) {
+      const conditional = (outcome as Outcome & { [CONDITIONAL_OUTCOME]?: ConditionalFallback })[CONDITIONAL_OUTCOME];
+      if (conditional !== undefined) {
+        const alt = conditional.otherwise.answer;
+        if (!Object.hasOwn(operation.results, alt.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, alt.result)) {
+          throw new Error(`${name} answered ${alt.result}, which is not one of its named results.`);
+        }
+        if (alt.result === DOOR_OFF) {
+          throw new Error(`The work of ${name} answered ${DOOR_OFF}, which only the door answers.`);
+        }
+        if (caller.kind !== 'you' || requestKey === null || fingerprint === null) {
+          throw new Error(`${name} returned a conditional outcome outside a keyed owner call.`);
+        }
+        const altUnkept = (operation.not_kept ?? []).includes(alt.result);
+        if (isUnkept || altUnkept) {
+          throw new Error(`${name} returned a conditional outcome with an unkept result.`);
+        }
+        if ((operation.shown_once ?? []).length > 0) {
+          throw new Error(`${name} returned a conditional outcome on an operation with shown_once fields.`);
+        }
+        if (answer.result === alt.result) {
+          throw new Error(`${name} returned a conditional outcome with identical primary and alternate results.`);
+        }
+        const altJson = JSON.stringify(alt);
+        const actorWho = outcome.as ?? who;
+        if (operation.changes && actorWho !== null) {
+          const primaryEntry: ActivityEntry = { at: at.toISOString(), who: actorWho, operation: operation.name, on: outcome.on ?? null, result: answer.result };
+          const altEntry: ActivityEntry = { at: at.toISOString(), who: actorWho, operation: operation.name, on: conditional.otherwise.on ?? null, result: alt.result };
+          if (!isActivityEntry(primaryEntry) || !isActivityEntry(altEntry)) {
+            throw new TypeError('An activity line must be exactly: at, who, operation, on, result.');
+          }
+        }
+        const activityWrites: Write[] = operation.changes && actorWho !== null
+          ? [{
+              sql: `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+                INSERT INTO activity (at, who, operation, on_what, result)
+                SELECT ?, ?, ?, CASE WHEN ok THEN ? ELSE ? END, CASE WHEN ok THEN ? ELSE ? END FROM cond`,
+              values: [
+                ...conditional.when.values,
+                at.toISOString(),
+                actorWho,
+                operation.name,
+                outcome.on ?? null,
+                conditional.otherwise.on ?? null,
+                answer.result,
+                alt.result,
+              ],
+            }]
+          : [];
+        const keptWrites: Write[] = [{
+          sql: `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+            INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
+            SELECT ?, ?, CASE WHEN ok THEN ? ELSE ? END, ? FROM cond`,
+          values: [...conditional.when.values, requestKey, fingerprint, keptEntry!.answerJson, altJson, at.toISOString()],
+        }];
+        const consistencyGuard: Write[] = [
+          stillTrue(
+            `WITH cond(ok) AS (SELECT EXISTS (${conditional.when.sql}))
+              SELECT 1 FROM cond
+              WHERE EXISTS (SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = CASE WHEN cond.ok THEN ? ELSE ? END)
+                AND ${activityWrites.length > 0
+                  ? `EXISTS (SELECT 1 FROM activity WHERE rowid = (SELECT MAX(rowid) FROM activity)
+                      AND at = ? AND who = ? AND operation = ?
+                      AND on_what IS (CASE WHEN cond.ok THEN ? ELSE ? END)
+                      AND result = CASE WHEN cond.ok THEN ? ELSE ? END)`
+                  : '1 = 1'}`,
+            [
+              ...conditional.when.values,
+              requestKey,
+              fingerprint,
+              keptEntry!.answerJson,
+              altJson,
+              ...(activityWrites.length > 0
+                ? [at.toISOString(), actorWho, operation.name, outcome.on ?? null, conditional.otherwise.on ?? null, answer.result, alt.result]
+                : []),
+            ],
+          ),
+        ];
+        const writes: Write[] = [...(outcome.writes ?? []), ...activityWrites, ...keptWrites, ...consistencyGuard];
+        if ((await land([...(ownerViewGuard === undefined ? [] : [ownerViewGuard]), ...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+          const committed = await readKept();
+          if (committed === undefined || committed.fingerprint !== fingerprint) {
+            throw new Error(`${name} landed a conditional outcome without a matching kept answer.`);
+          }
+          if (committed.answer === keptEntry!.answerJson) {
+            return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
+          }
+          if (committed.answer === altJson) {
+            return { answer: alt };
+          }
+          throw new Error(`${name} landed an unexpected conditional answer.`);
+        }
+      } else if (isWorkRefusal) {
         const landing = await landBoundedRefusal({
           actor,
           at,
@@ -753,9 +880,10 @@ export function openDoor(options: {
         ];
         // The check is the landing's first write, so nothing of the work lands
         // without it: not a row of the work, the line of the accepted call or
-        // its kept answer. A device's result with nothing to write still goes
+        // its kept answer. A protected result with nothing to write still goes
         // through a landing, which is then the check alone.
-        if ((await land([...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+        const view = ownerViewGuard === undefined ? [] : [ownerViewGuard];
+        if ((await land([...view, ...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
           return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
         }
       }
@@ -782,11 +910,26 @@ export function openDoor(options: {
 // A fingerprint of who asked for what. The same request ID with a different
 // operation, caller or input has a different one.
 async function fingerprintOf(name: string, who: Who | null, input: Record<string, unknown>): Promise<string> {
+  const bytes = new TextEncoder().encode(fingerprintInput(name, who, input));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function fingerprintInput(name: string, who: Who | null, input: Record<string, unknown>): string {
   const fields = Object.keys(input)
     .filter((field) => field !== REQUEST_ID_FIELD)
     .sort()
     .map((field) => [field, input[field]]);
-  const bytes = new TextEncoder().encode(JSON.stringify([name, who, fields]));
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return JSON.stringify([name, who, fields]);
+}
+
+export async function readExactKeptAnswer(store: Store, request: string, fingerprint: string | null) {
+  if (fingerprint === null) return null;
+  const [kept] = await store.rows<{ answer: string }>(
+    'SELECT answer FROM operations_requests WHERE request_id = ? AND fingerprint = ?', request, fingerprint);
+  return kept ? {
+    answer: JSON.parse(kept.answer) as Answer,
+    check: stillTrue('SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = ?',
+      [request, fingerprint, kept.answer]),
+  } : null;
 }

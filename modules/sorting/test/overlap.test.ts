@@ -143,11 +143,23 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
   const work = partsWork(store, access, read, undefined, undefined, calendar, {
     destination: githubDestination,
     canCreate: true,
+    canWrite: true,
     repository: async () => githubRepository,
     create: async () => ({ kind: 'created', issue: {
       id: 'I_synthetic', number: 1, title: 'Synthetic issue title', url: 'https://github.com/example-org/private-tasks/issues/1', repository: githubRepository,
     } }),
     issue: async () => null,
+    read: async () => ({ kind: 'unavailable' }),
+    comments: async () => [{
+      collection: 'comments', type: 'issue', repository: githubRepository, issue: 'I_synthetic',
+      requested: null, returned: null, has_next_page: false, comments: [],
+    }],
+    edit: async () => ({ kind: 'refused' }),
+    memberChoices: async () => null,
+    memberPages: async () => [],
+    changeMember: async () => 'refused',
+    comment: async () => ({ kind: 'refused' }),
+    inventory: async () => ({ kind: 'complete' as const, repository: githubRepository, issues: [] }),
   });
   const now = () => clock.now;
   const doors = {
@@ -1419,6 +1431,8 @@ type Probe = {
   input?: (it: Standing) => Record<string, unknown> | Promise<Record<string, unknown>>;
   result: string;
   changes: boolean;
+  unchangedRun?: true;
+  check?: (answer: Answer, it: Standing) => void | Promise<void>;
 };
 
 // The run is stopped, and its sorter opens another.
@@ -1589,6 +1603,15 @@ const PLAN_PROBES: readonly Probe[] = [
   },
 ];
 
+async function signedInOwner({ setup, made }: Parameters<Exclude<Probe['caller'], Caller | undefined>>[0]): Promise<Caller> {
+  const { answer, session } = await setup.door.run(nobody, 'sign_in', { password: made.password });
+  assert.equal(answer.result, 'signed_in');
+  assert.ok(session !== undefined && 'begin' in session);
+  const { caller } = await setup.access.identify({ session: session.begin, token: null }, setup.clock.now);
+  assert.equal(caller.kind, 'you');
+  return caller;
+}
+
 const PROBES: readonly Probe[] = [
   // What is not sorting's, one after another on one standing sort.
   { operation: 'whoami', result: 'you', changes: false },
@@ -1696,6 +1719,10 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'matter_set_state', input: (it) => ({ matter: it.fence, to: 'waiting' }), result: 'changed', changes: false },
+  { operation: 'matter_done', input: async (it) => ({ matter: it.fence,
+    version: ((await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter).version }), result: 'changed', changes: false },
+  { operation: 'matter_undo_done', input: async (it) => ({ matter: it.fence,
+    done_version: ((await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter).version }), result: 'changed', changes: false },
   { operation: 'link_move_message', input: (it) => ({ link: it.messageLink, to: it.stone }), result: 'moved', changes: false },
   { operation: 'link_accept_person', input: (it) => ({ link: it.personLink }), result: 'accepted', changes: false },
   { operation: 'link_remove_person', input: (it) => ({ link: it.personLink }), result: 'removed', changes: false },
@@ -1733,6 +1760,40 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
+  {
+    operation: 'person_list', own: true, input: () => ({ size: 100 }), result: 'listed', changes: false, unchangedRun: true,
+    check(answer, { person }) {
+      assert.ok((answer.people as { id: string }[]).some(({ id }) => id === person));
+      assert.equal(answer.next, null);
+    },
+  },
+  {
+    operation: 'person_directory_prepare', own: true, result: 'ready', changes: false, unchangedRun: true,
+    async first({ setup, person }) {
+      await setup.database.prepare('UPDATE people_directory SET name_key = NULL WHERE id = ?').bind(person).run();
+      assert.equal((await run(setup.door, you, 'person_list')).result, 'preparation_needed');
+    },
+    async check(answer, { setup, person }) {
+      assert.equal(answer.prepared, 1);
+      const listed = await run(setup.door, you, 'person_list');
+      assert.equal(listed.result, 'listed');
+      assert.ok((listed.people as { id: string }[]).some(({ id }) => id === person));
+    },
+  },
+  {
+    operation: 'person_history', own: true, caller: reader, input: ({ person }) => ({ person, size: 100 }),
+    result: 'listed', changes: false, unchangedRun: true,
+    async first({ setup, personLink }) {
+      assert.equal((await run(setup.door, you, 'link_accept_person', { link: personLink })).result, 'accepted');
+    },
+    check(answer, { fence, person, handed }) {
+      assert.deepEqual(answer.person, { id: person, confirmed: 'no' });
+      assert.equal(answer.coverage, 'linked_history');
+      assert.ok((answer.history as { matter: { id: string }; message: string | null }[]).some(
+        ({ matter, message }) => matter.id === fence && message === handed.deposit!.id,
+      ));
+    },
+  },
   // A person's ways to reach them are independent of a sort.
   { operation: 'person_find', input: () => ({ reach: '(360) 555-0142' }), result: 'found', changes: false },
   { operation: 'person_add', input: () => ({ name: 'A made-up person' }), result: 'added', changes: false },
@@ -1777,14 +1838,7 @@ const PROBES: readonly Probe[] = [
   {
     operation: 'agent_set',
     why: 'with the person signed in',
-    caller: async ({ setup, made }) => {
-      const { answer, session } = await setup.door.run(nobody, 'sign_in', { password: made.password });
-      assert.equal(answer.result, 'signed_in');
-      assert.ok(session !== undefined && 'begin' in session);
-      const { caller } = await setup.access.identify({ session: session.begin, token: null }, setup.clock.now);
-      assert.equal(caller.kind, 'you');
-      return caller;
-    },
+    caller: signedInOwner,
     input: agentSwitchOff,
     result: 'changed',
     changes: false,
@@ -1856,6 +1910,10 @@ const PROBES: readonly Probe[] = [
   { operation: 'account_connect_finish', input: () => ({ state: 'a'.repeat(43), code: 'made-up-code' }), result: 'refused', changes: false },
   { operation: 'account_list', result: 'listed', changes: false },
   { operation: 'account_disconnect', input: () => ({ account: 'ffffffffffffffff' }), result: 'unknown_account', changes: false },
+  { operation: 'contacts_status', caller: signedInOwner, result: 'not_granted', changes: false },
+  { operation: 'contacts_preview', caller: signedInOwner, result: 'not_granted', changes: false },
+  { operation: 'contacts_stage', caller: signedInOwner, input: () => ({ preview: 'made-up-ticket' }), result: 'not_granted', changes: false },
+  { operation: 'contacts_disconnect', caller: signedInOwner, result: 'contacts_disconnected', changes: false },
   // No mailbox is connected here, so a check looks at none. That a check
   // notices mail and changes no run is sources' test of a check racing a sort.
   { operation: 'mail_check', result: 'checked', changes: false, why: 'with no mailbox connected' },
@@ -1871,6 +1929,22 @@ const PROBES: readonly Probe[] = [
   { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
   { operation: 'attachment_get', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1' }), result: 'unknown_account', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
+  { operation: 'reply_context', input: (it) => ({ matter: it.fence, version: 2_000_000, link: '1111111111111111', source: '2222222222222222' }), result: 'changed_since', changes: false },
+  // The ordinary install has no paired simulator.
+  { operation: 'text_send_preview', input: () => ({ origin: 'conversation', line: 'fixture-line', thread: 'fixture-thread' }), result: 'unavailable', changes: false },
+  {
+    operation: 'text_send',
+    input: () => ({
+      intent: '0123456789abcdef', line: 'fixture-line', phone: 'fixture-phone', sender_binding: 'fixture-binding',
+      to: '+13605550161', revision: 'fixture-revision', origin: 'conversation', thread: 'fixture-thread',
+      text: 'A made-up reply', confirm: true,
+    }),
+    result: 'unavailable',
+    changes: false,
+  },
+  { operation: 'text_send_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_origin', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_attempt_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
   { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },
@@ -1885,6 +1959,9 @@ const PROBES: readonly Probe[] = [
   { operation: 'send_status', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_withdraw', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'no_send', changes: false },
   { operation: 'send_cancel', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1' }), result: 'cancelled', changes: false },
+  { operation: 'agent_mail_get', input: () => ({ account: 'ffffffffffffffff' }), result: 'mail_account_unavailable', changes: false },
+  { operation: 'agent_mail_set', input: () => ({ account: 'ffffffffffffffff', mode: 'never', policy_revision: 0 }), result: 'mail_account_unavailable', changes: false },
+  { operation: 'agent_mail_approval', input: () => ({ account: 'ffffffffffffffff', draft: 'r-1', version: 'v-1', policy_revision: 0, approved: true }), result: 'mail_account_unavailable', changes: false },
   // Preparing and discarding a reply write only effects' own row. Supply a
   // local mailbox standing so the successful calls exercise those writes.
   {
@@ -1932,8 +2009,19 @@ const PROBES: readonly Probe[] = [
     result: 'issue_created', changes: false,
   },
   { operation: 'github_issue_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_status', changes: false },
+  { operation: 'github_issue_inventory', input: () => ({ repository_id: githubDestination.id }), result: 'issue_inventory', changes: false },
+  { operation: 'github_issue_link_status', input: ({ fence }) => ({ matter: fence }), result: 'issue_link_status', changes: false },
   { operation: 'github_issue_lookup', input: ({ fence }) => ({ matter: fence }), result: 'issue_unverified', changes: false },
   { operation: 'github_issue_attach', input: ({ fence }) => ({ matter: fence, number: 1, issue_id: 'I_synthetic', confirm: true }), result: 'issue_already_attached', changes: false },
+  { operation: 'github_issue_read', input: ({ fence }) => ({ matter: fence }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_update', input: ({ fence }) => ({ matter: fence, state: 'closed', confirm: true }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_edit_details', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    original_title: 'Synthetic issue title', title: 'Renamed', confirm: true }), result: 'issue_stale', changes: false },
+  { operation: 'github_issue_member_choices', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    collection: 'assignees', action: 'add' }), result: 'issue_member_unavailable', changes: false },
+  { operation: 'github_issue_change_member', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
+    collection: 'assignees', action: 'add', node: 'U_anja', name: 'anja-sample', confirm: true }), result: 'issue_member_unavailable', changes: false },
+  { operation: 'github_issue_comment', input: ({ fence }) => ({ matter: fence, body: 'Synthetic comment', confirm: true }), result: 'issue_unverified', changes: false },
   {
     operation: 'event_dismiss',
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
@@ -1964,8 +2052,11 @@ test('every operation that changes what a run was offered, or the outcome of a m
     assert.ok(before.run !== undefined, `${about}: a run is open`);
     const answer = await run(it.setup.door, caller, probe.operation, (await probe.input?.(it)) ?? {});
     assert.equal(answer.result, probe.result, about);
-    const touched = touchedBetween(before, await offeredState(it.setup));
+    const afterState = await offeredState(it.setup);
+    const touched = touchedBetween(before, afterState);
     assert.equal(touched.length > 0, probe.changes, `${about}: whether it changed a row of what a run was offered, or a message's outcome`);
+    if (probe.unchangedRun) assert.deepEqual(afterState.run, before.run, `${about}: the open sort did not move`);
+    await probe.check?.(answer, it);
     if (touched.length === 0) {
       continue;
     }

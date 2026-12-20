@@ -67,6 +67,7 @@ export class PageNode {
   parent: PageNode | null = null;
   listeners = new Map<string, Listener[]>();
   onclick: Listener | null = null;
+  scrollTop = 0;
   // How many times this node's children were replaced whole: a view is drawn
   // by replacing the children of its box, so this counts its drawings.
   replaced = 0;
@@ -190,8 +191,11 @@ export class PageNode {
 
   // The controls of a form, as a form's `elements` holds them. A control's
   // name and type are its attributes here.
-  get elements(): PageNode[] {
-    return ['input', 'select', 'textarea', 'button'].flatMap((tag) => this.querySelectorAll(tag));
+  get elements(): PageNode[] & { namedItem(name: string): PageNode | null } {
+    const controls = ['input', 'select', 'textarea', 'button'].flatMap((tag) => this.querySelectorAll(tag));
+    return Object.assign(controls, {
+      namedItem: (name: string) => controls.find((control) => control.name === name || control.getAttribute('id') === name) ?? null,
+    });
   }
 
   get name(): string {
@@ -227,6 +231,10 @@ export class PageNode {
 
   append(...items: (PageNode | string)[]): void {
     for (const item of items) {
+      if (item instanceof PageNode && item.tag === '#document-fragment') {
+        this.append(...item.children.splice(0));
+        continue;
+      }
       if (typeof item !== 'string') {
         item.remove();
         item.parent = this;
@@ -305,6 +313,19 @@ export class PageNode {
     return node === this ? this.#focused : null;
   }
 
+  get isConnected(): boolean {
+    let root: PageNode = this;
+    while (root.parent) root = root.parent;
+    return root.tag === '#document';
+  }
+
+  contains(node: PageNode | null): boolean {
+    for (let current = node; current !== null; current = current.parent) {
+      if (current === this) return true;
+    }
+    return false;
+  }
+
   focus(): void {
     let root: PageNode = this;
     while (root.parent) {
@@ -334,26 +355,22 @@ export class PageNode {
   // together, and such parts with spaces between them for "somewhere inside".
   querySelectorAll(selector: string): PageNode[] {
     // A space inside the brackets of an attribute is part of its value.
-    const chain = selector.trim().split(/\s+(?![^[]*\])/).map(compoundOf);
+    const chains = selector.split(/,(?![^[]*\])/).map((part) => part.trim().split(/\s+(?![^[]*\])/).map(compoundOf));
+    const matches = (child: PageNode, chain: Compound[]): boolean => {
+      if (!child.#matches(chain.at(-1)!)) return false;
+      let above = child.parent;
+      let left = chain.length - 2;
+      while (left >= 0 && above !== null && above !== this.parent) {
+        if (above.#matches(chain[left]!)) left -= 1;
+        above = above.parent;
+      }
+      return left < 0;
+    };
     const found: PageNode[] = [];
     const visit = (node: PageNode): void => {
       for (const child of node.children) {
-        if (typeof child === 'string') {
-          continue;
-        }
-        if (child.#matches(chain.at(-1)!)) {
-          let above: PageNode | null = child.parent;
-          let left = chain.length - 2;
-          while (left >= 0 && above !== null && above !== this.parent) {
-            if (above.#matches(chain[left]!)) {
-              left -= 1;
-            }
-            above = above.parent;
-          }
-          if (left < 0) {
-            found.push(child);
-          }
-        }
+        if (typeof child === 'string') continue;
+        if (chains.some((chain) => matches(child, chain))) found.push(child);
         visit(child);
       }
     };
@@ -383,7 +400,7 @@ export class PageNode {
   // tap or a keystroke would call it, and what they return is waited for.
   // `more` is what else the event carries, such as a key's `key`.
   async fire(type: string, more: Record<string, unknown> = {}): Promise<void> {
-    const event: PageEvent = { ...more, type, target: (more.target as PageNode | undefined) ?? this, preventDefault: () => {} };
+    const event: PageEvent = { preventDefault: () => {}, ...more, type, target: (more.target as PageNode | undefined) ?? this };
     const called = [...(this.listeners.get(type) ?? []), ...(type === 'click' && this.onclick !== null ? [this.onclick] : [])];
     await Promise.all(called.map((listener) => listener(event)));
   }
@@ -529,6 +546,8 @@ export async function openPage(options: {
   headers(): Record<string, string>;
   media?: (query: string) => boolean;
   window?: Record<string, unknown>;
+  // Observe a full navigation without following it.
+  navigate?: (address: string) => void;
   // Given, it is handed the cookies each answer to the script's own request
   // sets, as a browser keeps them for the page.
   cookies?: (setCookies: string[]) => void;
@@ -539,7 +558,9 @@ export async function openPage(options: {
     body,
     documentElement: root.querySelector('html')!,
     createElement: (tag: string) => new PageNode(tag),
+    createTextNode: (words: string) => words,
     createElementNS: (_space: string, tag: string) => new PageNode(tag),
+    createDocumentFragment: () => new PageNode('#document-fragment'),
     getElementById: (id: string) => root.querySelector(`[id="${id}"]`),
   });
 
@@ -550,6 +571,8 @@ export async function openPage(options: {
   let hash = options.hash;
   const failures: unknown[] = [];
   const location = {
+    ...(options.navigate === undefined ? {} : { origin: options.origin, assign: options.navigate }),
+    replace(next: string) { this.hash = next; },
     get hash() {
       return hash;
     },

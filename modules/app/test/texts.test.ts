@@ -276,7 +276,7 @@ test('captureLineInfo and captureStatusItems explain all 7 S5 capture states in 
   const cases: { state: string; attention: boolean; match: RegExp }[] = [
     { state: 'fresh', attention: false, match: /checking in normally/i },
     { state: 'behind', attention: true, match: /3 items left to send/i },
-    { state: 'silent', attention: true, match: /not coming in/i },
+    { state: 'silent', attention: true, match: /has not checked in/i },
     { state: 'no_permission', attention: true, match: /SMS permission/i },
     { state: 'held_back', attention: true, match: /battery is restricted.*standby bucket is restricted/i },
     { state: 'off', attention: false, match: /Capture is off/i },
@@ -323,6 +323,21 @@ test('captureLineInfo and captureStatusItems explain all 7 S5 capture states in 
   assert.equal(summary.doorsText, 'Doors on: Texts, Contacts');
   assert.equal(summary.seenText, 'never');
   assert.equal(summary.madeText, 'at(2026-12-01T10:00)');
+});
+
+test('a Calls and voicemail feeder never appears as a second Texts feed', () => {
+  const feeder = { line: 'calls', state: 'silent', feeds: { texts: false, calls: true },
+    stored_call_at: '2026-12-02T10:00:00.000Z', stored_text_at: '2026-12-02T09:00:00.000Z' };
+  const phone = { line: 'phone', state: 'fresh', feeds: { texts: true, calls: true } };
+  const capture = { result: 'status', lines: [feeder, phone] };
+  const [calls, textsAndCalls] = captureStatusItems(capture, null, fixedWhen);
+  assert.equal(calls!.short, 'not checking in');
+  const callDetails = calls!.lines.map(({ text }: { text: string }) => text).join(' ');
+  assert.match(callDetails, /Feeds: Calls and voicemail.*Newest kept call or voicemail/);
+  assert.doesNotMatch(callDetails, /text/i);
+  assert.match(textsAndCalls!.lines.map(({ text }: { text: string }) => text).join(' '), /Feeds: Texts, Calls and voicemail/);
+  assert.equal(captureHealthSummary(capture)?.count, 1);
+  assert.equal(captureHealthSummary(capture, new Map(), feeder.line), null);
 });
 
 test('captureHealthSummary stays compact and scopes to the selected line', () => {

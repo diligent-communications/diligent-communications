@@ -37,7 +37,7 @@ async function lines(answer?: Answer): Promise<Record<string, BriefLine>> {
 // One source message of this kind and account, noticed and linked in force to
 // the matter, as having happened `hoursAgo`. Written straight into the test
 // install's database, as the made-up Brief is.
-async function linkedMessage(matter: string, kind: SourceMessage['kind'], account: string, hoursAgo: number, words: { quote: string; sender: string }): Promise<{ message: string; link: string }> {
+async function linkedMessage(matter: string, kind: SourceMessage['kind'], account: string, hoursAgo: number, words: { quote: string; sender: string }, hints: string[] = [], reachable: SourceMessage['reachable'] = 'yes'): Promise<{ message: string; link: string }> {
   const database = await it.install.database();
   const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
   const message: SourceMessage = {
@@ -48,8 +48,8 @@ async function linkedMessage(matter: string, kind: SourceMessage['kind'], accoun
     thread: null,
     happened_at: at,
     noticed_at: at,
-    hints: [],
-    reachable: 'yes',
+    hints,
+    reachable,
     outcome: null,
     reason: null,
     outcome_by: null,
@@ -143,6 +143,27 @@ test("each matter's line says who it is with: its person record, accepted before
   for (const sender of ['Della Prewitt', 'Bram Okafor', 'Pellworth Lumber billing', 'Lower Tamsin Water District']) {
     assert.equal(written.includes(sender), false, sender);
   }
+});
+
+test('the voicemail flag belongs only to the selected source, even when a newer link is gone or moved', async () => {
+  const { registration, sealant } = it.brief.matters;
+  const matter = registration!;
+  const words = { quote: 'MARK-voicemail words', sender: 'MARK-voicemail sender' };
+  const mail = { kind: 'mail', account: 'work1' };
+  const call = { kind: 'call', account: 'phone1' };
+  await linkedMessage(matter, 'call', 'phone1', 8, words, ['in']);
+  assert.deepEqual((await lines())[matter]!.from, call);
+  await linkedMessage(matter, 'call', 'phone1', 7, words, ['in', 'missed']);
+  assert.deepEqual((await lines())[matter]!.from, call);
+  await linkedMessage(matter, 'call', 'phone1', 6, words, ['in', 'voicemail']);
+  assert.deepEqual((await lines())[matter]!.from, { ...call, via: 'voicemail' });
+  const copy = await linkedMessage(matter, 'mail', 'work1', 5, words, ['INBOX', 'voicemail'], 'gone');
+  assert.deepEqual((await lines())[matter]!.from, mail, 'a known but gone source still supplies the origin');
+  assert.equal((await it.onScreen.call('link_move_message', { request_id: crypto.randomUUID(), link: copy.link, to: sealant })).result, 'moved');
+  const afterMove = await lines();
+  assert.deepEqual(afterMove[matter]!.from, { ...call, via: 'voicemail' });
+  assert.deepEqual(afterMove[sealant!]!.from, mail);
+  assert.equal(JSON.stringify(afterMove).includes('MARK-voicemail'), false);
 });
 
 test('Waiting has a line for each matter marked waiting, and a read of the lines writes nothing', async () => {

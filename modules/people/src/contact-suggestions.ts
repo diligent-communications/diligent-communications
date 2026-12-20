@@ -95,7 +95,7 @@ function fingerprintOf(by: Who, name: string, keys: readonly string[]): string {
 // line; a suggestion of the same fingerprint landing first makes it clash,
 // and read again it is the waiting one. Every plan here is landed by the door
 // alone, which runs it again after a clash.
-export async function planSuggest(store: Store, input: { by: Who; name: string; values: readonly string[] }, now: Date): Promise<{ receipt: Receipt; writes: Write[] }> {
+export async function planSuggest(store: Store, input: { by: Who; name: string; values: readonly string[]; googleRevision?: string }, now: Date): Promise<{ receipt: Receipt; writes: Write[] }> {
   const name = input.name.trim();
   if (!isWho(input.by)) {
     return { receipt: { result: 'invalid_input', description: 'A suggestion must say who made it.' }, writes: [] };
@@ -117,7 +117,7 @@ export async function planSuggest(store: Store, input: { by: Who; name: string; 
       reach.push({ kind: reachKindOf(key), shown, key });
     }
   }
-  const fingerprint = fingerprintOf(input.by, name, reach.map((one) => one.key));
+  const fingerprint = input.googleRevision ?? fingerprintOf(input.by, name, reach.map((one) => one.key));
   const [waiting] = await store.rows<Row>(`SELECT ${COLUMNS} FROM people_suggestions WHERE fingerprint = ? AND state = 'pending'`, fingerprint);
   if (waiting !== undefined) {
     return { receipt: { result: 'already_suggested', description: 'The same suggestion is already waiting for the owner. Nothing changed.', suggestion: fromRow(waiting) }, writes: [] };
@@ -142,9 +142,14 @@ function decided(suggestion: Suggestion): Receipt {
 
 // The writes that close a waiting suggestion, guarded so that two decisions
 // at once never both land: the second finds it no longer waiting.
-function closeWrites(id: string, state: 'accepted' | 'dismissed', person: string | null, madePerson: boolean, now: Date): Write[] {
+function closeWrites(suggestion: Suggestion, state: 'accepted' | 'dismissed', person: string | null, madePerson: boolean, now: Date): Write[] {
+  const { id, made_by } = suggestion;
   return [
     stillTrue(`SELECT 1 FROM people_suggestions WHERE id = ? AND state = 'pending'`, [id]),
+    ...(made_by === 'diligent' ? [{
+      sql: "UPDATE people_suggestions SET name = 'Google Contacts', reach = '[]' WHERE id = ? AND state = 'pending'",
+      values: [id],
+    }] : []),
     {
       sql: `UPDATE people_suggestions SET state = ?, person = ?, made_person = ?, decided_at = ?, reach = '[]', fingerprint = id WHERE id = ? AND state = 'pending'`,
       values: [state, person, madePerson ? 1 : 0, now.toISOString(), id],
@@ -213,13 +218,16 @@ export async function planAccept(store: Store, id: string, to: AcceptTo, now: Da
     writes.push(reachWrite(reach, 'you', now));
     writes.push({ sql: 'INSERT INTO people_suggestion_reach (suggestion, reach) VALUES (?, ?)', values: [id, reach.id] });
   }
-  writes.push(...closeWrites(id, 'accepted', person.id, to.kind === 'new', now));
+  writes.push(...closeWrites(suggestion, 'accepted', person.id, to.kind === 'new', now));
   const after: Suggestion = { ...suggestion, reach: [], state: 'accepted', person: person.id, made_person: to.kind === 'new', decided_at: now.toISOString() };
   const kept = suggestion.reach.length - added.length;
+  const accepted = suggestion.made_by === 'diligent'
+    ? (to.kind === 'new' ? 'A new person was added' : 'The suggestion went to the selected person')
+    : (to.kind === 'new' ? `"${person.name}" was added` : `The suggestion went to "${person.name}"`);
   return {
     receipt: {
       result: 'accepted',
-      description: `${to.kind === 'new' ? `"${person.name}" was added` : `The suggestion went to "${person.name}"`}, with ${added.length} new ${added.length === 1 ? 'way' : 'ways'} to reach them${kept > 0 ? ` (${kept} they already had)` : ''}.`,
+      description: `${accepted}, with ${added.length} new ${added.length === 1 ? 'way' : 'ways'} to reach them${kept > 0 ? ` (${kept} they already had)` : ''}.`,
       suggestion: after,
       person,
       added: added.map((reach) => reach.id),
@@ -240,7 +248,7 @@ export async function planDismiss(store: Store, id: string, now: Date): Promise<
   }
   return {
     receipt: { result: 'dismissed', description: 'The suggestion was dismissed. No person or number changed.', suggestion: { ...suggestion, reach: [], state: 'dismissed', decided_at: now.toISOString() } },
-    writes: closeWrites(id, 'dismissed', null, false, now),
+    writes: closeWrites(suggestion, 'dismissed', null, false, now),
   };
 }
 
@@ -357,12 +365,21 @@ export const suggestionOperations: readonly Operation[] = [
 // A suggestion in an answer of a change: everything but its values.
 function withoutValues(suggestion: Suggestion): Omit<Suggestion, 'reach'> {
   const { reach: _values, ...rest } = suggestion;
-  return rest;
+  // Decision replies can be kept for replay. The provider's proposed name
+  // belongs in the pending review, or on a new person the owner accepted.
+  return rest.made_by === 'diligent' ? { ...rest, name: 'Google Contacts' } : rest;
 }
 
 function answerOf(receipt: Receipt): Answer {
-  const { suggestion, ...rest } = receipt;
-  return { ...rest, ...(suggestion === undefined ? {} : { suggestion: withoutValues(suggestion) }) };
+  const { suggestion, person, ...rest } = receipt;
+  const acceptedPerson = person === undefined || suggestion?.made_by !== 'diligent'
+    ? person
+    : { id: person.id, confirmed: person.confirmed };
+  return {
+    ...rest,
+    ...(acceptedPerson === undefined ? {} : { person: acceptedPerson }),
+    ...(suggestion === undefined ? {} : { suggestion: withoutValues(suggestion) }),
+  };
 }
 
 // A waiting suggestion as the owner's list shows it: each value with the

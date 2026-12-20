@@ -13,6 +13,7 @@ test('a Brief line is since when, where from and who with, each within its rule,
   assert.equal(isBriefLine(line), true);
   assert.equal(isBriefLine({ ...line, from: null, person: null }), true);
   assert.equal(isBriefLine({ ...line, from: { kind: 'call', account: 'phone1' } }), true);
+  assert.equal(isBriefLine({ ...line, from: { kind: 'call', account: 'phone1', via: 'voicemail' } }), true);
   assert.equal(isBriefLine({ ...line, person: { ...line.person, state: 'active', more: 0 } }), true);
 
   const { since: _since, ...missing } = line;
@@ -23,7 +24,10 @@ test('a Brief line is since when, where from and who with, each within its rule,
     { ...line, since: null },
     { ...line, from: { kind: 'fax', account: 'a1b2' } },
     { ...line, from: { kind: 'mail', account: 'someone@example.com' } },
-    // Where it came from names a kind and an account, and no word of the message.
+    { ...line, from: { kind: 'call', account: 'phone1', via: 'missed' } },
+    { ...line, from: { kind: 'call', account: 'phone1', via: undefined } },
+    { ...line, from: { kind: 'mail', account: 'a1b2', via: 'voicemail' } },
+    // Where it came from carries no word of the message.
     { ...line, from: { kind: 'mail', account: 'a1b2', sender: 'A made-up supplier' } },
     { ...line, from: { kind: 'mail', account: 'a1b2', subject: 'Invoice' } },
     { ...line, person: { ...line.person, state: 'removed' } },

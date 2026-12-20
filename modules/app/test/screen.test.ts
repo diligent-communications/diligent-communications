@@ -9,6 +9,7 @@ import { OPERATION_PATH, RETURN_PATH } from '../../host/src/addresses.ts';
 import { startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { PASSWORD_LENGTH } from '../../access/src/limits.ts';
+import { replyRecoveryOperations } from '../../effects/src/reply-recovery.ts';
 import { operationList } from '../../operations/src/list.ts';
 import { cssRules } from './helpers/css-rules.ts';
 
@@ -103,7 +104,7 @@ after(async () => {
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
   // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead)\('([a-z_]+)'/g), ([, name]) => name!));
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
@@ -112,13 +113,18 @@ test('every operation for the screen has a caller, and each form takes inputs it
   const mainCalls = calledByScript(source);
   // Calls is drawn by calls.js, Projects & Goals and a matter's project by
   // projects.js, and a matter's event proposal by calendar.js.
-  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'projects.js', 'calendar.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
+  const viewScripts = await Promise.all(['mail-write.js', 'mail-send.js', 'calls.js', 'contacts.js', 'projects.js', 'calendar.js', 'sms-composer.js', 'sms-drafts.js'].map((file) => readFile(path.join(publicFolder, file), 'utf8')));
   const called = new Set([...mainCalls, ...viewScripts.flatMap((file) => [...calledByScript(file)])]);
   // Google's return reaches account_connect_finish: the browser is sent back
   // to the return address, which the screen shows the person to give Google.
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
+    // Agents use the versioned Done contract. The owner screen uses its normal disposition control.
+    'matter_done',
+    'matter_undo_done',
+    // An agent reads the saved receipt. The owner screen can refresh the issue.
+    'github_issue_link_status',
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // An agent suggests a dated step. The person accepts or declines it on
@@ -136,6 +142,7 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'capture_report',
     'contact_suggest_in',
     'text_add',
+    'text_send_attempt_status',
   ]);
   for (const operation of operationList) {
     const mine = forms.filter((form) => form.operation === operation.name);
@@ -165,15 +172,29 @@ test('every operation for the screen has a caller, and each form takes inputs it
   for (const form of forms) {
     assert.ok(operationList.some((operation) => operation.name === form.operation), `${form.operation} is an operation`);
   }
+  // The Host installs these only for the authenticated same-origin screen.
+  assert.deepEqual(replyRecoveryOperations.map(({ name, level, changes, request_id }) => [name, level, changes, request_id]), [
+    ['brief_reply_recovery', 'you', false, false],
+    ['brief_reply_recovery_discard', 'you', true, true],
+  ]);
+  const ownerReplyCalls = new Set(replyRecoveryOperations.map(({ name }) => name));
+  for (const name of ownerReplyCalls) {
+    assert.ok(called.has(name), `${name} has a screen caller`);
+    assert.ok(!operationList.some((operation) => operation.name === name), `${name} stays outside the shared catalog`);
+  }
   for (const name of called) {
-    assert.ok(operationList.some((operation) => operation.name === name), `${name} is an operation`);
+    assert.ok(operationList.some((operation) => operation.name === name) || ownerReplyCalls.has(name) ||
+      ['local_sms_inspect', 'local_sms_replace'].includes(name), `${name} is a shared, owner-screen or simulator operation`);
   }
   // Settings keeps its prepared ID on the save attempt instead of using the
   // main script's operation table. Disposition sends also carry a prepared ID.
+  // The Reply writer uses the main call helper for the owner-only discard.
   assert.deepEqual(
     [...script.CHANGES].sort(),
-    operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set')
-      .map((operation) => operation.name).sort(),
+    [
+      ...operationList.filter((operation) => operation.request_id && mainCalls.has(operation.name) && operation.name !== 'settings_set'),
+      ...replyRecoveryOperations.filter((operation) => operation.request_id),
+    ].map((operation) => operation.name).sort(),
   );
   // A new password's shortest length is the one access sets.
   const lengths = Array.from(page.matchAll(/autocomplete="new-password" minlength="(\d+)"/g), ([, length]) => Number(length));
@@ -226,13 +247,29 @@ test('the Google scope and all five notice topics precede connection controls in
   assert.match(says.keeps!, /Signing out removes these copies from this device\. Disconnecting removes that mailbox's copy\./);
   assert.match(says.agent!, /handed a mail's words when the handover level is full/);
   assert.match(says.disconnect!, /Disconnect/);
-  // Only this view starts a connection: no Settings form does, and the script
-  // calls it in one place, which the controls below the notice use.
+  // Only this view starts the Mail connection: no Settings form does, and the
+  // script calls it in one place, which the controls below the notice use.
   assert.equal(formsOf(page).filter((form) => form.operation === 'account_connect_start').length, 1);
   assert.equal(view.includes('data-operation="account_connect_start"'), true);
   const source = await readFile(path.join(publicFolder, 'app.js'), 'utf8');
   assert.equal(source.match(/call\('account_connect_start'/g)?.length, 1);
-  assert.equal(source.match(/startConnect\(/g)?.length, 5);
+  // The Mail controls start through that one helper, each with only its input
+  // and output: the calendar grant, a sign-in again, a mailbox's set-up again,
+  // and the connect form.
+  assert.deepEqual(
+    Array.from(source.matchAll(/startConnect\((\{[^}]*\}|inputOf\(fields\)), output\)/g), ([, input]) => input),
+    [
+      "{ grant: 'calendar', account: account.id }",
+      '{ account: account.id }',
+      '{ account: accountId, client_id: clientId.value, client_secret: secret.value }',
+      'inputOf(fields)',
+    ],
+  );
+  // Settings' Contacts connection is the one started from a view that can be
+  // retired while its answer is on the way: it uses the same helper, and gives
+  // it the guard that stops a retired view drawing the answer.
+  assert.equal(source.match(/startConnect\(\{ grant: 'contacts', client_id: clientId\.value\.trim\(\), client_secret: secret\.value \}, output, current\)/g)?.length, 1);
+  assert.ok(source.includes('const current = () => latest(token) && state.isConnected;'));
   // Grant calendar is one of those controls: it names the calendar grant and
   // the mailbox, and nothing else.
   assert.equal(source.match(/startConnect\(\{ grant: 'calendar', account: account\.id \}, output\)/g)?.length, 1);
@@ -473,15 +510,23 @@ test("a message's Source opens only a validated Gmail, Texts or matching Calls a
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an external Gmail address to open is set in one place');
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-text'/g)).length, 1, 'a local text address to open is set in one place');
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-call'/g)).length, 1);
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address', 'state.address']);
+  const anchors = Array.from(messageSource.matchAll(/\bel\('a', \{([^}]+)\}\)/g), ([, attributes]) => [
+    /\bhref: ([^,]+)/.exec(attributes!)?.[1],
+    /\btext: '([^']+)'/.exec(attributes!)?.[1],
+  ]);
+  assert.deepEqual(anchors, [
+    ['state.address', 'Open in Gmail'],
+    ['state.address', 'Open in Texts'],
+    ['state.address', 'Open in Calls'],
+  ]);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
 });
 
 test('a Calls original must be the exact internal address of the current source', async () => {
   const { callOriginal } = await import(pathToFileURL(path.join(publicFolder, 'calls.js')).href);
-  assert.equal(callOriginal('/#/calls/currentcall', 'currentcall'), '#/calls/currentcall');
-  for (const address of ['/#/calls/othercall', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
+  assert.equal(callOriginal('/#/calls/currentcall?revision=0', 'currentcall'), '#/calls/currentcall?revision=0');
+  for (const address of ['/#/calls/othercall?revision=1', '/#/calls/currentcall', '/#/calls/currentcall?revision=01', '/#/calls/currentcall?revision=%31', '/#/calls/currentcall?revision=1&revision=2', '/#/calls/currentcall?x=1', 'https://example.test/#/calls/currentcall',
     '/#/calls/currentcall/extra', '/#/texts/line/currentcall', '/#/calls/%63urrentcall', undefined]) {
     assert.equal(callOriginal(address, 'currentcall'), null);
   }
@@ -555,17 +600,27 @@ test('every request goes through one place, and that one place ends the session 
   assert.ok(source.includes('  return send(operation, sent);\n}'));
   assert.ok(source.includes('const attempt = () => send(operation, sent, timeout === undefined ? undefined : AbortSignal.timeout(timeout));'));
   assert.ok(source.includes('const answer = await send(form.dataset.operation, input);'));
-  assert.ok(/async function startConnect\(input, output\) \{\s+const answer = await call\('account_connect_start', input\);/.test(source));
-  // It, and nothing else, ends the session on those two answers, and on an
-  // answer that begins a new session in place of the old one.
-  assert.ok(send.includes("if (answer?.result === 'not_signed_in') {\n    signInFirst();\n  } else if (answer?.result === 'signed_out' || beginsSession(operation, input, answer)) {\n    forgetSession();\n  }"));
-  assert.equal(Array.from(source.matchAll(/\bsignInFirst\(/g)).length, 2, 'only send calls signInFirst');
-  assert.equal(Array.from(source.matchAll(/\bforgetSession\(/g)).length, 3, 'only send and signInFirst call forgetSession');
-  assert.deepEqual(Array.from(source.matchAll(/\bsignInFirst\(\);/g)).length, 1, 'signInFirst is called from send only');
-  assert.deepEqual(Array.from(source.matchAll(/\bforgetSession\(\);/g)).length, 2, 'forgetSession is called from send and signInFirst only');
+  // One shared start, and an answer for a view that has been left is not drawn.
+  assert.ok(/async function startConnect\(input, output, current = \(\) => true\) \{\s+const answer = await call\('account_connect_start', input\);\s+if \(endedAnswer\(answer\) \|\| !current\(\)\) \{\s+return;\s+\}/.test(source));
+  // A refusal and an acknowledged sign-out both return to sign-in. Only
+  // the acknowledgement is broadcast as confirmed. A successful sign-in
+  // retires the previous session without redirecting to sign-in. A refusal in
+  // a session already ended only shows sign-in: it must not end the session a
+  // sign-in is beginning.
+  assert.match(send, /if \(answer\?\.result === 'not_signed_in'\) \{/);
+  assert.match(send, /if \(drawn\.ended === session && beginning > 0\) \{\s*refusedWhileBeginning = true;\s*location\.hash = SIGN_IN_FIRST;\s*\} else \{\s*signInFirst\(\);/);
+  assert.match(send, /else if \(answer\?\.result === 'signed_out'\) \{\s*signInFirst\(\{ confirmedSignOut: true \}\);/);
+  assert.match(send, /else if \(beginsSession\(operation, input, answer\)\) \{\s*forgetSession\(\{ began: true \}\);/);
+  // A refused sign-in or password form proves no session, and does not revive
+  // the one the screen already ended.
+  assert.match(send, /if \(!SESSION_OPERATIONS\.includes\(operation\)\) drawn\.ended = -1;/);
+  const signIn = source.slice(source.indexOf('function signInFirst('), source.indexOf('export const SIGN_IN_FIRST'));
+  assert.match(signIn, /forgetSession\(options\);\s*location\.hash = SIGN_IN_FIRST;/);
   // What forgetting takes away includes the list of lanes made from an answer.
-  const forget = source.slice(source.indexOf('function forgetSession() {'), source.indexOf('function signInFirst() {'));
+  const forget = source.slice(source.indexOf('function forgetSession('), source.indexOf('function signInFirst('));
   assert.ok(forget.includes("document.getElementById('lanes-in-use')?.remove();"));
+  // The session it took away is kept, except when a new session began.
+  assert.match(forget, /drawn\.ended = began \? -1 : drawn\.session;/);
 });
 
 test('nothing an operation returns is written into the page as HTML', async () => {
@@ -650,7 +705,7 @@ test('an empty Brief says so, and so does an empty Waiting', async () => {
   assert.equal(script.emptyLine(true), 'Nothing is marked waiting.');
   // It is the line the Brief shows when brief_list returned no matter.
   const source = (await readFile(path.join(publicFolder, 'app.js'), 'utf8')).replaceAll('\r\n', '\n');
-  assert.ok(source.includes('if (total === 0) {\n    state.textContent = emptyLine(view.waiting);'));
+  assert.ok(source.includes("if (total === 0) {\n    state.textContent = view.show === 'history' ? 'No completed or dismissed matters.' : emptyLine(view.show === 'waiting');"));
 });
 
 test('a name that could not be loaded is not shown as gone', () => {
@@ -1240,8 +1295,7 @@ test("every entry of the navigation has a name a screen reader says, on a phone 
   // On a phone the Brief's long name is not shown, and its short one is.
   assert.ok(css.includes('.nav-link:has(.nav-short) .nav-name {\n    display: none;\n  }') || css.includes('.nav-link:has(.nav-short) .nav-name {\r\n    display: none;\r\n  }'));
   const links = Array.from(page.matchAll(/<a class="nav-link[^"]*"[^>]*>([\s\S]*?)<\/a>/g), ([, inner]) => inner!);
-  // The nine views, Calls, Projects & Goals, and More, which a phone shows in their stead.
-  assert.equal(links.length, 12);
+  assert.equal(links.length, 13);
   for (const inner of links) {
     // Each has a name as words, and no name is hidden from a screen reader.
     assert.match(inner, /<span class="nav-name">[^<]+<\/span>/);

@@ -2,19 +2,22 @@ import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } f
 import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
 import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
-import { levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
+import { isId, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
-import { linkById, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
+import { referenceRefusal } from '../../connections/src/connections.ts';
+import { linkById, linkedHistoryOfPerson, linkHistory, linksInForceOf, linksOfMatter, mattersOfMessages, moveWrites, newLinkId } from '../../links/src/links.ts';
+import type { PersonHistoryBoundary } from '../../links/src/links.ts';
 import { peopleByIds } from '../../people/src/people.ts';
+import { storedMailParent } from '../../sources/src/mail-read.ts';
 import { originOf } from '../../sources/src/origin.ts';
 import { linkedSources, mailOfThreads, stillReturnableCalls } from '../../sources/src/sources.ts';
 import type { CallHandover } from '../../sources/src/sources.ts';
 import { stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
-import { SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
+import { PERSON_HISTORY_SIZE, REPLY_CONTEXT_RESULTS, SEARCH_LIMIT, THREADS_LIMIT } from './operations.ts';
 import { FIELDS_COLUMN, VALUES_COLUMN, fieldsOf, valuesOf, viewsWork } from './views.ts';
 
 // The matters and their dated history. A matter's row is never deleted, and
@@ -83,6 +86,15 @@ export const briefTables: Tables = {
     ) STRICT`,
     'CREATE UNIQUE INDEX brief_fields_live_name ON brief_fields (lower(name)) WHERE archived = 0',
     'CREATE TABLE brief_field_values (matter TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL CHECK (length(value) BETWEEN 1 AND 200), PRIMARY KEY (matter, field)) STRICT',
+    `CREATE TABLE brief_done_changes (
+      matter TEXT NOT NULL,
+      done_version INTEGER NOT NULL CHECK (done_version >= 2),
+      who TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'waiting', 'dismissed', 'snoozed')),
+      snoozed_until TEXT,
+      PRIMARY KEY (matter, done_version),
+      CHECK ((state = 'snoozed') = (snoozed_until IS NOT NULL))
+    ) STRICT`,
   ],
 };
 
@@ -96,6 +108,7 @@ export const briefTables: Tables = {
 // from the one expression and cannot disagree.
 const SINCE = "CASE WHEN state = 'snoozed' THEN snoozed_until ELSE COALESCE(state_as_of, made_at) END";
 const BRIEF_ORDER = `${SINCE} ASC, id ASC`;
+const HISTORY_ORDER = `${SINCE} DESC, id DESC`;
 // What a search finds: the newest made first.
 const SEARCH_ORDER = 'made_at DESC, id DESC';
 
@@ -103,6 +116,35 @@ const COLUMNS =
   'id, version, kind, lane, title, next_action, owed_by, summary, latest_update, timing, state, snoozed_until, main_action, notes, due, set_by_you';
 
 type MatterRow = Omit<Matter, 'set_by_you'> & { set_by_you: string };
+type MatterSummary = Pick<Matter, 'id' | 'title' | 'state'>;
+
+async function matterSummaries(store: Store, ids: readonly string[]): Promise<Map<string, MatterSummary>> {
+  if (ids.length === 0) return new Map();
+  const matters = await store.rows<MatterSummary>(
+    'SELECT id, title, state FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))',
+    JSON.stringify([...new Set(ids)]),
+  );
+  return new Map(matters.map((matter) => [matter.id, matter]));
+}
+
+function historyCursor(person: string, size: number, { at, key }: PersonHistoryBoundary): string {
+  return JSON.stringify([person, size, at, key]);
+}
+
+function historyBoundary(page: string, person: string, size: number): PersonHistoryBoundary | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(page);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.length !== 4) return undefined;
+  const [owner, count, at, key]: unknown[] = value;
+  if (owner !== person || count !== size || !isUtcTime(at) || new Date(at).toISOString() !== at || typeof key !== 'string') return undefined;
+  const [kind, id, ...extra] = key.split(':');
+  if ((kind !== 'matter' && kind !== 'message') || !isId(id) || extra.length !== 0) return undefined;
+  return historyCursor(person, size, { at, key }) === page ? { at, key } : undefined;
+}
 
 function matterOf(row: MatterRow): Matter {
   return { ...row, set_by_you: JSON.parse(row.set_by_you) as PersonField[] };
@@ -219,6 +261,31 @@ function stateLine(from: MatterState, to: MatterState, until: string | null): st
   }
 }
 
+function stateChange(matter: Matter, to: MatterState, until: string | null, who: Who, now: Date, undoDone = false): Outcome & { writes: Write[] } {
+  const at = now.toISOString();
+  const after: Matter = { ...matter, version: matter.version + 1, state: to, snoozed_until: until };
+  const line = stateLine(matter.state, to, until);
+  return {
+    on: `matter:${matter.id}`,
+    answer: { result: 'changed', description: `The matter "${matter.title}" is now ${to}.`, matter: after },
+    writes: [
+      stillAt(matter),
+      {
+        sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
+        values: [after.version, to, until, at, matter.id, matter.version],
+      },
+      historyWrite(matter.id, { at, who, what: undoDone ? `Undid Done. ${line}` : line }),
+    ],
+  };
+}
+
+function dispositionChanged(matter: Matter): Outcome {
+  return {
+    on: `matter:${matter.id}`,
+    answer: { result: 'changed_since', description: 'The matter changed first. Read it again.', matter },
+  };
+}
+
 // The line of each matter shown, by its ID: since when it has waited, the
 // time the Brief orders it by; where it came from, the kind and account of
 // its newest message in force that sources knows; and who it is with, its
@@ -229,7 +296,7 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   const links = await linksInForceOf(store, shown.map((matter) => matter.id));
   const messages = links.filter((link) => link.kind === 'message');
   const persons = links.filter((link) => link.kind === 'person');
-  const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!)), peopleByIds(store, persons.map((link) => link.person!))]);
+  const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!), { voicemail: true }), peopleByIds(store, persons.map((link) => link.person!))]);
   const names = new Map(people.map((person) => [person.id, person.name]));
   // Each matter's links, read once, in the order links gave them: oldest first.
   const byMatter = new Map<string, { messages: Link[]; persons: Link[] }>();
@@ -270,13 +337,16 @@ export async function callMatters(store: Store, messages: readonly string[]): Pr
 // What the program may hand Brief to read for a matter's history beyond its
 // own rows and its message and person links: the dated lines of the matter's
 // project links. Without it a matter's history has none.
-export type BriefReads = { projectHistory?: (matter: string) => Promise<HistoryLine[]> };
+export type BriefReads = {
+  projectHistory?: (matter: string) => Promise<HistoryLine[]>;
+  sentReplyReceipt?: (original: { account: string; thread: string; parent: string }) => Promise<string | undefined>;
+};
 
 export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record<string, Work>> {
   return {
     ...viewsWork(store, { matterAt: async (id) => matterAndValues(store, id), stillAt, historyWrite }),
     async brief_list({ input, now }) {
-      const show = input.show === 'waiting' ? 'waiting' : 'brief';
+      const show = input.show === 'history' || input.show === 'waiting' ? input.show : 'brief';
       const lane = typeof input.lane === 'string' ? input.lane : null;
       if (lane !== null && !isLane(lane)) {
         return invalid('`lane` must be lowercase letters, digits and dashes.');
@@ -287,19 +357,25 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       const inLane = lane === null ? '' : ' AND lane = ?2';
       const laneValues = lane === null ? [when] : [when, lane];
       // Every statement here names ?1, the time now, so each takes the same values.
-      const which = show === 'brief' ? onBrief : "(state = 'waiting' AND ?1 IS NOT NULL)";
+      const which = {
+        brief: onBrief,
+        waiting: "(state = 'waiting' AND ?1 IS NOT NULL)",
+        history: "(state IN ('done', 'dismissed') AND ?1 IS NOT NULL)",
+      }[show];
+      const order = show === 'history' ? HISTORY_ORDER : BRIEF_ORDER;
       // Each matter shown with its own values in the person's fields, and the
       // counts with the fields in use: no read of their own for either.
       const shown = await store.rows<MatterRow & { since: string; field_values: string }>(
-        `SELECT ${COLUMNS}, ${SINCE} AS since, ${VALUES_COLUMN} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${BRIEF_ORDER}`,
+        `SELECT ${COLUMNS}, ${SINCE} AS since, ${VALUES_COLUMN} FROM brief_matters WHERE ${which}${inLane} ORDER BY ${order}`,
         ...laneValues,
       );
       const [counts] = await store.rows<{ brief: number; waiting: number; fields: string }>(
         `SELECT COALESCE(SUM(${onBrief}), 0) AS brief, COALESCE(SUM(state = 'waiting'), 0) AS waiting, ${FIELDS_COLUMN} FROM brief_matters WHERE 1 = 1${inLane}`,
         ...laneValues,
       );
+      const laneStates = show === 'history' ? which : `${onBrief} OR state = 'waiting'`;
       const lanes = await store.rows<{ lane: string }>(
-        `SELECT DISTINCT lane FROM brief_matters WHERE ${onBrief} OR state = 'waiting' ORDER BY lane`,
+        `SELECT DISTINCT lane FROM brief_matters WHERE ${laneStates} ORDER BY lane`,
         when,
       );
       const matters = shown.map(({ since: _since, field_values: _values, ...row }) => matterOf(row));
@@ -316,7 +392,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         const inGroup = matters.filter((matter) => matter.kind === kind);
         return { kind, count: inGroup.length, matters: inGroup };
       });
-      const what = show === 'brief' ? 'The Brief' : 'The matters marked waiting';
+      const what = { brief: 'The Brief', waiting: 'The matters marked waiting', history: 'The matters marked done or dismissed' }[show];
       return {
         answer: {
           result: 'brief',
@@ -363,6 +439,8 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return {
           link: id, message, quote, sender, sent_at, reachable: source?.reachable === 'gone' ? 'gone' : 'yes',
           ...(call === undefined ? {} : { call }),
+          ...(level === 'you' && source?.kind === 'mail' && source.reachable !== 'gone' ? { can_reply_mail: true } : {}),
+          ...(level === 'you' && source !== undefined && source.kind !== 'mail' && source.reachable !== 'gone' ? { reply_channel: source.kind } : {}),
         };
       });
       const people = links
@@ -372,6 +450,27 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
         ...(calls.size === 0 ? {} : { finalCheck: stillReturnableCalls(calls) }),
       };
+    },
+
+    async reply_context({ input }) {
+      const matter = String(input.matter);
+      const link = String(input.link);
+      const source = String(input.source);
+      const [current] = await store.rows<{ version: number }>('SELECT version FROM brief_matters WHERE id = ?', matter);
+      const reply = (result: keyof typeof REPLY_CONTEXT_RESULTS): Outcome => ({
+        answer: { result, description: REPLY_CONTEXT_RESULTS[result] },
+      });
+      if (current === undefined) return reply('unknown_matter');
+      if (current.version !== input.version) return reply('changed_since');
+      const selected = await linkById(store, link);
+      if (selected?.kind !== 'message' || selected.state !== 'active' || selected.matter !== matter || selected.message !== source) {
+        return reply('not_linked');
+      }
+      const saved = await storedMailParent(store, source);
+      if (saved.result !== 'mail_parent') return reply(saved.result);
+      const receipt = await reads.sentReplyReceipt?.(saved);
+      return { answer: { ...saved, description: REPLY_CONTEXT_RESULTS.mail_parent,
+        ...(receipt === undefined ? {} : { reply_sent: true, reply_receipt: receipt }) } };
     },
 
     async matter_search({ input }) {
@@ -403,9 +502,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       // links; and those matters' titles and states, here.
       const messages = await mailOfThreads(store, account, threads);
       const links = await mattersOfMessages(store, messages.map((message) => message.id));
-      const matterIds = [...new Set(links.map((link) => link.matter))];
-      const matters = matterIds.length === 0 ? [] : await store.rows<{ id: string; title: string; state: string }>('SELECT id, title, state FROM brief_matters WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(matterIds));
-      const byId = new Map(matters.map((matter) => [matter.id, matter]));
+      const byId = await matterSummaries(store, links.map((link) => link.matter));
       const threadOf = new Map(messages.map((message) => [message.id, message.thread]));
       const pairs = new Map<string, { thread: string; matter: string; title: string; state: string }>();
       for (const link of links) {
@@ -417,6 +514,51 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       }
       const found = [...pairs.values()];
       return { answer: { result: 'found', description: `${new Set(found.map((one) => one.thread)).size} of these conversations of the mailbox ${account} belong to a matter.`, matters: found } };
+    },
+
+    async person_history({ caller, input }) {
+      const person = input.person;
+      if (!isId(person)) return { answer: { result: 'invalid_input', description: 'Give a saved person ID.' } };
+      const size = Number(input.size ?? PERSON_HISTORY_SIZE);
+      const before = input.page === undefined ? undefined : historyBoundary(String(input.page), person, size);
+      if (input.page !== undefined && before === undefined) {
+        return { answer: { result: 'invalid_input', description: 'Use the next cursor from person_history with the same person and size.' } };
+      }
+      const [saved] = await peopleByIds(store, [person]);
+      if (saved === undefined) return { answer: { result: 'unknown_person', description: 'No person has that ID.' } };
+
+      const { rows, next } = await linkedHistoryOfPerson(store, person, { size, before });
+      const ids = rows.flatMap(({ message }) => message === null ? [] : [message]);
+      const [matters, origins, availability] = await Promise.all([
+        matterSummaries(store, rows.map(({ matter }) => matter)), originOf(store, ids, { voicemail: true }), linkedSources(store, ids),
+      ]);
+      const mail = [...origins.values()].find(({ kind }) => kind === 'mail');
+      // The handover rule applies to the install, so check once for the page.
+      const mailRestricted = mail !== undefined && (await referenceRefusal(store, caller, mail.account)) !== undefined;
+      const history = rows.map(({ matter, message, at, shared }) => {
+        const details = matters.get(matter) ?? { id: matter, title: null, state: null };
+        if (message === null) return { matter: details, message, at, shared, source: null };
+
+        const origin = origins.get(message);
+        const reachable = availability.get(message)?.reachable;
+        const status = origin === undefined && reachable === undefined ? 'missing'
+          : origin === undefined || reachable === undefined ? 'partial'
+          : reachable === 'gone' ? 'gone'
+          : mailRestricted && origin.kind === 'mail' ? 'reference_level'
+          : reachable === 'not_reachable' ? 'not_reachable'
+          : 'check_on_demand';
+        const open = status === 'check_on_demand' || status === 'not_reachable' ? 'source_open' : null;
+        return {
+          matter: details, message, at, shared,
+          source: { kind: origin?.kind ?? null, account: origin?.account ?? null, ...(origin?.via === 'voicemail' ? { via: origin.via } : {}), status, open },
+        };
+      });
+      return {
+        answer: {
+          result: 'listed', description: history.length === 0 ? 'No linked history on this page.' : 'Linked history only.', coverage: 'linked_history',
+          person: { id: saved.id, confirmed: saved.confirmed }, history, next: next === null ? null : historyCursor(person, size, next),
+        },
+      };
     },
 
     async matter_edit({ caller, input, now }) {
@@ -484,6 +626,9 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       if (matter === undefined) {
         return unknownMatter();
       }
+      if (input.version !== undefined && matter.version !== input.version) {
+        return dispositionChanged(matter);
+      }
       const on = `matter:${matter.id}`;
       const to = input.to as MatterState;
       let until: string | null = null;
@@ -496,23 +641,70 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return { on, ...invalid('`until` is given with snoozed only.') };
       }
       if (matter.state === to && matter.snoozed_until === until) {
-        return { on, answer: { result: 'already_so', description: `The matter was already ${to}.`, matter } };
+        return {
+          on,
+          answer: { result: 'already_so', description: `The matter was already ${to}.`, matter },
+          ...(input.version === undefined ? {} : { writes: [stillAt(matter)] }),
+        };
+      }
+      return stateChange(matter, to, until, whoOf(caller)!, now);
+    },
+
+    async matter_done({ caller, input, now }) {
+      const matter = await matterById(store, String(input.matter));
+      if (matter === undefined) {
+        return unknownMatter();
+      }
+      if (matter.version !== input.version) {
+        return dispositionChanged(matter);
+      }
+      if (matter.state === 'done') {
+        return {
+          on: `matter:${matter.id}`,
+          answer: { result: 'already_so', description: 'The matter was already done.', matter },
+          writes: [stillAt(matter)],
+        };
       }
       const who = whoOf(caller)!;
-      const after: Matter = { ...matter, version: matter.version + 1, state: to, snoozed_until: until };
+      const doneVersion = matter.version + 1;
+      const change = stateChange(matter, 'done', null, who, now);
       return {
-        on,
-        answer: { result: 'changed', description: `The matter "${matter.title}" is now ${to}.`, matter: after },
+        ...change,
+        answer: { ...change.answer, done_version: doneVersion },
         writes: [
-          stillAt(matter),
+          ...change.writes,
           {
-            // The person set this state now, so it is as of now.
-            sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
-            values: [after.version, to, until, now.toISOString(), matter.id, matter.version],
+            sql: 'INSERT INTO brief_done_changes (matter, done_version, who, state, snoozed_until) VALUES (?, ?, ?, ?, ?)',
+            values: [matter.id, doneVersion, who, matter.state, matter.snoozed_until],
           },
-          historyWrite(matter.id, { at: now.toISOString(), who, what: stateLine(matter.state, to, until) }),
         ],
       };
+    },
+
+    async matter_undo_done({ caller, input, now }) {
+      const matter = await matterById(store, String(input.matter));
+      if (matter === undefined) {
+        return unknownMatter();
+      }
+      if (matter.version !== input.done_version) {
+        return dispositionChanged(matter);
+      }
+      const who = whoOf(caller)!;
+      const [before] = await store.rows<Pick<Matter, 'state' | 'snoozed_until'>>(
+        'SELECT state, snoozed_until FROM brief_done_changes WHERE matter = ? AND done_version = ? AND who = ?',
+        matter.id, matter.version, who,
+      );
+      if (matter.state !== 'done' || before === undefined) {
+        return {
+          on: `matter:${matter.id}`,
+          answer: { result: 'not_own_done', description: 'There is no Done change by this caller to undo at that matter version.' },
+          writes: [stillAt(matter)],
+        };
+      }
+      if (before.snoozed_until !== null && new Date(before.snoozed_until) <= now) {
+        return stateChange(matter, 'open', null, who, now, true);
+      }
+      return stateChange(matter, before.state, before.snoozed_until, who, now, true);
     },
 
     async link_move_message({ caller, input, now }) {

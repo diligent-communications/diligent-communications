@@ -7,6 +7,7 @@
 import { FILE_RESULT, withFile } from '../../../contracts/operation.ts';
 import type { Answer, Operation, Outcome, Work } from '../../../contracts/operation.ts';
 import type { Caller } from '../../../contracts/who.ts';
+import { isId } from '../../../contracts/who.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections, Mailbox } from '../../connections/src/connections.ts';
 import { BATCH_PARTS, LABEL_ID, PAGE_TOKEN_LIMIT, QUERY_LIMIT, THREAD_PAGE_SIZE } from '../../connections/src/google.ts';
@@ -16,6 +17,7 @@ import { ATTACHMENT_FILE_LIMIT } from '../../connections/src/google.ts';
 import type { AttachmentShown } from '../../connections/src/google.ts';
 import { PART_ID_LIMIT } from '../../connections/src/mail-words.ts';
 import type { Store } from '../../store/src/store.ts';
+import { messageById } from './sources.ts';
 
 // The bounds of one call (proposals made while building).
 export const MAIL_READ_LIMITS = {
@@ -68,6 +70,20 @@ export const FOLDER_LABELS = ['INBOX', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 
 
 const MAIL_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const HISTORY_ID = /^[0-9]{1,30}$/;
+
+// The stored selection is checked against the actual conversation by Mail.
+export async function storedMailParent(store: Store, source: string): Promise<
+  | { result: 'mail_parent'; account: string; thread: string; parent: string }
+  | { result: 'not_mail' | 'source_unavailable' }
+> {
+  const row = await messageById(store, source);
+  if (row !== undefined && row.kind !== 'mail') return { result: 'not_mail' };
+  if (row === undefined || row.reachable === 'gone' || !isId(row.account) ||
+      row.thread === null || !MAIL_ID.test(row.thread) || !MAIL_ID.test(row.provider_id)) {
+    return { result: 'source_unavailable' };
+  }
+  return { result: 'mail_parent', account: row.account, thread: row.thread, parent: row.provider_id };
+}
 
 const account = { kind: 'text', meaning: "The ID of the mailbox, as account_list gives it.", required: true, max: 64 } as const;
 

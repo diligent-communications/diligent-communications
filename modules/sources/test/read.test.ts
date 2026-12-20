@@ -360,7 +360,11 @@ test('source_open: the address for a message that is there, gone for one that is
   const matter = (record.matter as { id: string }).id;
   await finish(run, (next.messages as Handed[]).filter((message) => message.id !== linked.id));
   const before = await call(you, 'matter_get', { matter });
-  assert.equal((before.messages as { reachable: string }[])[0]!.reachable, 'yes');
+  const [available] = before.messages as Record<string, unknown>[];
+  assert.ok(available);
+  const { can_reply_mail: canReplyMail, ...linkedMessage } = available;
+  assert.equal(linkedMessage.reachable, 'yes');
+  assert.equal(canReplyMail, true);
 
   // There: the address, built from the mailbox's address and Gmail's ID only.
   const there = await call(you, 'source_open', { message: linked.id });
@@ -377,15 +381,14 @@ test('source_open: the address for a message that is there, gone for one that is
   assert.equal((await row(account, 'opn0003')).reachable, 'yes');
 
   // Deleted in Gmail: gone, marked gone, and the matter stays as it was, with
-  // its summary, quote and history, its message now saying it is gone.
+  // its summary, quote and history. The missing original can no longer be replied to.
   it.gmail.mailbox(sub).remove('opn0001');
   const gone = await call(you, 'source_open', { message: linked.id });
   assert.equal(gone.result, 'gone');
   const marked = await row(account, 'opn0001');
   assert.deepEqual([marked.reachable, marked.outcome], ['gone', 'linked']);
   const afterwards = await call(you, 'matter_get', { matter });
-  const beforeMessages = before.messages as Record<string, unknown>[];
-  assert.deepEqual(afterwards.messages, [{ ...beforeMessages[0], reachable: 'gone' }]);
+  assert.deepEqual(afterwards.messages, [{ ...linkedMessage, reachable: 'gone' }]);
   assert.deepEqual([afterwards.matter, afterwards.history, afterwards.people], [before.matter, before.history, before.people]);
   // Gone is final: asked again, it answers gone with no request to Google.
   const sent = it.sent();

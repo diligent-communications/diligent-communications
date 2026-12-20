@@ -19,7 +19,6 @@
 //
 // This file is test code: no program code imports it. It imports nothing that
 // needs Node.js, because the test-only entry file runs it inside the runtime.
-import type { Send } from '../../src/google.ts';
 
 // The markers each kind of a pretend mail's words carries.
 export const WORDS = {
@@ -116,7 +115,7 @@ export type PretendMailbox = {
   drafts: Map<string, PretendDraft>;
   // Every draft this mailbox sent, in order: the draft's ID and the ID of the
   // message Gmail made in Sent for it.
-  sent: { draft: string; message: string }[];
+  sent: { draft: string | null; message: string }[];
   replaceSentMessageId: boolean;
   // Every deletion and change of labels, in the order they were made.
   changes: PretendChange[];
@@ -154,6 +153,10 @@ export type PretendMailbox = {
 
 export type PretendLabel = { id: string; name: string; type: 'system' | 'user'; labelListVisibility: 'labelShow' | 'labelShowIfUnread' | 'labelHide' };
 
+type MailboxSnapshot = Pick<PretendMailbox, 'messages' | 'sent' | 'changes' | 'history' | 'kept_from' |
+  'labels' | 'changed' | 'ties' | 'replaceSentMessageId'> & { drafts: [string, PretendDraft][] };
+type GmailSnapshot = { nextDraft: number; nextVersion: number; mailbox: MailboxSnapshot };
+
 // Gmail's own labels, as the page on labels lists the common ones, and CHAT,
 // which it does not.
 const SYSTEM_LABELS = ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'CHAT', 'CATEGORY_PERSONAL', 'CATEGORY_SOCIAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'];
@@ -171,7 +174,8 @@ export type GmailBehaviour = 'answer' | 'no_answer' | 'late' | { status: number;
 export type SeenRequest = { method: string; url: string; authorization: string | null; redirect: string };
 
 export type PretendGmail = {
-  send: Send;
+  // A persistent fixture may keep a late mutation before its caller times out.
+  send(request: Request, keepLate?: () => Promise<void>): Promise<Response>;
   // Every request it was sent, in order: a bundle is one request.
   requests: SeenRequest[];
   // Every request to the mailbox it answered, in order, each request inside a
@@ -185,6 +189,8 @@ export type PretendGmail = {
   acted: { request: SeenRequest; status: number }[];
   // The mailbox of one pretend Google account, by its lasting ID. Made empty on first use.
   mailbox(account: string): PretendMailbox;
+  snapshot(account: string): GmailSnapshot;
+  restore(account: string, state: GmailSnapshot): void;
 };
 
 // Which pretend account a short-lived sign-in is for. The pretend Google
@@ -279,7 +285,7 @@ export function addNativeDraft(box: PretendMailbox, shape: (typeof NATIVE_DRAFT_
   return { id, subject, version: message.id };
 }
 
-function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
+export function draftMime(raw: string): { payload: PretendDraft['payload']; text: string } | null {
   try {
     const mime = new TextDecoder().decode(Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (byte) => byte.charCodeAt(0)));
     const split = mime.indexOf('\r\n\r\n');
@@ -594,8 +600,8 @@ function cut(value: unknown, fields: Fields | null): unknown {
   return kept;
 }
 
-// The pretend Gmail. `behave` decides each answer: by default every request is
-// answered as Gmail would. `minimal` is what one message's `minimal` format
+// `behave` decides each answer and can see an individual request's body.
+// By default every request is answered as Gmail would. `minimal` is what one message's `minimal` format
 // gives: 'seen', the default, the ID, labels, thread, date and a snippet, as
 // Gmail is seen to; 'documented', the ID and labels only, which is all
 // Google's page promises; or 'everything', the whole message, its subject,
@@ -604,7 +610,7 @@ function cut(value: unknown, fields: Fields | null): unknown {
 // test that has Gmail send more than was asked for.
 export function pretendGmail(
   options: {
-    behave?: (request: SeenRequest, url: URL) => GmailBehaviour | Promise<GmailBehaviour>;
+    behave?: (request: SeenRequest, url: URL, body: string) => GmailBehaviour | Promise<GmailBehaviour>;
     minimal?: 'seen' | 'documented' | 'everything';
     fields?: 'honoured' | 'ignored';
     // Whether a change in the history names its message's thread, as Gmail's
@@ -770,7 +776,14 @@ export function pretendGmail(
       const held = box.drafts.get(draft[1]!);
       if (held === undefined || held.message.deleted) return error(404, 'notFound', 'Draft not found.');
       const message = { id: held.message.id, threadId: held.message.thread, labelIds: ['DRAFT'] };
-      return { id: draft[1], message: url.searchParams.get('format') === 'minimal' ? message : { ...message, payload: held.payload } };
+      const format = url.searchParams.get('format');
+      if (format === 'raw') {
+        const saved = Buffer.from(held.raw, 'base64url').toString('utf8');
+        const header = held.message.headers.find(({ name }) => name.toLowerCase() === 'message-id');
+        const raw = header === undefined ? held.raw : base64url(saved.replace(/^Message-ID:.*$/im, `Message-ID: ${header.value}`));
+        return { id: draft[1], message: { ...message, raw } };
+      }
+      return { id: draft[1], message: format === 'minimal' ? message : { ...message, payload: held.payload } };
     }
     if (path === 'profile') {
       return { emailAddress: `robin@${WORDS.address}`, messagesTotal: box.messages.length, threadsTotal: box.messages.length, historyId: String(box.history) };
@@ -977,22 +990,50 @@ export function pretendGmail(
     return { id: made, threadId: message.thread, labelIds: message.labels };
   }
 
+  function sentCopy(account: string, sent: string): unknown {
+    let ask: { raw?: unknown; threadId?: unknown };
+    try {
+      ask = JSON.parse(sent);
+    } catch {
+      return error(400, 'badRequest', 'Invalid message body.');
+    }
+    if (ask === null || typeof ask !== 'object' || Object.keys(ask).some((key) => key !== 'raw' && key !== 'threadId')) {
+      return error(400, 'badRequest', 'Invalid message body.');
+    }
+    const mime = typeof ask.raw === 'string' ? draftMime(ask.raw) : null;
+    if (mime === null || (ask.threadId !== undefined && typeof ask.threadId !== 'string')) {
+      return error(400, 'badRequest', 'Invalid message MIME.');
+    }
+    const box = mailbox(account);
+    const made = `sent-message-${++nextVersion}`;
+    const header = (name: string) => mime.payload.headers.find((one) => one.name.toLowerCase() === name)?.value ?? '';
+    const headers = box.replaceSentMessageId
+      ? [...mime.payload.headers.filter(({ name }) => name.toLowerCase() !== 'message-id'), { name: 'Message-ID', value: `<CA+sent_${nextVersion}=@mail.gmail.com>` }]
+      : mime.payload.headers;
+    const message = box.add({ id: made, thread: ask.threadId ?? `thread-${made}`, labels: ['SENT'], at: Date.now(), says: mime.text,
+      words: { sender: header('from'), subject: header('subject'), body: mime.text }, headers });
+    box.sent.push({ draft: null, message: made });
+    return { id: made, threadId: message.thread, labelIds: message.labels };
+  }
+
   // One request to the mailbox, as Gmail answers it, whether it came alone or
   // inside a bundle.
-  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = ''): Promise<Response> {
+  async function answerOne(seen: SeenRequest, url: URL, signal: AbortSignal, sent = '', keepLate?: () => Promise<void>): Promise<Response> {
     calls.push(seen);
-    const behaviour = await behave(seen, url);
+    const sendingDraft = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}drafts/send`;
+    const sendingCopy = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}messages/send`;
+    const behaviour = await behave(seen, url, sent);
     if (behaviour === 'no_answer') {
       return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
     }
     if (typeof behaviour === 'object') {
       if (behaviour.sendBeforeAnswer) {
         const account = accountOf(seen.authorization);
-        if (account === null || seen.method !== 'POST' || url.pathname !== `${MAILBOX_PATH}drafts/send`) {
-          throw new Error('Only an authorized draft send can be applied before a forced answer.');
+        if (account === null || (!sendingDraft && !sendingCopy)) {
+          throw new Error('Only an authorized send can be applied before a forced answer.');
         }
-        const applied = sentDraft(account, sent);
-        if (applied instanceof Response) throw new Error('The forced send had no draft to apply.');
+        const applied = sendingDraft ? sentDraft(account, sent) : sentCopy(account, sent);
+        if (applied instanceof Response) throw new Error('The forced send had no message to apply.');
       }
       return new Response(behaviour.body === undefined ? null : JSON.stringify(behaviour.body), { status: behaviour.status, headers: { 'content-type': 'application/json', ...behaviour.headers } });
     }
@@ -1014,18 +1055,18 @@ export function pretendGmail(
       // The delete is done. An answer that comes too late is the same as any
       // other late answer: nothing is heard of it inside the wait.
       if (behaviour === 'late') {
-        return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+        return withhold(signal, keepLate);
       }
       return new Response(null, { status: 204 });
     }
     const draftWrite = seen.method !== 'GET' && /\/drafts(?:\/|$)/.test(url.pathname);
-    const sending = seen.method === 'POST' && url.pathname === `${MAILBOX_PATH}drafts/send`;
-    const answer = sending ? sentDraft(account, sent) : draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
+    const answer = sendingDraft ? sentDraft(account, sent) : sendingCopy ? sentCopy(account, sent) :
+      draftWrite ? savedDraft(url, account, sent, seen.method) : seen.method === 'POST' ? changed(url, account, sent) : found(url, account);
     acted.push({ request: seen, status: answer instanceof Response ? answer.status : 200 });
     // An answer that comes too late: what was asked is done, and nothing is
     // heard of it inside the wait.
     if (behaviour === 'late') {
-      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
+      return withhold(signal, keepLate);
     }
     if (answer instanceof Response) {
       return answer;
@@ -1080,13 +1121,47 @@ export function pretendGmail(
     answered,
     acted,
     mailbox,
-    async send(request) {
+    snapshot(account) {
+      const { messages, drafts, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId } = mailbox(account);
+      return { nextDraft, nextVersion, mailbox: {
+        messages, drafts: [...drafts], sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId,
+      } };
+    },
+    restore(account, state) {
+      // A draft and the messages inventory must share the same object: a
+      // label change or deletion in the inventory also applies to the draft.
+      const { messages: inventory, drafts, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId } = state.mailbox;
+      if (mailboxes.size !== 0 || !Number.isSafeInteger(state.nextDraft) || state.nextDraft < 0 ||
+          !Number.isSafeInteger(state.nextVersion) || state.nextVersion < state.nextDraft ||
+          ![inventory, drafts, sent, changes, labels, changed].every(Array.isArray) ||
+          !Number.isSafeInteger(history) || !Number.isSafeInteger(kept_from) || history < kept_from || kept_from < 0 ||
+          (ties !== 'one_way' && ties !== 'other_way') || typeof replaceSentMessageId !== 'boolean') {
+        throw new Error('The fictional provider snapshot is malformed.');
+      }
+      const messages = new Map(inventory.map((message) => [message.id, message]));
+      const loaded = new Map(drafts.map(([id, draft]) => {
+        const message = messages.get(draft.message.id);
+        if (message === undefined || JSON.stringify(message) !== JSON.stringify(draft.message)) {
+          throw new Error('The fictional provider draft does not match its message.');
+        }
+        return [id, { ...draft, message }];
+      }));
+      if (messages.size !== inventory.length || loaded.size !== drafts.length || sent.some(({ message }) => !messages.has(message))) {
+        throw new Error('The fictional provider snapshot has conflicting identities.');
+      }
+      nextDraft = state.nextDraft;
+      nextVersion = state.nextVersion;
+      Object.assign(mailbox(account), {
+        messages: inventory, drafts: loaded, sent, changes, history, kept_from, labels, changed, ties, replaceSentMessageId,
+      });
+    },
+    async send(request, keepLate) {
       const seen: SeenRequest = { method: request.method, url: request.url, authorization: request.headers.get('authorization'), redirect: request.redirect };
       requests.push(seen);
       const url = new URL(request.url);
       if (url.origin === GMAIL_ORIGIN && url.pathname === BUNDLE_PATH && request.method === 'POST') {
         // The bundle as a whole can be answered otherwise, as one request can.
-        const behaviour = await behave(seen, url);
+        const behaviour = await behave(seen, url, '');
         if (behaviour === 'no_answer') {
           return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('The wait ran out.')), { once: true }));
         }
@@ -1095,10 +1170,10 @@ export function pretendGmail(
         }
         return answerBundle(request);
       }
-      // The one send there is names a draft at the metadata address. A send
-      // of a message built at send time, and an upload, are never answered.
-      if (/\/messages\/send$|\/messages\/import$|\/messages$/.test(url.pathname) && request.method !== 'GET' || url.pathname.includes('/upload/')) {
-        throw new Error(`The pretend Gmail was asked to ${request.method} ${url.pathname}: Diligent sends only a draft Gmail holds, by its ID.`);
+      // The two send paths use Gmail's mailbox API. Imports and uploads
+      // are never answered.
+      if (/\/messages\/import$|\/messages$/.test(url.pathname) && request.method !== 'GET' || url.pathname.includes('/upload/')) {
+        throw new Error(`The pretend Gmail was asked to ${request.method} ${url.pathname}: Diligent sends only through the mailbox API.`);
       }
       if (request.method === 'DELETE' && !/^\/gmail\/v1\/users\/me\/drafts\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
         throw new Error(`The pretend Gmail was asked to delete ${url.pathname}: Diligent only discards individual unsent drafts.`);
@@ -1106,9 +1181,16 @@ export function pretendGmail(
       if (url.origin !== GMAIL_ORIGIN || !url.pathname.startsWith(MAILBOX_PATH) || !['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
         throw new Error(`The pretend Gmail answers only Gmail's own mailbox address and its bundle address, and was sent ${request.method} ${url.origin}${url.pathname}.`);
       }
-      return answerOne(seen, url, request.signal, request.method === 'GET' ? '' : await request.text());
+      return answerOne(seen, url, request.signal, request.method === 'GET' ? '' : await request.text(), keepLate);
     },
   };
+}
+
+async function withhold(signal: AbortSignal, keepLate?: () => Promise<void>): Promise<Response> {
+  if (keepLate !== undefined) await keepLate();
+  const error = new Error('The wait ran out.');
+  if (signal.aborted) throw error;
+  return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(error), { once: true }));
 }
 
 // The history ID of a conversation: the newest record that changed any of its messages.

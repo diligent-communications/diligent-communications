@@ -389,6 +389,59 @@ for (const [label, setUp] of [
   });
 }
 
+test('Brief history opens from Settings and a stale compact Restore protects a newer decision', async () => {
+  const id = it.brief.matters.registration!;
+  const detailRoute = `#/matter/${id}?show=history`;
+  const original = await matterNow(id);
+  await it.atCommandLine.call('matter_set_state', { matter: id, to: 'dismissed' });
+  const dismissed = await matterNow(id);
+  try {
+    await withPage('#/settings?part=activity', { wide: true, grid: stubGrid(WORKS) }, async (desktop) => {
+      const historyLink = q(desktop, '[data-view="settings"] a[href="#/?show=history"]');
+      desktop.go(historyLink.getAttribute('href')!);
+      const row = () => desktop.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')?.getAttribute('href') === detailRoute);
+      await desktop.until(() => row() !== undefined, 'the dismissed matter in Brief history');
+      assert.equal(q(desktop, '[data-brief-title]').textContent, 'Brief history');
+      assert.equal(row()!.querySelector('.cell-done')?.textContent, 'Dismissed');
+      assert.equal(row()!.querySelector('[data-done-for]'), null, 'the history row offers no Done write');
+      assert.ok(desktop.requests.some(({ operation, input }) => operation === 'brief_list' && (input as { show?: string }).show === 'history'));
+      desktop.go(row()!.querySelector('.row-title')!.getAttribute('href')!);
+      const deskDetail = q(desktop, '[data-panel-matter]');
+      await desktop.until(() => deskDetail.querySelector('[data-restore]') !== null, 'desktop Restore');
+
+      await deskDetail.querySelector('[data-restore]')!.fire('click');
+      await desktop.until(() => deskDetail.querySelector('.badge-open') !== null && row() === undefined, 'desktop Restore updates History');
+      assert.equal((await matterNow(id)).state, 'open');
+      const sent = desktop.requests.filter(({ operation }) => operation === 'matter_set_state');
+      assert.equal(sent.length, 1);
+      assert.equal((sent[0]!.input as { version: number }).version, dismissed.version);
+      assert.equal(typeof (sent[0]!.input as { request_id: string }).request_id, 'string');
+    });
+
+    await it.atCommandLine.call('matter_set_state', { matter: id, to: 'done' });
+    const done = await matterNow(id);
+    await withPage(detailRoute, { wide: false }, async (phone) => {
+      const phoneDetail = q(phone, '[data-matter]');
+      await phone.until(() => phoneDetail.querySelector('[data-restore]') !== null, 'compact Restore');
+      const stale = phoneDetail.querySelector('[data-restore]')!;
+      assert.equal(q(phone, '[data-matter-back]').getAttribute('href'), '#/?show=history');
+      assert.equal(q(phone, '[data-matter-back-label]').textContent, 'Brief history');
+      await it.atCommandLine.call('matter_set_state', { matter: id, to: 'waiting' });
+      const waiting = await matterNow(id);
+      await stale.fire('click');
+      await phone.until(() => phoneDetail.querySelector('.badge-waiting') !== null, 'the compact tab refreshes to the newer decision');
+      const sent = phone.requests.filter(({ operation }) => operation === 'matter_set_state');
+      assert.equal(sent.length, 1, 'no automatic retry after a definite conflict');
+      assert.equal((sent[0]!.input as { version: number }).version, done.version);
+      assert.deepEqual(await matterNow(id), waiting);
+    });
+  } finally {
+    await it.atCommandLine.call('matter_set_state', {
+      matter: id, to: original.state, ...(original.snoozed_until ? { until: original.snoozed_until } : {}),
+    });
+  }
+});
+
 // Done from a row of the grid on a phone, then Undo from its notice: the
 // row's own Done, which a wide row has too, at the right end of the two-line
 // row. From the Brief the matter goes back open, and from Waiting back
@@ -810,6 +863,157 @@ for (const receipt of ['kept', 'removed', 'replaced'] as const) {
     }).finally(() => it.atCommandLine.call('matter_set_state', { matter: doneId, to: 'open' }));
   });
 }
+
+test('the linked GitHub issue shows its own state and literal comments, and clears them when the view ends', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/synthetic-issues';
+  const issueId = 'I_linked_issue';
+  const number = 12;
+  const words = '<img src=x> The gate was repaired.';
+  for (const wide of [true, false]) {
+    await withPage('#/', { wide }, async (page) => {
+      const forMatter = (input: Record<string, unknown>) => input.matter === matter;
+      page.rewrite('github_issue_status', () => ({
+        result: 'issue_status', destination: null, can_create: false, issues: [{ matter, number, repository }],
+      }), { times: 12 });
+      page.rewrite('github_issue_lookup', () => ({
+        result: 'issue_found', issue_id: issueId, number, repository, url: 'https://github.com/' + repository + '/issues/12',
+      }), { when: forMatter, times: 4 });
+      const read = { result: 'issue_read', matter, issue_id: issueId, number, state: 'closed', comments_fresh: true,
+        comments: [{ id: 'C_one', body: words, direction: 'in' }] };
+      const row = '[data-row-issue="' + matter + '"] .row-issue';
+      const dialog = q(page, '[id="github-issue"]');
+      const sync = q(page, '[data-github-sync]');
+      const open = () => q(page, row).fire('click');
+      const close = () => q(page, '[data-github-close]').fire('click');
+      await page.idle();
+      page.go('#/?show=waiting');
+      await page.idle();
+      page.go('#/');
+      await page.until(() => page.document.querySelector(row) !== null, 'the issue link on its Brief row');
+
+      page.rewrite('github_issue_read', () => read, { when: forMatter });
+      await open();
+      await page.until(() => sync.textContent.includes(words), 'the linked issue status and comment');
+      assert.equal(dialog.open, true);
+      assert.equal(q(page, '[data-github-status] a').getAttribute('href'), 'https://github.com/' + repository + '/issues/12');
+      assert.ok(sync.textContent.includes('Closed on GitHub'));
+      assert.equal(sync.querySelector('[data-github-issue-actions]'), null);
+      assert.equal(sync.querySelector('li')?.textContent, words);
+      assert.equal(sync.querySelector('img'), null);
+      await close();
+      assert.equal(sync.textContent, '');
+
+      page.rewrite('github_issue_read', () => ({ ...read, result: 'issue_stale', comments: undefined }), { when: forMatter });
+      await open();
+      await page.until(() => sync.textContent.includes('Last known status'), 'the stale state');
+      assert.equal(sync.querySelector('li'), null);
+      await close();
+
+      page.rewrite('github_issue_read', () => ({ ...read, issue_id: 'I_different_issue' }), { when: forMatter });
+      await open();
+      await page.until(() => q(page, '[data-github-status]').textContent.includes('could not verify'), 'the mismatched issue refusal');
+      assert.equal(q(page, '[data-github-status]').querySelector('a'), null);
+      assert.equal(sync.textContent, '');
+      await close();
+
+      page.rewrite('github_issue_read', () => read, { when: forMatter });
+      const held = page.hold('github_issue_read', 10_000, forMatter);
+      const opening = open();
+      try {
+        await held.reached;
+        page.go('#/?show=waiting');
+      } finally {
+        held.release();
+      }
+      await opening;
+      await page.idle();
+      assert.equal(dialog.open, false);
+      assert.equal(sync.textContent, '');
+      assert.deepEqual(page.requests.filter(({ operation }) => operation === 'github_issue_read').map(({ input }) => input),
+        [{ matter }, { matter }, { matter }, { matter }]);
+      assert.equal(page.requests.some(({ operation }) => ['github_issue_create', 'github_issue_update', 'github_issue_comment'].includes(operation)), false);
+    });
+  }
+});
+
+test('the linked GitHub issue confirms exact owner actions and checks a pending comment without posting again', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/synthetic-issues';
+  const issueId = 'I_linked_issue';
+  const number = 12;
+  const words = 'The gate is repaired.';
+  await withPage('#/', { wide: false }, async (page) => {
+    const forMatter = (input: Record<string, unknown>) => input.matter === matter;
+    page.rewrite('github_issue_status', () => ({ result: 'issue_status', destination: null, can_create: false,
+      issues: [{ matter, number, repository }] }), { times: 12 });
+    page.rewrite('github_issue_lookup', () => ({ result: 'issue_found', issue_id: issueId, number, repository,
+      url: 'https://github.com/' + repository + '/issues/12' }), { when: forMatter, times: 5 });
+    let state = 'open';
+    let pending: string | null = null;
+    let comments: { id: string; body: string; direction: string }[] = [];
+    page.rewrite('github_issue_read', () => ({ result: 'issue_read', issue_id: issueId, matter, number, state,
+      can_sync: true, comments_fresh: true, pending_comment: pending, comments }), { when: forMatter, times: 5 });
+    page.rewrite('github_issue_update', () => {
+      state = 'closed';
+      return { result: 'issue_updated', description: 'GitHub confirmed the new status.' };
+    }, { when: forMatter });
+    page.rewrite('github_issue_comment', () => {
+      pending = words;
+      return { result: 'comment_unknown', recoverable: true };
+    }, { when: forMatter });
+
+    const row = '[data-row-issue="' + matter + '"] .row-issue';
+    const panel = '[data-github-issue-actions]';
+    const action = (label: string) => {
+      const button = Array.from(q(page, panel).querySelectorAll('button')).find((one) => one.textContent === label);
+      assert.ok(button, label);
+      return button.fire('click');
+    };
+    const open = async () => {
+      await q(page, row).fire('click');
+      await page.until(() => page.document.querySelector(panel) !== null, 'the linked issue actions');
+    };
+    const writes = () => page.requests.filter(({ operation }) => ['github_issue_update', 'github_issue_comment'].includes(operation))
+      .map(({ operation, input }) => ({ operation, input: input as Record<string, unknown> }));
+    await page.idle();
+    page.go('#/?show=waiting');
+    await page.idle();
+    page.go('#/');
+    await page.until(() => page.document.querySelector(row) !== null, 'the issue link on its Brief row');
+
+    await open();
+    await action('Change GitHub status');
+    q(page, panel + ' select').value = '1';
+    assert.deepEqual(writes(), []);
+    await action('Update issue on GitHub');
+    await page.until(() => q(page, '[data-github-sync]').textContent.includes('Closed on GitHub'), 'the confirmed state');
+    await action('Add GitHub comment');
+    q(page, panel + ' textarea').value = words;
+    assert.equal(writes().length, 1);
+    await action('Post comment to GitHub');
+    assert.match(q(page, panel).textContent, /check again without posting/);
+    assert.equal(writes().length, 2);
+    await q(page, '[data-github-close]').fire('click');
+
+    page.rewrite('github_issue_comment', () => {
+      pending = null;
+      comments = [{ id: 'IC_one', body: words, direction: 'out' }];
+      return { result: 'comment_added', description: 'GitHub confirmed the comment.', reconciled: true };
+    }, { when: forMatter });
+    await open();
+    await action('Check pending comment');
+    assert.equal(q(page, panel + ' textarea').value, words);
+    await action('Check comment on GitHub');
+    await page.until(() => q(page, '[data-github-sync]').querySelector('li')?.textContent === words, 'the recovered comment');
+    assert.deepEqual(writes().map(({ operation, input: { request_id, ...input } }) => ({ operation, input })), [
+      { operation: 'github_issue_update', input: { matter, state: 'closed', reason: 'completed', confirm: true } },
+      { operation: 'github_issue_comment', input: { matter, body: words, confirm: true } },
+      { operation: 'github_issue_comment', input: { matter, body: words, confirm: true, recover_only: true } },
+    ]);
+    assert.equal(new Set(writes().map(({ input }) => input.request_id)).size, 3);
+  });
+});
 
 test('Done focuses the filter when its last matching row still exists under the hidden grid', async () => {
   const id = it.brief.matters.registration!;
@@ -6743,10 +6947,10 @@ test('Source moves into the two-line row only when its chosen column does not fi
         const link = sources(placement)[0]!;
         const title = row.nodes.matter[0]!.querySelector('.row-title')!;
         assert.equal(link.getAttribute('href'), `#/matter/${row.id}?at=messages`);
-        assert.equal(link.getAttribute('aria-label'), 'Source for Check the site update: Call, Fixture dispatch');
+        assert.equal(link.getAttribute('aria-label'), 'Source for Check the site update: Voicemail, Fixture dispatch');
         assert.deepEqual([link.getAttribute('data-tracker-control'), link.getAttribute('data-tracker-control-qid')], ['matter-source', row.id]);
         assert.deepEqual([title.getAttribute('data-tracker-control'), title.getAttribute('data-tracker-control-qid')], ['matter-title', row.id]);
-        assert.ok(link.querySelector('.source-glyph-call'), 'the Brief shows the call kind supplied by the public line');
+        assert.ok(link.querySelector('.source-glyph-voicemail'), 'the Brief shows a voicemail call as voicemail');
       }
       assert.equal(row.nodes.done[0]!.querySelector('button')!.getAttribute('aria-label'), 'Done: Check the site update');
     };
@@ -7472,6 +7676,62 @@ async function chooseInSheet(page: StandInPage, choice: string): Promise<void> {
   await Promise.all((sheet.listeners.get('click') ?? []).map((listener) => listener(event)));
 }
 
+test('the owner checks verified Unlinked issues and explicitly confirms the exact issue', async () => {
+  const matter = it.brief.matters.water!;
+  const repository = 'example-org/private-tasks';
+  const repoId = 994;
+  const url = 'https://github.com/' + repository + '/issues/42';
+  await withPage('#/matter/' + matter, { wide: true }, async (page) => {
+    page.rewrite('github_issue_status', () => ({ result: 'issue_status', destination: { repository, id: repoId },
+      can_create: false, issues: [] }), { when: (input) => input.matter === matter });
+    page.rewrite('github_issue_inventory', () => ({ result: 'issue_inventory_incomplete', description: 'Could not verify the full issue list.' }));
+    const attach = () => page.requests.filter(({ operation }) => operation === 'github_issue_attach');
+    await page.until(() => page.document.querySelector('[data-more-anchor]') !== null, 'the selected matter');
+    await q(page, '[data-more-anchor]').fire('click');
+    await chooseInSheet(page, 'github');
+    const check = q(page, '[data-github-check-unlinked]');
+    const list = q(page, '[data-github-unlinked]');
+    await page.until(() => check.onclick !== null, 'the Unlinked control');
+    assert.equal(page.requests.some(({ operation }) => operation === 'github_issue_inventory'), false);
+    await check.fire('click');
+    assert.equal(list.hidden, true);
+    assert.match(q(page, '[data-github-inventory-status]').textContent, /Could not verify/);
+
+    page.rewrite('github_issue_inventory', () => ({ result: 'issue_inventory', repository_id: repoId, issues: [
+      { number: 40, title: 'Linked', state: 'open', link: 'linked' },
+      { number: 41, title: 'Unknown', state: 'open', link: 'unknown' },
+      { number: 42, title: 'Unlinked', state: 'closed', link: 'unlinked' },
+    ] }));
+    page.rewrite('github_issue_lookup', () => ({ result: 'issue_found', repository_id: repoId, repository,
+      number: 42, issue_id: 'I_fixture_42', title: 'Verified issue title', url }));
+    const number = q(page, '[data-github-recovery] input');
+    Object.defineProperties(number, {
+      valueAsNumber: { get: () => Number(number.value) },
+      reportValidity: { value: () => Number(number.value) === 42 },
+    });
+    await check.fire('click');
+    const choices = list.querySelectorAll('button');
+    assert.deepEqual(choices.map((choice) => choice.textContent), ['#42 · Unlinked · Closed']);
+    assert.equal(list.hidden, false);
+    assert.match(q(page, '[data-github-inventory-status]').textContent, /Some links could not be verified/);
+    await choices[0]!.fire('click');
+    const confirm = q(page, '[data-github-confirm]');
+    await page.until(() => !confirm.hidden, 'the exact checked issue awaits confirmation');
+    assert.deepEqual(page.requests.filter(({ operation }) => operation === 'github_issue_lookup').map(({ input }) => input),
+      [{ matter, number: 42, repository_id: repoId }]);
+    assert.equal(q(page, '[data-github-status] a').getAttribute('href'), url);
+    assert.match(q(page, '[data-github-status]').textContent, /Verified issue title/);
+    assert.deepEqual(attach(), []);
+
+    page.rewrite('github_issue_attach', () => ({ result: 'issue_unverified', description: 'Fixture refusal after confirmation.' }));
+    await confirm.fire('click');
+    assert.equal(attach().length, 1);
+    const { request_id, ...input } = attach()[0]!.input as Record<string, unknown>;
+    assert.ok(typeof request_id === 'string');
+    assert.deepEqual(input, { matter, number: 42, issue_id: 'I_fixture_42', repository_id: repoId, confirm: true });
+  });
+});
+
 test('leaving the selected matter clears its GitHub confirmation and discards a late destination', async () => {
   const selected = await matterNow(it.brief.matters.lumber!);
   const second = it.brief.matters.deposit!;
@@ -8069,7 +8329,7 @@ test('the Brief Source icon keeps Waiting context and checks the chosen Text or 
     const database = await own.install.database();
     const messages = [
       { message: String(text.message), sent_at: earlier, href: `#/texts/${line}/${text.message}`, label: 'Open in Texts' },
-      { message: String(call.message), sent_at: later, href: `#/calls/${call.message}`, label: 'Open in Calls' },
+      { message: String(call.message), sent_at: later, href: `#/calls/${call.message}?revision=1`, label: 'Open in Calls' },
     ].map((item) => ({ ...item, link: newLinkId() }));
     for (const item of messages) {
       const write = linkWrite({ id: item.link, kind: 'message', matter: waiting.id, message: item.message, person: null, state: 'active', made_by: 'you', made_at: later, accepted_by: null, accepted_at: null, removed_by: null, removed_at: null, quote: 'Synthetic note.', sender: 'Cedar Roofing', sent_at: item.sent_at });
@@ -9317,6 +9577,61 @@ test("an answer to the walk's form that comes back after signing out writes noth
     });
   } finally {
     await mail.close();
+  }
+});
+
+test('a sign-in opens the Brief when a read from the session already signed out is answered while it is on its way', async () => {
+  const install = await startInstall();
+  const onScreen = screen(install);
+  const password = madeUp('password');
+  try {
+    assert.equal((await onScreen.call('password_set', { code: install.setupCode, password })).result, 'set');
+    assert.equal((await onScreen.call('sign_in', { password })).result, 'signed_in');
+    await withPage('#/settings', { wide: true, on: { install, onScreen }, keepCookies: true }, async (page) => {
+      await page.idle();
+      const out = q(page, 'form[data-operation="sign_out"]');
+      await out.fire('submit');
+      await page.until(() => out.querySelector('output')!.textContent.includes('signed_out'), 'the sign-out');
+
+      // Mail, opened in the session sign-out just cleared, starts by asking who
+      // is signed in. That read carries no session, and it waits here while the
+      // person signs in from the walk.
+      const old = page.hold('whoami');
+      page.go('#/mail');
+      await old.reached;
+
+      page.go(SIGN_IN_STEP);
+      const form = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
+      const field = form.querySelector('input[name="password"]')!;
+      // A password tried and refused begins no session, so it must not revive
+      // the session sign-out ended either.
+      field.value = 'wrong-synthetic-password';
+      await form.fire('submit');
+      await page.until(() => form.querySelector('output')!.textContent.includes('wrong_password'), 'the refused password');
+
+      field.value = password;
+      const begun = page.hold('sign_in');
+      await form.fire('submit');
+      await begun.reached;
+
+      // The old read is answered that no one is signed in. That is the session
+      // already ended, not a second ending: it must not take away the session
+      // this sign-in is beginning, or its answer.
+      old.release();
+      // The refusal is handled in the script's own turn, with no request left to
+      // wait for: one turn of the event loop lets it in.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(field.value, password, 'the old answer did not reset the sign-in form');
+
+      begun.release();
+      // A form's submit listener starts its work and returns: the form says it
+      // is ready again once the answer has been read.
+      await page.until(() => form.getAttribute('aria-busy') === 'false', 'the sign-in answer');
+      assert.equal(q(page, '[data-view="brief"]').hidden, false, 'the Brief opened after signing in');
+      assert.ok(onScreen.cookies.has('diligent_session'), 'the sign-in set a session cookie');
+    });
+  } finally {
+    await install.close();
   }
 });
 

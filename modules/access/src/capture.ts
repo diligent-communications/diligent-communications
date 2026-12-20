@@ -92,7 +92,7 @@ export function captureHealthAccess(store: Store) {
 // device's own. `standing` is how the door ties a landing to the device as it
 // is when the landing lands, not as it was read here: the device still there,
 // still on, this token still its token, and the door named still on.
-export async function deviceOfToken(store: Store, token: string, now: Date): Promise<{ caller: Caller; seen: Write[]; standing: Standing } | null> {
+export async function deviceOfToken(store: Store, token: string, now: Date): Promise<{ caller: Caller; seen: Write[]; standing: Standing; deviceKind: CaptureKind } | null> {
   if (!token.startsWith(DEVICE_PREFIX)) {
     return null;
   }
@@ -105,6 +105,7 @@ export async function deviceOfToken(store: Store, token: string, now: Date): Pro
   const stale = row.last_seen_at === null || row.last_seen_at < new Date(now.getTime() - DEVICE_SEEN_EVERY_SECONDS * 1000).toISOString();
   return {
     caller: callerOf(row),
+    deviceKind: row.kind,
     seen: stale ? [{ sql: 'UPDATE access_devices SET last_seen_at = ? WHERE id = ? AND fingerprint = ?', values: [now.toISOString(), row.id, kept] }] : [],
     standing: {
       holds(door) {

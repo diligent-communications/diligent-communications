@@ -16,6 +16,11 @@ export function isHeaderText(value: string): boolean {
   return !HEADER_CONTROL.test(value);
 }
 
+export async function replyAttemptDigest(request: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function draftAddress(value: string): boolean {
   return value.length <= ACCOUNT_ADDRESS_LIMIT && !HEADER_CONTROL.test(value) && ADDRESS.test(value);
 }
@@ -120,10 +125,9 @@ export function editableDraftText(payload: Record<string, unknown>): string | nu
   return Buffer.byteLength(text) <= DRAFT_LIMITS.text ? text : null;
 }
 
-export async function draftRaw(mail: { from: string; to: readonly string[]; cc: readonly string[]; subject: string; text: string; reply: Reply | null }, now: Date): Promise<string | null> {
+export async function draftRaw(mail: { from: string; to: readonly string[]; cc: readonly string[]; subject: string; text: string; reply: Reply | null; replyAttempt?: string }, now: Date): Promise<string | null> {
   const replyValues = [mail.reply?.message ?? '', ...(mail.reply?.references ?? [])];
   if (![mail.from, mail.subject, ...mail.to, ...mail.cc, ...replyValues].every(isHeaderText)) return null;
-  const uuid = crypto.randomUUID();
   const text = mail.text.replaceAll('\n', '\r\n');
   const html = draftHtml(text);
   // Explicit alternatives keep both parts even when the plain text is empty.
@@ -136,7 +140,8 @@ export async function draftRaw(mail: { from: string; to: readonly string[]; cc: 
       cc: mail.cc.map((address) => ({ address, name: '' })),
       subject: mail.subject,
       date: now,
-      messageId: `<${uuid}@diligent.invalid>`,
+      messageId: `<${crypto.randomUUID()}@diligent.invalid>`,
+      ...(mail.replyAttempt === undefined ? {} : { headers: { 'X-Diligent-Reply-Attempt': mail.replyAttempt } }),
       inReplyTo: mail.reply?.message,
       references: mail.reply?.references,
       newline: 'win',

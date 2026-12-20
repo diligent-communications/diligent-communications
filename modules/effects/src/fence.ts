@@ -17,7 +17,10 @@ import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
-import { githubIssueStep, githubRecoveryStep } from './github-issues.ts';
+import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
+import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
+import { agentMailStep } from './agent-mail.ts';
+import { replyRecoveryRollbackStep, replyRecoveryStep } from './reply-recovery.ts';
 
 export const HOLD_LAPSE_MS = 60_000;
 
@@ -114,6 +117,32 @@ export const effectsTables: Tables = {
     calendarStep,
     githubIssueStep,
     githubRecoveryStep,
+    // Issue sync: the agreed, seen and pending state, shared comments and one
+    // outbound comment attempt. No row of another table changes.
+    githubSyncStep,
+    githubCommentRecoveryStep,
+    githubExistingLinkStep,
+    agentMailStep,
+    "ALTER TABLE effects_send_claims ADD COLUMN transport TEXT NOT NULL DEFAULT 'draft' CHECK (transport IN ('draft', 'copy'))",
+    smsStep,
+    smsRecoveryStep,
+    smsContinuityStep,
+    smsElapsedStep,
+    smsClosureStep,
+    // A guarded first Reply keeps only the request ID until its disposition is known.
+    'CREATE TABLE effects_reply_saves (request_id TEXT PRIMARY KEY) STRICT',
+    `ALTER TABLE effects_send_claims ADD COLUMN reply_parent TEXT CHECK (reply_parent IS NULL OR
+      (transport = 'draft' AND state NOT IN ('held', 'cancelled') AND length(reply_parent) BETWEEN 1 AND 200 AND reply_parent ${ID_FORM}))`,
+    `CREATE INDEX effects_sent_reply ON effects_send_claims (account, reply_parent, sent_thread)
+      WHERE state = 'sent' AND reply_parent IS NOT NULL`,
+    replyRecoveryStep,
+    // The previous Worker deletes a draft only after this UPDATE returns its
+    // row. Decline the mark for a copy while keeping its open claim intact.
+    `CREATE TRIGGER effects_copy_cannot_withdraw
+      BEFORE UPDATE OF withdrawing_at ON effects_send_claims
+      WHEN OLD.transport = 'copy' AND NEW.withdrawing_at IS NOT NULL
+      BEGIN SELECT RAISE(IGNORE); END`,
+    replyRecoveryRollbackStep,
   ],
 };
 
@@ -123,14 +152,17 @@ export type Row = {
   state: 'held' | 'open' | 'sent' | 'not_sent' | 'withdrawn' | 'cancelled';
   holder: string | null;
   request_id: string | null;
+  version: string | null;
+  reply_parent: string | null;
   message_id: string | null;
   reason: Reason | null;
   claimed_at: string | null;
   deleted_at: string | null;
   sent_message: string | null;
   sent_thread: string | null;
+  transport: 'draft' | 'copy';
 };
-const COLUMNS = 'account, draft, state, holder, request_id, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread';
+const COLUMNS = 'account, draft, state, holder, request_id, version, reply_parent, message_id, reason, claimed_at, deleted_at, sent_message, sent_thread, transport';
 
 export async function rowOf(store: Store, account: string, draft: string): Promise<Row | undefined> {
   return (await store.rows<Row>(`SELECT ${COLUMNS} FROM effects_send_claims WHERE account = ? AND draft = ?`, account, draft))[0];

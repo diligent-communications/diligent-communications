@@ -327,6 +327,19 @@ test('Withdraw asks before deleting and reads the claim before offering a new dr
   assert.ok(screen.spot.find('data-mail-send-copy'));
 });
 
+test('a send of an exact copy leaves the draft in place and offers no destructive withdrawal', async () => {
+  const screen = makeScreen(async (_operation, input) => input.draft
+    ? { result: 'sent', gmail_draft_kept: true }
+    : { result: 'listed', claims: [{ draft: 'r-1', gmail_draft_kept: true }] });
+  await screen.visit();
+  assert.match(screen.spot.words, /Diligent left the Gmail draft in place/);
+  assert.equal(screen.spot.find('data-mail-send-withdraw'), undefined);
+  await screen.spot.find('data-mail-send-check')!.click();
+  await when(() => screen.spot.words.includes('Gmail took the mail'), 'the copy settled');
+  assert.match(screen.spot.words, /Gmail took the mail.*Diligent left the Gmail draft in place/);
+  assert.equal(screen.spot.find('data-mail-send-withdraw'), undefined);
+});
+
 test('opening a missing draft reads its actual claim before giving a reason', async () => {
   for (const result of ['sent', 'no_send']) {
     const status = Promise.withResolvers<Reply>();
@@ -750,7 +763,7 @@ test('the only page call site for Send is inside the Undo expiry started by a ta
   });
   assert.deepEqual(uses, ['mail-send.js']);
   const source = readFileSync(path.join(folder, 'mail-send.js'), 'utf8');
-  assert.match(source, /function start\([\s\S]*?clock\.set\(\(\) => void finishSend\(ticket\), UNDO_MS\)/);
+  assert.match(source, /function start\([\s\S]*?ticket\.timer = clock\.set\(\(\) => void finishSend\(ticket\)\.finally\(\(\) => \{[\s\S]*?release\?\.\(\);\s*\}\), UNDO_MS\)/);
   assert.equal([...source.matchAll(/finishSend\(/g)].length, 2);
   assert.match(source, /async function finishSend\(ticket\)\s*\{\s*if \(wait !== ticket\) return;[\s\S]*?call\('mail_send', ticket\.input\)/);
 });

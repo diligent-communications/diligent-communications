@@ -13,6 +13,9 @@ import { Buffer } from 'node:buffer';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sendHere } from './send-here.ts';
+
+export { sendHere } from './send-here.ts';
 
 const PREFIX = 'diligent-test-';
 const SYSTEM_TEMP = realpathSync(os.tmpdir());
@@ -82,13 +85,15 @@ export type Install = {
   signInKey: string | null;
   // Sends a request to the install. A redirect is never followed: the answer
   // comes back as it is, for the test to read where it points.
-  fetch(path: string, init?: RequestInit): Promise<Response>;
+  fetch: (path: string, init?: RequestInit) => Promise<Response>;
   // Sends a request as if it had come in on another address, such as an
   // HTTPS one. It never leaves this PC.
-  arriveAt(address: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Response>;
+  arriveAt(address: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response>;
   // Puts a different set-up code in the install, as the person who controls
   // the hosting account would. The database stays as it is.
   changeSetupCode(setupCode: string): Promise<void>;
+  // Swap the local Worker entry while keeping the test database and address.
+  changeWorker(entry: string, options?: { useTestSignIn?: boolean }): Promise<void>;
   // The database itself, for a test to read every row or to move a stored
   // time into the past. Nothing but a test reaches it this way.
   database(): Promise<Database>;
@@ -115,11 +120,6 @@ export function madeUpKey(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
 }
 
-// Sends a request with redirects not followed, whatever the caller asked.
-export function sendHere(target: string | URL | Request, init?: RequestInit): Promise<Response> {
-  return fetch(target, { ...init, redirect: 'manual' });
-}
-
 type Settings = { root: string; workers: [{ config: Record<string, unknown> }] };
 
 // What a test install is handed: the repository's own settings, with the
@@ -135,7 +135,7 @@ export function installSettings(entry: string, secrets: Readonly<Record<string, 
       {
         config: {
           ...settings,
-          main: path.join(REPOSITORY, entry),
+          main: path.resolve(REPOSITORY, entry),
           assets: { directory: path.join(REPOSITORY, settings.assets.directory) },
           vars: { ...secrets },
         },
@@ -179,11 +179,12 @@ export async function startInstall(
   raw ??= experimental_readRawConfig({ config: path.join(REPOSITORY, 'wrangler.jsonc') }).rawConfig as Record<string, unknown>;
   const setupCode = options.setupCode ?? madeUp('setup-code');
   const signInKey = options.pretendGoogle === true ? (options.signInKey ?? madeUpKey()) : null;
-  const entry = options.testEntry ?? (options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main));
+  let entry = options.testEntry ?? (options.pretendGoogle === true ? PRETEND_GOOGLE_ENTRY : options.pretendMailbox === true ? PRETEND_ENTRY : String(rawSettings().main));
+  let useTestSignIn = signInKey !== null;
   // Extra bindings come only from the test. Only the pretend Google gets a
   // sign-in key, so a real entry has nothing to send to Google.
-  const settings = (code: string) => installSettings(entry, {
-    ...options.vars, SETUP_CODE: code, ...(signInKey === null ? {} : { SIGN_IN_KEY: signInKey }),
+  const settings = (code: string, main = entry, useKey = useTestSignIn) => installSettings(main, {
+    ...options.vars, SETUP_CODE: code, ...(signInKey !== null && useKey ? { SIGN_IN_KEY: signInKey } : {}),
   });
   const server = createTestHarness(settings(setupCode) as never);
   // The tooling reads the setting when the install starts.
@@ -203,6 +204,11 @@ export async function startInstall(
     async changeSetupCode(code) {
       await server.update(settings(code) as never);
       install.setupCode = code;
+    },
+    async changeWorker(main, { useTestSignIn: useKey = false } = {}) {
+      await server.update(settings(install.setupCode, main, useKey) as never);
+      entry = main;
+      useTestSignIn = useKey;
     },
     async database() {
       const env = await server.getWorker<{ DB: Database }>().getEnv();
@@ -226,18 +232,22 @@ export async function startInstall(
 // for tests, `createTestHarness`, keeps the database in memory only. When a
 // later wrangler drops the older call, this helper starts the local runtime
 // as a child process with its data folder set, and stops it the same way.
-export async function startInstallOnDisk(folder: string, setupCode: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
+export async function startInstallOnDisk(folder: string, setupCode: string, testEntry?: string,
+  signInKey?: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
   if (!path.resolve(folder).startsWith(testFolder + path.sep)) {
     throw new Error('The database file must be kept inside the test folder.');
   }
   const { unstable_startWorker } = await import('wrangler');
   const worker = await unstable_startWorker({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
+    ...(testEntry === undefined ? {} : { entrypoint: path.join(REPOSITORY, testEntry) }),
     // Secrets only from what the test hands it: a secrets-file list that names
     // one file in the test folder that does not exist, so the checkout's own
     // secrets file is not read.
     envFiles: [path.join(newFolder('no-secrets'), '.env')],
-    bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode } },
+    bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode },
+      ...(signInKey === undefined ? {} : { SIGN_IN_KEY: { type: 'secret_text', value: signInKey } }),
+    },
     dev: { persist: folder, server: { hostname: '127.0.0.1', port: 0 }, logLevel: 'none', watch: false, inspector: false },
   });
   try {

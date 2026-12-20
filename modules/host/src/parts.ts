@@ -7,18 +7,26 @@ import { briefMatterEnds, briefTables, briefWork, callMatters } from '../../brie
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { GitHubIssues } from '../../connections/src/github.ts';
+import { noContactsPage } from '../../connections/src/google-contacts.ts';
+import type { ContactsPage } from '../../connections/src/google-contacts.ts';
 import { noGoogleYet } from '../../connections/src/google.ts';
+import { agentMailWork } from '../../effects/src/agent-mail.ts';
 import { calendarWork, noCalendarYet } from '../../effects/src/calendar.ts';
 import type { CalendarConnection } from '../../effects/src/calendar.ts';
 import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
-import { sendWork } from '../../effects/src/send.ts';
+import { replyRecoveryPrivacyStep } from '../../effects/src/reply-recovery.ts';
+import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
+import { smsWork } from '../../effects/src/sms.ts';
+import { previewSms } from '../../effects/src/sms-preview.ts';
+import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
 import { suggestionWork } from '../../people/src/contact-suggestions.ts';
+import { googleContactsWork } from '../../people/src/google-contacts.ts';
 import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { plansWork } from '../../plans/src/operations.ts';
 import { plansTables, projectEnds } from '../../plans/src/plans.ts';
@@ -36,7 +44,12 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { KeptAnswerCheck, Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, effectsTables, plansTables, projectLinksTables];
+const assembledEffectsTables: Tables = {
+  ...effectsTables,
+  steps: [...effectsTables.steps, replyRecoveryPrivacyStep],
+};
+
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, assembledEffectsTables, plansTables, projectLinksTables];
 
 // What gives one request its calendar, from that request's connections. An
 // entry that names none has `noCalendarYet`: no account, so no proposal and
@@ -64,6 +77,10 @@ export function partsWork(
   seeSentMessageId?: (agrees: boolean) => void,
   calendar: CalendarConnection = noCalendarYet,
   github: GitHubIssues | null = null,
+  automaticDirectFeeder?: string,
+  sms?: LocalSms,
+  recoveryClock?: string,
+  contacts: ContactsPage = noContactsPage,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
@@ -74,20 +91,27 @@ export function partsWork(
     ...access.work,
     ...access.capture(captureLines(store)),
     ...storeWork(store),
-    ...briefWork(store, { projectHistory: projectLinkHistoryOf(store, projectEnds(store)) }),
+    ...briefWork(store, {
+      projectHistory: projectLinkHistoryOf(store, projectEnds(store)),
+      sentReplyReceipt: (original) => sentReplyReceipt(store, original),
+    }),
     ...linksWork(store),
     ...peopleWork(store),
     ...suggestionWork(store),
+    ...googleContactsWork(store, contacts, access.sessionStanding),
     ...plansWork(store),
     ...projectLinkWork(store, { matters, projects: projectEnds(store) }),
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
-    ...callIntakeWork(store, transcriptChangedWrites),
+    ...callIntakeWork(store, transcriptChangedWrites, automaticDirectFeeder),
     ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),
-    ...draftsWork(store, connections),
-    ...sendWork(store, connections, seeSentMessageId),
+    ...draftsWork(store, connections, recoveryClock),
+    ...sendWork(store, connections, seeSentMessageId, recoveryClock),
+    ...smsWork(store, sms),
+    text_send_preview: sms?.preview ?? previewSms,
+    ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),
     ...githubIssueWork(store, matters, github),

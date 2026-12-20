@@ -5,9 +5,11 @@ import type { SourceKind } from './source-message.ts';
 import { isId } from './who.ts';
 
 // Where a matter came from: the kind of its newest message in force, and
-// this install's ID for that message's account or phone. It carries no word
-// of the message.
-export type BriefLineFrom = { kind: SourceKind; account: string };
+// this install's ID for that message's account or phone. Calls marked as
+// voicemail at intake also say so. It carries no word of the message.
+export type BriefLineFrom =
+  | { kind: 'call'; account: string; via?: 'voicemail' }
+  | { kind: Exclude<SourceKind, 'call'>; account: string; via?: never };
 
 // The person a matter is with: its first person link in force, an accepted
 // one before a proposed one, with the person's name, and how many more
@@ -27,10 +29,14 @@ export type BriefLine = {
 
 export const BRIEF_LINE_FIELDS = ['since', 'from', 'person'] as const;
 const FROM_FIELDS = ['kind', 'account'] as const;
+const VOICEMAIL_FROM_FIELDS = [...FROM_FIELDS, 'via'] as const;
 const PERSON_FIELDS = ['id', 'name', 'state', 'more'] as const;
 
 function isFrom(value: unknown): value is BriefLineFrom {
-  return isRecord(value) && hasFields(value, FROM_FIELDS) && SOURCE_KINDS.some((kind) => kind === value.kind) && isId(value.account);
+  return isRecord(value) && (
+    (hasFields(value, FROM_FIELDS) && SOURCE_KINDS.some((kind) => kind === value.kind)) ||
+    (hasFields(value, VOICEMAIL_FROM_FIELDS) && value.kind === 'call' && value.via === 'voicemail')
+  ) && isId(value.account);
 }
 
 function isPersonOn(value: unknown): value is BriefLinePerson {

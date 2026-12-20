@@ -17,8 +17,10 @@ import type { Answer } from '../../../contracts/operation.ts';
 import { isAgent } from '../../../contracts/agent.ts';
 import type { Agent } from '../../../contracts/agent.ts';
 import type { ActivityEntry } from '../../../contracts/activity.ts';
-import { connect } from '../../connections/test/helpers/connect.ts';
-import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
+import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
+import { connect, returnFromGoogle } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { AGENT_CONNECTION_PATH } from '../../mcp/src/address.ts';
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { REPOSITORY, madeUp, newFolder, sendHere, startInstall } from '../../host/test/helpers/local-install.ts';
@@ -138,6 +140,144 @@ async function startBridge(home: string, args: string[] = []): Promise<Bridge> {
   };
 }
 
+test('Act reads the one saved issue link through CLI and MCP without contacting GitHub', async (t) => {
+  const repository = 'example-org/private-tasks';
+  const install = await startInstall({ testEntry: 'modules/host/test/helpers/github-entry.ts', vars: {
+    GITHUB_ISSUE_REPOSITORY: repository, GITHUB_ISSUE_REPOSITORY_ID: '994',
+    GITHUB_ISSUE_TOKEN: 'synthetic-provider-secret', GITHUB_ISSUE_CREATION_ENABLED: 'true',
+  } });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('owner') })).result, 'set');
+  const { matters: { lumber: matter, water: unlinked } } = await loadMadeUpBrief(await install.database(), 'you');
+  const readLink = 'github_issue_link_status';
+  for (const level of ['read', 'prepare'] as const) {
+    const granted = await owner.call('agent_create', { name: `Fixture issue ${level}`, level });
+    const lower = await agentConnection(install, String(granted.token));
+    t.after(() => lower.close());
+    assert.equal((await lower.call(readLink, { matter })).result, 'not_allowed');
+  }
+
+  const created = await owner.call('agent_create', { name: 'Fictional issue reader', level: 'prepare' });
+  const { id: agent } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [token]), 0);
+  const bridge = await startBridge(cli.home);
+  const mcp = await agentConnection(install, token);
+  t.after(() => bridge.close());
+  t.after(() => mcp.close());
+
+  const issue = await owner.call('github_issue_create', { matter, repository, repository_id: 994,
+    title: 'Fictional delivery', body: 'The approved shared description.', confirm: true });
+  assert.equal(issue.result, 'issue_created');
+  const observed = async () => (await install.fetch('/__test/github')).json();
+  const beforeRead = await observed();
+  const saved = await bridge.call(readLink, { matter });
+  assert.deepEqual(saved, {
+    result: 'issue_link_status', description: 'The saved issue link and its last verified state. GitHub was not contacted.',
+    matter, url: `https://github.com/${repository}/issues/1`, state: null, last_verified_at: null,
+  });
+  assert.deepEqual(await mcp.call(readLink, { matter }), saved);
+  assert.equal((await mcp.call(readLink, { matter: unlinked })).result, 'issue_no_claim');
+  assert.equal((await mcp.call(readLink, { matter: 'nosuchfixturematter' })).result, 'unknown_matter');
+  assert.equal((await mcp.call('github_issue_read', { matter })).result, 'not_allowed');
+  assert.deepEqual(await observed(), beforeRead);
+
+  const current = await owner.call('github_issue_read', { matter });
+  assert.equal(current.state, 'open');
+  const afterRead = await observed();
+  const known = { ...saved, state: 'open', last_verified_at: current.synced_at };
+  assert.equal(typeof known.last_verified_at, 'string');
+  assert.deepEqual(await bridge.call(readLink, { matter }), known);
+  assert.deepEqual(await mcp.call(readLink, { matter }), known);
+  assert.deepEqual(await observed(), afterRead);
+
+  // A remote change is picked up only when the owner refreshes the issue.
+  assert.equal((await install.fetch('/__test/github', { method: 'POST', body: 'remote closed 1 duplicate' })).status, 204);
+  assert.deepEqual(await mcp.call(readLink, { matter }), known);
+  assert.deepEqual(await observed(), afterRead);
+  const refreshed = await owner.call('github_issue_read', { matter });
+  const afterRefresh = await observed();
+  assert.equal(refreshed.state, 'closed');
+  assert.deepEqual(await bridge.call(readLink, { matter }), { ...known, state: 'closed', last_verified_at: refreshed.synced_at });
+  assert.equal((await owner.call('agent_set', { agent, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call(readLink, { matter })).result, 'not_allowed');
+  assert.deepEqual(await observed(), afterRefresh);
+});
+
+test('an Act agent corrects a pending Calendar proposal and the owner adds only the current version', async (t) => {
+  const install = await startInstall({ testEntry: 'modules/host/test/helpers/calendar-entry.ts', pretendGoogle: true });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  await connect(install, owner, { label: 'Fictional Calendar', ...pretendSetup('calendar') }, PRETEND_ACCOUNTS.work);
+  const [{ id: account }] = (await owner.call('account_list')).accounts as [{ id: string }];
+  const calendarGrant = await owner.call('account_connect_start', { grant: 'calendar', account });
+  const returned = await returnFromGoogle(install, pretendAllow(String(calendarGrant.address), { as: PRETEND_ACCOUNTS.work }));
+  assert.equal(returned.location, '/#/accounts?returned=connected');
+
+  const { matters: { water: matter } } = await loadMadeUpBrief(await install.database(), 'you');
+  const planned = await owner.call('event_propose', {
+    matter, account, calendar: 'primary', title: 'Fictional site visit',
+    start: '2027-03-10T09:00', end: '2027-03-10T10:00', time_zone: 'America/New_York',
+  });
+  assert.equal(planned.result, 'proposed');
+  const proposal = String(planned.proposal);
+  const edit = { proposal, version: 1, title: 'Fictional site visit moved', start: '2027-03-10T10:00',
+    end: '2027-03-10T11:00', request_id: madeUp('calendar-edit') };
+  for (const level of ['read', 'prepare'] as const) {
+    const created = await owner.call('agent_create', { name: `Fixture calendar ${level}`, level });
+    assert.equal(created.result, 'created');
+    const client = await agentConnection(install, String(created.token));
+    t.after(() => client.close());
+    assert.equal((await client.call('event_edit', edit)).result, 'not_allowed');
+  }
+
+  const created = await owner.call('agent_create', { name: 'Fictional Calendar dispatcher', level: 'prepare' });
+  const { id: agent } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [token]), 0);
+  const bridge = await startBridge(cli.home);
+  const client = await agentConnection(install, token);
+  t.after(() => bridge.close());
+  t.after(() => client.close());
+
+  const revised = await bridge.call('event_edit', edit);
+  assert.deepEqual([revised.result, revised.proposal, revised.version], ['edited', proposal, 2]);
+  assert.deepEqual(await client.call('event_edit', edit), revised);
+  assert.equal((await client.call('event_edit', { ...edit, request_id: madeUp('obsolete-calendar-edit') })).result, 'changed_since');
+  assert.equal((await client.call('event_add', { proposal, version: 2 })).result, 'not_allowed');
+  assert.equal((await owner.call('event_add', { proposal, version: 1 })).result, 'changed_since');
+
+  const pending = await owner.call('event_get', { proposal });
+  assert.deepEqual([pending.title, pending.start, pending.end, pending.version, pending.state], [edit.title, edit.start, edit.end, 2, 'pending']);
+  async function calendarInserts(): Promise<{ event: Record<string, unknown>; options: { sendUpdates: string } }[]> {
+    const result = await install.fetch('/__test/calendar');
+    return ((await result.json()) as { inserts: { event: Record<string, unknown>; options: { sendUpdates: string } }[] }).inserts;
+  }
+  assert.deepEqual(await calendarInserts(), []);
+  const activity = await owner.call('activity_list', { who: `agent:${agent}` });
+  const writes = (activity.entries as ActivityEntry[]).filter((entry) => entry.operation === 'event_edit' && entry.result === 'edited');
+  assert.deepEqual(writes.map(({ on, who }) => ({ on, who })), [{ on: `event:${proposal}`, who: `agent:${agent}` }]);
+  assert.equal((await owner.call('agent_set', { agent, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call('event_edit', edit)).result, 'not_allowed');
+
+  const added = await owner.call('event_add', { proposal, version: 2 });
+  assert.equal(added.result, 'added');
+  const inserts = await calendarInserts();
+  assert.equal(inserts.length, 1);
+  assert.deepEqual(inserts[0]!.options, { sendUpdates: 'none' });
+  assert.equal(inserts[0]!.event.summary, edit.title);
+  const { result: _result, description: _description, ...receipt } = added;
+  assert.deepEqual((await client.call('event_get', { proposal })).receipt, receipt);
+});
+
 test('Read, Prepare and Act meet the same operation floors on each way in', async (t) => {
   const install = await startInstall();
   t.after(() => install.close());
@@ -188,6 +328,7 @@ test('Read, Prepare and Act meet the same operation floors on each way in', asyn
           // request exercises admission without supplying a change to make.
           const answer = await client.call(operation.name);
           const refused = operation.level === 'you' || operation.level === 'none' ||
+            (operation.level === 'act' && level !== 'act') ||
             (operation.level === 'prepare' && level === 'read');
           assert.equal(answer.result === 'not_allowed', refused, `${way} ${operation.name}: ${answer.result}`);
           assert.notEqual(answer.result, 'unavailable', `${way} ${operation.name}`);
@@ -205,6 +346,190 @@ test('Read, Prepare and Act meet the same operation floors on each way in', asyn
       }
     });
   }
+});
+
+test('a named Act agent adds a confirmed person and phone through the CLI bridge and agent connection', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const owner = commandLine(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  const created = await owner.call('agent_create', { name: 'Made-up Contact Agent', level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const { id } = created.agent as Agent;
+  const grant = await owner.call('agent_set', { agent: id, level: 'act' });
+  assert.equal(grant.result, 'act_granted');
+  const token = String(grant.token);
+
+  const home = newFolder('bridge-home');
+  assert.equal(await watched(home, token).run(['--install', install.origin, 'mcp', '--token']), 0);
+  const bridge = await startBridge(home);
+  t.after(() => bridge.close());
+  const mcp = await agentConnection(install, token);
+  t.after(() => mcp.close());
+
+  const add = { name: 'Made-up Morgan Contact', request_id: madeUp('request') };
+  const first = await bridge.call('person_add', add);
+  assert.equal(first.result, 'added');
+  const person = first.person as { id: string; confirmed: string };
+  assert.equal(person.confirmed, 'yes');
+  assert.deepEqual(await mcp.call('person_add', add), first);
+
+  const reach = { person: person.id, value: '(360) 555-0158' };
+  const added = await mcp.call('person_reach_add', reach);
+  assert.equal(added.result, 'added');
+  const repeated = await bridge.call('person_reach_add', { ...reach, value: '+1 360 555 0158' });
+  assert.equal(repeated.result, 'already_have');
+  assert.deepEqual(repeated.reach, added.reach);
+  const listed = await owner.call('person_reach_list', { person: person.id });
+  assert.deepEqual(listed.reach, [added.reach]);
+  const other = await owner.call('person_add', { name: 'Made-up Other Contact' });
+  const conflict = await bridge.call('person_reach_add', { ...reach, person: (other.person as { id: string }).id });
+  assert.equal(conflict.result, 'number_taken');
+
+  const actor = `agent:${id}`;
+  const db = await install.database();
+  const reachRows = await db.prepare('SELECT made_by FROM people_reach WHERE person = ?').bind(person.id).all<{ made_by: string }>();
+  assert.deepEqual(reachRows.results, [{ made_by: actor }]);
+  const log = (await owner.call('activity_list', { limit: 200 })).entries as ActivityEntry[];
+  const changed = log.filter((entry) => entry.who === actor && entry.result === 'added');
+  assert.deepEqual(changed.map(({ operation, on }) => [operation, on]).sort(), [
+    ['person_add', `person:${person.id}`],
+    ['person_reach_add', `person:${person.id}`],
+  ]);
+  assert.ok(!JSON.stringify(log).includes(reach.value), 'the number is absent from activity');
+
+  assert.equal((await owner.call('agent_set', { agent: id, level: 'prepare' })).result, 'act_removed');
+  assert.equal((await bridge.call('person_add', add)).result, 'not_allowed');
+  assert.equal((await mcp.call('person_reach_add', reach)).result, 'not_allowed');
+  assert.deepEqual((await owner.call('person_reach_list', { person: person.id })).reach, listed.reach);
+});
+
+test('a named Act agent sends the approved copy through the CLI bridge and direct MCP replays its receipt', async (t) => {
+  const install = await startInstall({ pretendGoogle: true });
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('copy-password') })).result, 'set');
+  assert.equal((await connect(install, owner, { label: 'Fictional agency mailbox', ...pretendSetup(madeUp('agency-oauth')) }, PRETEND_ACCOUNTS.work)).location, '/#/accounts?returned=connected');
+  const [{ id: account }] = (await owner.call('account_list')).accounts as { id: string }[];
+  assert.equal((await owner.call('agent_mail_set', { account, mode: 'approved', name: 'Fictional Workshop', policy_revision: 0 })).result, 'mail_policy_saved');
+  const saved = await owner.call('draft_save', { account, kind: 'new', to: 'customer@example.test', subject: 'Fictional quote',
+    text: 'A sample quote.\n\nOn behalf of Fictional Workshop' });
+  assert.equal(saved.result, 'saved');
+  const request = { account, draft: saved.draft, version: saved.version, request_id: madeUp('copy-send') };
+  assert.equal((await owner.call('agent_mail_approval', { account, draft: saved.draft, version: saved.version, approved: true, policy_revision: 1 })).result, 'mail_approved');
+  const created = await owner.call('agent_create', { name: 'Fictional copy sender', level: 'prepare' });
+  const granted = await owner.call('agent_set', { agent: (created.agent as Agent).id, level: 'act' });
+  assert.equal(granted.result, 'act_granted');
+  const token = String(granted.token);
+  const home = newFolder('bridge-mail-home');
+  assert.equal(await watched(home, token).run(['--install', install.origin, 'mcp', '--token']), 0);
+  const bridge = await startBridge(home);
+  t.after(() => bridge.close());
+  const mcp = await agentConnection(install, token);
+  t.after(() => mcp.close());
+  const sent = await bridge.call('mail_send', request);
+  assert.deepEqual([sent.result, sent.gmail_draft_kept], ['sent', true]);
+  assert.deepEqual(await mcp.call('mail_send', request), sent);
+  assert.deepEqual(await bridge.call('send_status', { account, draft: saved.draft }), sent);
+  assert.equal(await (await install.fetch('/__test/gmail-send-count')).json(), 1);
+  assert.equal((await owner.call('draft_get', { account, draft: saved.draft })).version, saved.version);
+});
+
+test('a named Act agent can mark Done and undo across the CLI bridge and MCP', async (t) => {
+  const install = await startInstall();
+  t.after(() => install.close());
+  const person = screen(install);
+  const password = madeUp('password');
+  assert.equal((await person.call('password_set', { code: install.setupCode, password })).result, 'set');
+  assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
+  const parts = await loadMadeUpBrief(await install.database(), 'you');
+  const matter = parts.matters.registration!;
+  const waiting = await person.call('matter_set_state', { matter, to: 'waiting' });
+  assert.equal(waiting.result, 'changed');
+
+  async function makeAgent(name: string, level: 'act' | 'read' | 'prepare') {
+    const created = await person.call('agent_create', { name, level: level === 'act' ? 'prepare' : level });
+    assert.equal(created.result, 'created');
+    const agent = created.agent as Agent;
+    const granted = level === 'act' ? await person.call('agent_set', { agent: agent.id, level }) : created;
+    assert.equal(granted.result, level === 'act' ? 'act_granted' : 'created');
+    const token = String(granted.token);
+    const mcp = await agentConnection(install, token, 'newer');
+    t.after(() => mcp.close());
+    const identified = (await mcp.call('whoami')).agent as Agent;
+    assert.deepEqual({ id: identified.id, name: identified.name, level: identified.level }, { id: agent.id, name, level });
+    return { who: `agent:${agent.id}`, token, mcp };
+  }
+
+  const actor = await makeAgent('Fictional project agent', 'act');
+  const peer = await makeAgent('Fictional peer agent', 'act');
+  const reader = await makeAgent('Fictional reader', 'read');
+  const preparer = await makeAgent('Fictional preparer', 'prepare');
+  const cli = commandLine(install);
+  assert.equal(await cli.run(['--install', install.origin, 'mcp', '--token'], [actor.token]), 0);
+  const bridge = await startBridge(cli.home);
+  t.after(() => bridge.close());
+  assert.equal(`agent:${((await bridge.call('whoami')).agent as Agent).id}`, actor.who);
+
+  const detail = async () => {
+    const answer = await person.call('matter_get', { matter });
+    assert.equal(answer.result, 'matter');
+    return { matter: answer.matter as Matter, history: answer.history as HistoryLine[] };
+  };
+  const before = await detail();
+  const done = { matter, version: before.matter.version, request_id: madeUp('done-request') };
+  const undo = { matter, done_version: before.matter.version + 1, request_id: madeUp('undo-request') };
+  for (const client of [reader.mcp, preparer.mcp]) {
+    assert.equal((await client.call('matter_done', done)).result, 'not_allowed');
+    assert.equal((await client.call('matter_undo_done', undo)).result, 'not_allowed');
+  }
+  assert.deepEqual(await detail(), before);
+  assert.equal((await actor.mcp.call('matter_set_state', { matter, to: 'dismissed' })).result, 'not_allowed');
+
+  // Drop the first transport response after the install has handled the call.
+  const lost = newerCall(1, 'matter_done', done);
+  const response = await install.fetch(AGENT_CONNECTION_PATH, {
+    method: 'POST', body: lost.body,
+    headers: { ...lost.headers, authorization: `Bearer ${actor.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  });
+  await response.body?.cancel();
+  const afterDone = await detail();
+  assert.equal(afterDone.matter.state, 'done');
+  assert.equal(afterDone.matter.version, undo.done_version);
+  assert.deepEqual(afterDone.history.slice(1), before.history);
+  assert.deepEqual(afterDone.history[0], { at: afterDone.history[0]!.at, who: actor.who, what: 'Marked done.' });
+
+  const recovered = await bridge.call('matter_done', done);
+  assert.equal(recovered.result, 'changed');
+  assert.equal(recovered.done_version, undo.done_version);
+  assert.deepEqual(await actor.mcp.call('matter_done', done), recovered);
+  assert.equal((await actor.mcp.call('matter_done', { ...done, version: undo.done_version })).result, 'request_id_reused');
+  const noop = await actor.mcp.call('matter_done', { matter, version: undo.done_version });
+  assert.equal(noop.result, 'already_so');
+  assert.equal(Object.hasOwn(noop, 'done_version'), false);
+  assert.equal((await peer.mcp.call('matter_undo_done', { matter, done_version: undo.done_version })).result, 'not_own_done');
+  assert.deepEqual(await detail(), afterDone);
+
+  const restored = await actor.mcp.call('matter_undo_done', undo);
+  assert.equal(restored.result, 'changed');
+  assert.deepEqual(await bridge.call('matter_undo_done', undo), restored);
+  const afterUndo = await detail();
+  assert.deepEqual(restored.matter, { ...before.matter, version: undo.done_version + 1 });
+  assert.deepEqual(afterUndo.matter, restored.matter);
+  assert.deepEqual(afterUndo.history.slice(1), afterDone.history);
+  assert.deepEqual(afterUndo.history[0], { at: afterUndo.history[0]!.at, who: actor.who, what: 'Undid Done. Marked waiting.' });
+
+  const entries = (await person.call('activity_list', { limit: 100 })).entries as ActivityEntry[];
+  const actions = entries.filter((entry) => entry.operation === 'matter_done' || entry.operation === 'matter_undo_done');
+  for (const who of [reader.who, preparer.who]) {
+    assert.deepEqual(actions.filter((entry) => entry.who === who).map(({ result, on }) => ({ result, on })), [
+      { result: 'not_allowed', on: null }, { result: 'not_allowed', on: null },
+    ]);
+  }
+  assert.deepEqual(actions.filter((entry) => entry.who === actor.who && entry.result === 'changed')
+    .map(({ operation, on }) => ({ operation, on })).reverse(), [
+    { operation: 'matter_done', on: `matter:${matter}` }, { operation: 'matter_undo_done', on: `matter:${matter}` },
+  ]);
 });
 
 test('agent reads agree on the screen request path, command-line bridge and agent connection', async (t) => {
@@ -628,9 +953,16 @@ test('keeping and forgetting at once lose nothing, a file that cannot be read is
   const codes = await Promise.all(names.map((name) => watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token'])));
   assert.deepEqual(codes, names.map(() => 0));
   assert.deepEqual(await keptNames(home), names);
-  // Forgetting half while keeping the other half again, at once.
-  await Promise.all(names.map((name, index) => (index % 2 === 0 ? watched(home, '').run(['mcp', '--forget', name]) : watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token']))));
-  assert.deepEqual(await keptNames(home), names.filter((_, index) => index % 2 === 1));
+  // Forgetting half while keeping the other half again, at once. Every
+  // command's exit is held, and the records the wave keeps stay whole.
+  const secondWave = await Promise.all(names.map((name, index) => (index % 2 === 0 ? watched(home, '').run(['mcp', '--forget', name]) : watched(home, tokens[name]!).run(['--install', it.install.origin, 'mcp', '--token']))));
+  assert.deepEqual(secondWave, names.map(() => 0));
+  const keptAfter = (await keptAgents(home)).agents;
+  assert.deepEqual(keptAfter.map((one) => one.name).sort(), names.filter((_, index) => index % 2 === 1));
+  for (const one of keptAfter) {
+    assert.equal(one.install, it.install.origin);
+    assert.equal(one.token, tokens[one.name]);
+  }
 
   // An agent named as a property of every object is kept like any other.
   const odd = String((await it.onScreen.call('agent_create', { name: '__proto__', level: 'read' })).token);

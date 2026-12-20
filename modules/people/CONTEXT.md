@@ -1,8 +1,8 @@
 ---
 build_step: 1
 status: draft
-consumes: ["../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#person", "../../contracts/CONTEXT.md#way-to-reach", "../../contracts/CONTEXT.md#work"]
-produces: ["A person's name, for a matter", "Who holds a number or address"]
+consumes: ["../access/CONTEXT.md", "../connections/CONTEXT.md", "../store/CONTEXT.md", "../../contracts/CONTEXT.md#operation", "../../contracts/CONTEXT.md#person", "../../contracts/CONTEXT.md#way-to-reach", "../../contracts/CONTEXT.md#work"]
+produces: ["A person's name, for a matter", "Who holds a number or address", "An owner-only searchable directory of saved people", "Owner preparation of saved names for the directory", "Owner preview and pending Google Contacts suggestions"]
 ---
 # people — A page per person
 
@@ -10,7 +10,7 @@ One job: a page per person.
 
 ## What it owns
 
-Person records, and each person's phone numbers and mail addresses.
+Person records, each person's phone numbers and mail addresses, and the review state of Google Contacts revisions.
 
 ## What it never does
 
@@ -72,9 +72,9 @@ Operations, from the [operations table](../../map/target.md#operations):
 | Operation | Input | Level | Named results |
 | --- | --- | --- | --- |
 | `person_find` | `reach`: up to 100 numbers or addresses, one to a line | Read | `found` with `matches`: for each line in order, the `kind` and `key` the normaliser gave it, and `people`, each with `id`, `name` and `confirmed`, oldest first. A line with no identity has an empty key, no kind and no people |
-| `person_add` | `name` | You | `added` with `person`, confirmed |
+| `person_add` | `name` | Act | `added` with `person`, confirmed |
 | `person_reach_list` | `person` | You | `listed` with `reach`, the person's ways to reach them, oldest first; `unknown_person` |
-| `person_reach_add` | `person`, `value` as typed | You | `added` with the new `reach`; `already_have` with the one the person holds; `number_taken` with the `person` who holds it; `unknown_person` |
+| `person_reach_add` | `person`, `value` as typed | Act | `added` with the new `reach`; `already_have` with the one the person holds; `number_taken` with the `person` who holds it; `unknown_person` |
 | `person_reach_remove` | `person`, `reach`, the way's ID | You | `removed` with the way's ID; `unknown_reach` |
 
 1. Step 2 of the tables adds `people_reach`: each way to reach a person, with its `id`, the `person`, its `kind`, `shown` as typed, its `key`, who made it and when. It adds and neither rewrites nor drops anything. A database at step 1 gains it, empty, at its next open, and every person and person link reads as before.
@@ -83,7 +83,7 @@ Operations, from the [operations table](../../map/target.md#operations):
 4. `person_get` is unchanged. It answers the name and `confirmed` and nothing of a person's numbers or addresses. Listing those is `person_reach_list`, at You, as `capture_list` is.
 5. `person_reach_add` takes no request ID, so the number is in no kept answer and in no fingerprint of one. Sent again, it answers `already_have`. Its line names `person:<id>`, and its descriptions never repeat the value. `person_reach_remove` deletes the row; its kept answer holds the row's ID, and its line names the person. So a number removed is in none of people's tables, no kept answer and no activity line. A text or a call keeps its party as it was reported: that is sources' and is untouched.
 6. Nothing here links a source record to a person. A text, a call or a mail already kept is never relinked, and an accepted person is never overwritten: the [sorting guide](../../guides/sorting.md) has the sorting agent ask `person_find` for a new record's party and give `person` only when exactly one person holds it.
-7. `person_add` makes a person `confirmed: 'yes'`, since the person made it. A person a sort made stays as it was.
+7. The owner or an Act agent can use `person_add` to make a confirmed person and `person_reach_add` to add a number or address. The activity line names the caller. A reach row records the same caller in `made_by`. A person a sort made stays as it was.
 
 ### Outputs
 
@@ -97,7 +97,8 @@ Operations, from the [operations table](../../map/target.md#operations):
 | --- | --- |
 | Each row of the normaliser's table, and no match by last digits | `../../contracts/test/reach.test.ts` |
 | A number the person adds is found, written another way, from the screen, the command line and an agent at Read and at Prepare, and `person_get` says nothing of it | `test/reach.test.ts`: "a number the person adds is found" |
-| A device, an agent and a caller with no sign-in are refused every listing and change; a find leaves no line | `test/reach.test.ts`: "only the person lists or changes numbers" |
+| Devices, Read and Prepare agents, and callers with no sign-in are refused listings and changes; a find leaves no line | `test/reach.test.ts`: "only the person lists or changes numbers" |
+| One named Act agent creates a confirmed person, repeats the kept creation, adds a phone once and cannot write after its grant is lowered | [CLI](../cli/CONTEXT.md)'s `test/bridge.test.ts`: "a named Act agent adds a confirmed person and phone" |
 | A short code, a lettered sender or a local number matches only itself | `test/reach.test.ts`: "a number never matches by its last digits" |
 | A second person is refused a held phone number, named, and both are left as they were, also when both claims come at once; a mail address may be shared | `test/reach.test.ts`: "a phone number belongs to one person"; `test/people.test.ts`: "two claims of one phone number read at once" |
 | 100 values in one query; one more line is refused | `test/reach.test.ts`: "up to a hundred values" |
@@ -159,6 +160,63 @@ Operations, from the [operations table](../../map/target.md#operations):
 | The target is said, never guessed; dismissing over the door changes nothing | `test/suggestion-review.test.ts`: "dismissing changes no person" |
 | The four operations, their levels and results, a tool each, and the screen's callers | `../operations/test/door.test.ts`, `../operations/test/levels.test.ts`, `../operations/test/three-ways.test.ts`, `../app/test/screen.test.ts` |
 
+## People directory
+
+The directory lists saved person records with the confirmation each record holds. Only You can browse, search, page, or learn whether the directory needs preparation. Saved display names can contain a phone number or email address and are returned as saved. The existing exact lookups `person_get` and `person_find` still accept a known ID or method at their existing level.
+
+### Inputs
+
+- Working: `src/people.ts`
+- Reference: [Person](../../contracts/CONTEXT.md#person)
+- Reference: [Operation](../../contracts/CONTEXT.md#operation)
+
+### Process
+
+| Operation | Input | Level | Named results |
+| --- | --- | --- | --- |
+| `person_list` | Optional `search` (up to 100 characters), `page` (the previous answer's `next`) and `size` (1 to 100, default 30) | You | `listed` with `people` (each `id`, `name` and `confirmed`) and `next` (text or `null`), or `preparation_needed` |
+| `person_directory_prepare` | `request_id` | You | `more` or `ready`, each with `prepared`, the count of names prepared by that call |
+
+1. Search, ordering and the page boundary use the same comparison key. Each name or search text is normalized to Unicode NFC, lowercased with the runtime's default Unicode rules, with both lowercase Greek sigmas treated alike, then normalized to NFC again. Literal substring search compares those keys with accents and punctuation preserved. The keys sort in UTF-16 code-unit order, with ID breaking ties. Empty or omitted `search` lists all names. An empty directory or a search with no matches returns `people: []` and `next: null`.
+2. Step 6 creates a separate table for derived keys and indexes it when the directory is absent. One seek on the existing ID index records the last legacy ID. The step preserves any directory and preparation progress created by the candidate that recorded the directory as step 4. Saved records stay as written. `personWrite` adds a person and the person's key in the same landing. A name change invalidates any key the person already has. The encoded key uses a separator and four hex digits per UTF-16 code unit so SQLite can order and seek by it and use literal substring matching. One statement checks readiness and returns at most `size + 1` people, or `preparation_needed` while legacy IDs or invalidated keys remain. Browsing seeks by the order index. A literal search may inspect remaining keys inside SQLite before finding the page.
+3. The directory returns each row's stored `confirmed` value. Finding a name never confirms it or changes a link, even if only one record matches. `person_find` remains the exact normalized lookup for a number or address already known. `person_reach_list` remains at You. The directory reads no ways to reach a person and leaves no activity line or kept answer for a successful read.
+4. Send `next` back as `page` with the same `search`. A malformed cursor, a cursor for a different search or a size outside its bounds returns `invalid_input`. The boundary uses the last name and ID as previously returned, even if that row's name has changed. Restart at the first page to see the updated order after edits.
+5. When preparation is needed, the owner runs `person_directory_prepare` through the operation door. Each call checks at most 500 records plus a lookahead. It takes pending keys from their index first, then walks legacy records by ID in later calls. The batch checks that its inputs still match and lands with its cursor, count, outcome and request ID. Concurrent renames or preparations cause a retry when they change the batch or whether work remains. Repeat with a fresh request ID after `more`. After `ready`, `person_list` returning `listed` confirms current readiness. A replay returns its recorded batch result. Interrupted work resumes from the last committed boundary and pending keys. The answer and activity carry no names or methods.
+
+### Outputs
+
+- An owner-only searchable directory of saved people
+- Owner preparation of saved names for the directory
+
+Both operations are exported in `peopleOperations`, and their handlers in `peopleWork(store)`. The [operation catalog](../operations/CONTEXT.md) already spreads `peopleOperations` and the [host](../host/CONTEXT.md) already spreads `peopleWork(store)`.
+
+### Check
+
+`test/directory.test.ts` checks Unicode case and canonical equivalents, literal searches, confirmation, indexed pages, edits, empty results, refusals and exact method lookup on local D1. `test/directory-prepare.test.ts` opens 25,000 saved people with links from the prior steps, traces the first refused request, and checks explicit CLI preparation, replay, interruption, races, preserved records and host query counts. `test/upgrade.test.ts` checks directory privacy with legacy phone and email display names before and after preparation over HTTP, CLI, and both MCP forms.
+
+## Google Contacts review
+
+### Inputs
+
+- Working: `src/google-contacts.ts`, `src/contact-suggestions.ts`
+- Reference: [Access](../access/CONTEXT.md)
+- Reference: [Connections](../connections/CONTEXT.md)
+
+### Process
+
+1. The owner calls `contacts_preview` for one bounded page. The page shows exact reach matches and which revisions are pending, accepted, dismissed or available. Multiple holders remain separate. Preview can remove a revoked grant.
+2. The owner calls `contacts_stage` with the preview ticket. The owner session and grant must still stand at landing. The page and its eligible revisions must still agree with the preview. Staging appends pending suggestions and revision references together. Each suggestion needs a separate decision.
+3. Accept and Dismiss clear the Google name and reach on the pending suggestion before closing it in the same landing. A person and reach that the owner accepts are kept on that Person. Decision receipts carry the suggestion ID and a redacted answer for exact replay.
+4. People step 4 owns the revision table and step 5 protects pending Google values from old decision code. Step 6 also creates the revision table when the candidate already applied step 4 for its directory. The ledger retains its earlier rows. The [operation door](../operations/CONTEXT.md) keeps the existing reply guard during rollback.
+
+### Outputs
+
+- Owner preview and pending Google Contacts suggestions
+
+### Check
+
+`test/google-contacts.test.ts` covers the owner boundary, paging, staging and redacted replay. `test/google-contacts-landing.test.ts` checks competing writes at landing. `test/google-contacts-rollback.test.ts` opens the historical and directory histories, exercises an interrupted upgrade and reopens each runtime over the same fictional data.
+
 ## Still to come (draft)
 
-Draft. The person's page, `person_list` and `person_edit` are later pieces. So are the rest of S9: undoing an accept and merging people. Reading the phone's own contacts is the phone app's (P6). Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.
+Draft. The person's page and `person_edit` are later pieces. So are the rest of S9: undoing an accept and merging people. Reading the phone's own contacts is the phone app's (P6). Names on the Texts and Calls rows are a later pull request. The [target map](../../map/target.md#the-parts) is the plan.

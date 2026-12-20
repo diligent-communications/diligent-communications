@@ -1,0 +1,169 @@
+main > section.contacts[data-view="contacts"] {
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+
+.contacts-layout,
+.contacts-list,
+.contacts-detail {
+  min-width: 0;
+  min-height: 0;
+}
+
+.contacts-list,
+.contacts-detail {
+  padding: var(--base-size-12) var(--base-size-16);
+}
+
+.contacts-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-8);
+  margin-bottom: var(--base-size-12);
+}
+
+.contacts-search .filter {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 24rem;
+}
+
+.contacts-search input { width: 100%; }
+.contacts-search input::-webkit-search-cancel-button { display: none; }
+
+.contacts-rows,
+.contacts-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contacts-rows {
+  border: var(--borderWidth-thin) solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+}
+
+.contacts-rows li + li { border-top: var(--borderWidth-thin) solid var(--borderColor-default); }
+
+.contacts-person {
+  display: block;
+  min-width: 0;
+  color: var(--fgColor-default);
+  font-weight: var(--base-text-weight-semibold);
+  text-decoration: none;
+}
+
+.contacts-rows .contacts-person {
+  display: grid;
+  align-content: center;
+  gap: var(--base-size-2);
+  min-height: 52px;
+  padding: var(--base-size-6) var(--base-size-12);
+  box-sizing: border-box;
+}
+
+.contacts-person-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--base-size-8);
+  min-width: 0;
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+  font-weight: var(--base-text-weight-normal);
+}
+
+.contacts-person-meta > span + span { flex: none; }
+
+.contacts-person-meta > span:first-child,
+.contacts-person strong,
+[data-contacts-grid] .contacts-person,
+.contacts-grid-methods span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.contacts-grid-methods { min-width: 0; line-height: var(--base-text-lineHeight-tight); }
+
+.contacts-person-meta > .contacts-methods-distinct:first-child,
+.contacts-grid-methods.contacts-methods-distinct span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.contacts-rows .contacts-person:hover,
+.contacts-rows .contacts-person[aria-current="page"] { background: var(--control-transparent-bgColor-hover); }
+.contacts-rows .contacts-person:focus-visible { outline-offset: -2px; }
+[data-contacts-grid] .contacts-person:hover,
+[data-contacts-grid] .contacts-person[aria-current="page"] { color: var(--fgColor-accent); text-decoration: underline; }
+
+.contacts-detail { overflow-wrap: anywhere; }
+.contacts-detail h2 { margin: var(--base-size-8) 0 0; }
+.contacts-detail h3 { margin: var(--base-size-20) 0 var(--base-size-8); }
+.contacts-facts { max-width: 42rem; }
+.contacts-facts p { margin: var(--base-size-4) 0; }
+.contacts-facts dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--base-size-4) var(--base-size-16);
+  margin: var(--base-size-12) 0 0;
+}
+.contacts-facts dt { color: var(--fgColor-muted); }
+.contacts-facts dd { margin: 0; }
+
+.contacts-history > li {
+  display: grid;
+  justify-items: start;
+  gap: var(--base-size-4);
+  padding: var(--base-size-8) 0;
+  border-top: var(--borderWidth-thin) solid var(--borderColor-default);
+}
+
+.contacts-history-meta,
+.contacts-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--base-size-6);
+  min-width: 0;
+}
+
+.contacts-history-meta,
+.contacts-history .muted {
+  color: var(--fgColor-muted);
+  font-size: var(--base-text-size-xs);
+}
+
+.contacts-matter-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--base-size-44);
+}
+
+.contacts-source [aria-disabled="true"] { color: var(--fgColor-muted); cursor: wait; }
+.contacts-list > .button, .contacts-detail > .button { margin-top: var(--base-size-8); }
+
+@media (max-width: 600px) {
+  .contacts-list, .contacts-detail { padding-inline: var(--base-size-12); }
+  .contacts-search .filter { flex-basis: 7rem; }
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .contacts-matter-link { min-height: var(--control-small-size); }
+}
+
+@media (min-width: 1000px) {
+  .contacts-layout { display: flex; flex: 1 1 auto; }
+  .contacts-list, .contacts-detail { flex: 1 1 0; }
+  [data-contacts-grid] { max-width: 31rem; }
+}
+
+@media (min-width: 1152px) {
+  .contacts-list:not([hidden]) + .contacts-detail {
+    flex: 0 1 44%;
+    border-left: var(--borderWidth-thin) solid var(--borderColor-default);
+  }
+}

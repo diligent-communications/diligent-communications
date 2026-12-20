@@ -9,6 +9,58 @@ import { northbank } from './fixtures/northbank.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import { startNorthbank } from './try-diligent.ts';
 
+test('Back to Search restores the exact matter link unless focus moved while results loaded', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+  const matter = matters.get('pour')!;
+  const search = '#/search?words=Northbank';
+  const detail = `#/matter/${matter}`;
+  const page = await openPage({
+    html: await readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    hash: search,
+    origin: install.origin,
+    script: new URL('../public/app.js', import.meta.url),
+    headers: () => ({
+      origin: install.origin,
+      'sec-fetch-site': 'same-origin',
+      cookie: Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; '),
+    }),
+    media: (query) => ['(min-width: 1000px)', '(min-width: 1024px)', '(min-width: 1152px)'].includes(query),
+  });
+  t.after(() => page.close());
+  const link = () => page.document.querySelector(`[data-found] a[href="${detail}"]`);
+  const query = page.document.querySelector('[id="search-words"]')!;
+  async function openMatter() {
+    await page.until(() => link() !== null, 'the exact Search result');
+    const opening = link()!;
+    opening.focus();
+    await opening.fire('click');
+    page.go(detail);
+    await page.until(() => page.document.querySelector('[data-panel-matter]')?.getAttribute('data-shows') === matter, 'the selected matter');
+  }
+
+  await openMatter();
+  page.go(search);
+  await page.until(() => link() !== null, 'the rebuilt Search result');
+  assert.equal(query.value, 'Northbank');
+  assert.equal(page.document.activeElement, link(), 'Back focuses the exact Search result');
+
+  await openMatter();
+  const pending = page.hold('matter_search', 10_000);
+  try {
+    page.go(search);
+    await pending.reached;
+    query.focus();
+  } finally {
+    pending.release();
+  }
+  await page.until(() => link() !== null, 'the delayed Search result');
+  assert.equal(page.document.activeElement, query, 'a late result leaves the newer focus in place');
+  assert.deepEqual(page.failures, []);
+});
+
 test('the Northbank sample keeps three readable sources on one follow-up and supports the Waiting exercise', async (t) => {
   const { install, password, matters } = await startNorthbank();
   t.after(() => install.close());
@@ -89,7 +141,11 @@ test('the Northbank sample keeps three readable sources on one follow-up and sup
         const destination = new URL(open.getAttribute('href')!, install.origin);
         const message = messages.find((one) => one.sender === source.sender)!.message;
         assert.equal(destination.origin, install.origin);
-        assert.ok(destination.hash.startsWith(route) && destination.hash.endsWith(`/${message}`), 'the link opens this original on the local install');
+        if (source === voicemail) {
+          assert.equal(destination.hash, `${route}${message}?revision=1`, 'the link opens the checked voicemail revision');
+        } else {
+          assert.ok(destination.hash.startsWith(route) && destination.hash.endsWith(`/${message}`), 'the link opens this original on the local install');
+        }
         page.go(destination.hash);
         await page.until(() => page.document.textContent.includes(source.body), `the full source from ${source.sender}`);
         page.go(hash);
@@ -142,4 +198,42 @@ test('a fresh Northbank launch starts with the pour open and blank Notes', async
   assert.equal((await visitor.call('sign_in', { password })).result, 'signed_in');
   const { matter } = await visitor.call('matter_get', { matter: matters.get('pour')! });
   assert.deepEqual([(matter as Matter).state, (matter as Matter).notes], ['open', '']);
+});
+
+test('Northbank saves a fictional threaded reply to the exact Brief email', async (t) => {
+  const { install, password, matters } = await startNorthbank();
+  t.after(() => install.close());
+  const visitor = screen(install);
+  assert.equal((await visitor.call('sign_in', { password })).result, 'signed_in');
+
+  const matter = matters.get('pour')!;
+  const read = await visitor.call('matter_get', { matter });
+  assert.equal(read.result, 'matter');
+  const [dispatch] = northbank.mail;
+  const messages = read.messages as { sender: string; link: string; message: string }[];
+  const message = messages.find((one) => one.sender === dispatch.sender);
+  assert.ok(message);
+  const context = await visitor.call('reply_context', {
+    matter, version: (read.matter as Matter).version, link: message.link, source: message.message,
+  });
+  assert.equal(context.result, 'mail_parent');
+  assert.equal(context.thread, dispatch.id);
+  assert.equal(context.parent, dispatch.id);
+
+  const words = 'Please hold the fictional 10:00 slot.';
+  const saved = await visitor.call('draft_save', {
+    account: context.account, thread: context.thread, message: context.parent, kind: 'reply',
+    to: dispatch.address, text: words, guard_reply: 'guard', request_id: crypto.randomUUID(),
+  });
+  assert.equal(saved.result, 'saved', saved.description);
+  assert.equal(saved.joined, true);
+  const reopened = await visitor.call('draft_get', {
+    account: context.account, draft: saved.draft, thread: context.thread, parent: context.parent,
+  });
+  assert.equal(reopened.result, 'draft');
+  assert.deepEqual([reopened.draft, reopened.thread, reopened.text], [saved.draft, dispatch.id, words]);
+  const otherParent = await visitor.call('draft_get', {
+    account: context.account, draft: saved.draft, thread: context.thread, parent: northbank.mail[1].id,
+  });
+  assert.equal(otherParent.result, 'draft_parent_changed');
 });

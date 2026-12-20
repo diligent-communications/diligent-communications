@@ -211,6 +211,7 @@ test('state precedence uses the receipt clock and keeps reported and stored time
   assert.equal((await phoneStatus()).state, 'silent');
   assert.equal((await scoped.call('capture_report', basic, feeder.token)).result, 'noted');
   assert.equal((await status(scoped, feeder.line)).state, 'fresh');
+  assert.deepEqual((await status(scoped, feeder.line)).feeds, { texts: false, calls: true });
   assert.equal((await report({ queue: 1, oldest_unsent_at: START, battery: 'optimized', sms_permission: false })).result, 'noted');
   scoped.clock.request = at(3 * HOUR - 1);
   assert.equal((await phoneStatus()).state, 'no_permission');
@@ -350,7 +351,8 @@ test('status and freshness do not make a database round trip per line', async (t
     const answer: Answer = await scoped.call('capture_status', {});
     assert.equal(answer.result, 'status');
     const queries = scoped.raw.queries!() - before + scoped.reads.length;
-    assert.equal(queries, 3); // identity, Access standing, Sources lines
+    assert.equal(queries, 4); // identity, Access standing, Sources lines and one owner proof aggregate
+    assert.deepEqual(answer.automatic_direct_voicemail, { accepted: 0, transcript_completed: 0 });
     assert.equal(scoped.reads.length, 1);
     const [measured] = scoped.reads;
     const planned = await rows<{ detail: string }>(`EXPLAIN QUERY PLAN ${measured!.sql}`);

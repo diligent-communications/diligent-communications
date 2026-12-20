@@ -630,6 +630,8 @@ test('a key that scrolls, pressed with focus on nothing, reaches the region that
   assert.equal(script.scrollOwnerFor(views('/mail/thread/t1'), true), 'reading');
   assert.equal(script.scrollOwnerFor(views('/texts'), false), 'list');
   assert.equal(script.scrollOwnerFor(views('/texts/l1/m1'), true), 'reading');
+  assert.equal(script.scrollOwnerFor(views('/contacts'), false), 'contacts');
+  assert.equal(script.scrollOwnerFor(views('/contacts/p1'), true), 'contact-detail');
   for (const path of ['/calls', '/calls/c1', '/search', '/held', '/accounts', '/settings', '/start', '/start/agent']) {
     assert.equal(script.scrollOwnerFor(views(path), false), 'page', path);
   }
@@ -637,7 +639,7 @@ test('a key that scrolls, pressed with focus on nothing, reaches the region that
   const owners = Array.from(html.matchAll(/<[^>]*\sdata-scroll="([^"]+)"[^>]*>/g), ([tag, owner]) => ({ owner: owner!, focus: /\stabindex="-1"/.test(tag!) }));
   assert.deepEqual(
     owners.map((one) => `${one.owner}${one.focus ? ' takes focus' : ''}`),
-    ['nav', 'rows takes focus', 'panel takes focus', 'list takes focus', 'reading takes focus', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
+    ['nav', 'rows takes focus', 'panel takes focus', 'list takes focus', 'reading takes focus', 'list takes focus', 'reading takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'contacts takes focus', 'contact-detail takes focus', 'page takes focus', 'page takes focus', 'page takes focus', 'page takes focus'],
   );
   // It is not a control, and shows no ring.
   assert.equal(declared(FRAME, '[data-scroll]:focus-visible', 'outline'), 'none');

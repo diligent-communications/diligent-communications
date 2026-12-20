@@ -75,11 +75,15 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'brief.field_list',
     'brief.link_move_message',
     'brief.matter_by_thread',
+    'brief.matter_done',
     'brief.matter_edit',
     'brief.matter_field_set',
     'brief.matter_get',
     'brief.matter_search',
     'brief.matter_set_state',
+    'brief.matter_undo_done',
+    'brief.person_history',
+    'brief.reply_context',
     'brief.view_list',
     'brief.view_remove',
     'brief.view_save',
@@ -87,10 +91,15 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'connections.account_connect_start',
     'connections.account_disconnect',
     'connections.account_list',
+    'connections.contacts_disconnect',
+    'connections.contacts_status',
     'effects.action_discard',
     'effects.action_get',
     'effects.action_list',
     'effects.action_prepare',
+    'effects.agent_mail_approval',
+    'effects.agent_mail_get',
+    'effects.agent_mail_set',
     'effects.draft_discard',
     'effects.draft_get',
     'effects.draft_save',
@@ -102,13 +111,26 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.event_propose',
     'effects.event_status',
     'effects.github_issue_attach',
+    'effects.github_issue_change_member',
+    'effects.github_issue_comment',
     'effects.github_issue_create',
+    'effects.github_issue_edit_details',
+    'effects.github_issue_inventory',
+    'effects.github_issue_link_status',
     'effects.github_issue_lookup',
+    'effects.github_issue_member_choices',
+    'effects.github_issue_read',
     'effects.github_issue_status',
+    'effects.github_issue_update',
     'effects.mail_send',
     'effects.send_cancel',
     'effects.send_status',
     'effects.send_withdraw',
+    'effects.text_send',
+    'effects.text_send_attempt_status',
+    'effects.text_send_origin',
+    'effects.text_send_preview',
+    'effects.text_send_status',
     'links.link_accept_person',
     'links.link_matter_project',
     'links.link_project_matters',
@@ -120,9 +142,13 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'people.contact_suggestion_accept',
     'people.contact_suggestion_dismiss',
     'people.contact_suggestion_list',
+    'people.contacts_preview',
+    'people.contacts_stage',
     'people.person_add',
+    'people.person_directory_prepare',
     'people.person_find',
     'people.person_get',
+    'people.person_list',
     'people.person_reach_add',
     'people.person_reach_list',
     'people.person_reach_remove',
@@ -208,8 +234,12 @@ test('the levels, request IDs and named results are the ones the operations tabl
     matter_get: ['read', false, 'matter unknown_matter'],
     matter_search: ['read', false, 'found'],
     matter_by_thread: ['read', false, 'found'],
+    reply_context: ['you', false, 'changed_since mail_parent not_linked not_mail source_unavailable unknown_matter'],
+    person_history: ['read', false, 'listed unknown_person'],
     matter_edit: ['you', true, 'already_so changed unknown_matter'],
-    matter_set_state: ['you', true, 'already_so changed unknown_matter'],
+    matter_set_state: ['you', true, 'already_so changed changed_since unknown_matter'],
+    matter_done: ['act', true, 'already_so changed unknown_matter'],
+    matter_undo_done: ['act', true, 'changed not_own_done unknown_matter'],
     link_move_message: ['you', true, 'moved same_matter unknown_link unknown_matter'],
     view_list: ['read', false, 'listed'],
     view_save: ['you', true, 'already_so name_taken saved too_many unknown_view'],
@@ -221,13 +251,15 @@ test('the levels, request IDs and named results are the ones the operations tabl
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],
-    // Ways to reach a person. Finding people by a number is a read. Listing a
-    // person's numbers and changing them is the person's. Adding one takes no
-    // request ID, so the number is in no kept answer.
+    person_list: ['you', false, 'listed preparation_needed'],
+    person_directory_prepare: ['you', true, 'more ready'],
+    // Finding people by a number is a read. Adding a person or a way to reach
+    // them needs Act. Adding a way takes no request ID, so its value is in no
+    // kept answer.
     person_find: ['read', false, 'found'],
-    person_add: ['you', true, 'added'],
+    person_add: ['act', true, 'added'],
     person_reach_list: ['you', false, 'listed unknown_person'],
-    person_reach_add: ['you', false, 'added already_have number_taken unknown_person'],
+    person_reach_add: ['act', false, 'added already_have number_taken unknown_person'],
     person_reach_remove: ['you', true, 'removed unknown_reach'],
     // Contact suggestions: an agent at Prepare suggests, with no request ID,
     // so the values are in no kept answer. Only the person lists what waits,
@@ -240,6 +272,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
     contact_suggestion_list: ['you', false, 'listed'],
     contact_suggestion_accept: ['you', true, 'accepted already_decided number_taken unknown_person unknown_suggestion'],
     contact_suggestion_dismiss: ['you', true, 'already_decided dismissed unknown_suggestion'],
+    contacts_preview: ['you', false, 'access_refused contacts_preview malformed_page not_granted not_reachable page_expired'],
+    contacts_stage: ['you', false, 'access_refused contacts_staged malformed_page not_granted not_reachable page_changed page_expired'],
     link_set_project: ['you', true, 'already_so project_closed project_set unknown_matter unknown_project'],
     link_remove_project: ['you', true, 'already_so removed unknown_link'],
     link_matter_project: ['read', false, 'no_project project unknown_matter'],
@@ -277,7 +311,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_check: ['you', false, 'checked unknown_account'],
     line_list: ['read', false, 'listed'],
     call_add: ['you', true, 'added already_have dated_ahead door_off id_in_use too_old unknown_line'],
-    call_get: ['prepare', false, 'call gone unknown_call'],
+    call_get: ['prepare', false, 'call gone revision_changed unknown_call'],
     call_list: ['prepare', false, 'listed'],
     call_words_add: ['you', true, 'already_have door_off out_of_order part_kept too_long unknown_call words_added words_replaced'],
     capture_report: ['you', false, 'noted unknown_device'],
@@ -303,8 +337,13 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
-    draft_get: ['prepare', false, draftResults('draft', 'reference_level', 'too_long')],
-    draft_discard: ['you', true, draftResults('discarded', 'draft_busy', 'send_open')],
+    draft_get: ['prepare', false, draftResults('draft', 'draft_attempt_unproven', 'draft_parent_changed', 'reference_level', 'too_long')],
+    text_send: ['you', true, 'accepted refused text_too_large unavailable'],
+    text_send_attempt_status: ['you', false, 'found not_found'],
+    text_send_origin: ['you', false, 'found not_found'],
+    text_send_preview: ['you', false, 'eligible group missing no_line'],
+    text_send_status: ['you', false, 'found not_found'],
+    draft_discard: ['you', true, draftResults('discarded', 'draft_attempt_unproven', 'draft_busy', 'draft_changed', 'draft_parent_changed', 'draft_read_only', 'send_closed', 'send_open')],
     action_prepare: ['prepare', true, 'already_prepared mailbox_unavailable prepared too_long too_many'],
     action_list: ['read', false, 'listed'],
     action_get: ['prepare', false, 'action unknown_action'],
@@ -315,38 +354,51 @@ test('the levels, request IDs and named results are the ones the operations tabl
     event_propose: ['prepare', true, 'already_proposed calendar_unavailable proposed unknown_matter'],
     event_list: ['read', false, 'listed'],
     event_get: ['prepare', false, 'proposal unknown_proposal'],
-    event_edit: ['you', true, 'edited not_pending unknown_proposal'],
+    event_edit: ['act', true, 'edited not_pending unknown_proposal'],
     event_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
     event_add: ['you', true, 'add_unknown added calendar_unavailable cannot_apply conflict refused unknown_proposal'],
-    github_issue_create: ['you', true, 'issue_created issue_creation_held issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter'],
-    github_issue_lookup: ['you', false, 'issue_found issue_in_progress issue_no_claim issue_unverified'],
-    github_issue_attach: ['you', true, 'issue_already_attached issue_attached issue_in_progress issue_no_claim issue_unverified'],
+    github_issue_create: ['you', true, 'issue_already_attached issue_created issue_creation_held issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter'],
+    github_issue_inventory: ['you', false, 'issue_destination_changed issue_inventory issue_inventory_incomplete issue_inventory_unavailable'],
+    github_issue_lookup: ['you', false, 'issue_destination_changed issue_found issue_in_progress issue_no_claim issue_unverified unknown_matter'],
+    github_issue_attach: ['you', true, 'issue_already_attached issue_attached issue_destination_changed issue_in_progress issue_no_claim issue_unverified unknown_matter'],
     github_issue_status: ['you', false, 'issue_status'],
+    github_issue_link_status: ['act', false, 'issue_in_progress issue_link_status issue_no_claim issue_unconfigured issue_unverified unknown_matter'],
+    github_issue_read: ['you', false, 'issue_in_progress issue_no_claim issue_read issue_stale issue_unconfigured issue_unverified'],
+    github_issue_update: ['you', true, 'issue_conflict issue_in_progress issue_no_claim issue_refused issue_stale issue_sync_held issue_unchanged issue_unconfigured issue_unknown issue_unverified issue_updated request_id_reused'],
+    github_issue_edit_details: ['you', true, 'issue_conflict issue_details_unchanged issue_details_unknown issue_in_progress issue_no_claim issue_refused issue_stale issue_sync_held issue_unconfigured issue_unverified issue_updated'],
+    github_issue_member_choices: ['you', false, 'issue_in_progress issue_member_choices issue_member_unavailable issue_no_claim issue_sync_held issue_unconfigured issue_unverified'],
+    github_issue_change_member: ['you', true, 'issue_in_progress issue_member_unavailable issue_member_unchanged issue_member_unknown issue_no_claim issue_refused issue_sync_held issue_unconfigured issue_unverified issue_updated'],
+    github_issue_comment: ['you', true, 'comment_added comment_ambiguous comment_refused comment_unknown issue_in_progress issue_no_claim issue_stale issue_sync_held issue_unconfigured issue_unverified request_id_reused'],
     event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
     // outcome: no request ID, no kept answer, no line. A withdrawal is the
     // person's too, and a change.
-    mail_send: ['you', true, draftResults('cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn')],
+    agent_mail_approval: ['you', true, 'mail_account_unavailable mail_approval_revoked mail_approval_unavailable mail_approved mail_draft_changed mail_policy_changed'],
+    agent_mail_get: ['you', false, 'mail_account_unavailable mail_policy'],
+    agent_mail_set: ['you', true, 'mail_account_unavailable mail_policy_changed mail_policy_saved'],
+    mail_send: ['act', true, draftResults('agent_mail_approval_required', 'agent_mail_changed', 'agent_mail_disabled', 'agent_mail_draft_unusable', 'agent_mail_signature_required', 'cancelled', 'draft_busy', 'draft_changed', 'draft_gone', 'draft_parent_changed', 'has_bcc', 'no_recipient', 'not_own_draft', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn')],
     send_status: ['read', false, draftResults('cancelled', 'draft_gone', 'listed', 'no_send', 'not_sent', 'outcome_unknown', 'reference_level', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
-    send_withdraw: ['you', true, draftResults('cancelled', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
+    send_withdraw: ['you', true, draftResults('cancelled', 'copy_cannot_withdraw', 'draft_gone', 'no_send', 'not_sent', 'outcome_unknown', 'sent', 'withdrawn').split(' ').filter((name) => name !== 'gone').join(' ')],
     send_cancel: ['you', true, 'cancelled draft_busy not_sent outcome_unknown sent withdrawn'],
     // Neither takes a request ID: start's answer carries the one-time value,
     // and finish is Google's return.
     account_connect_start: ['you', false, 'no_google_setup no_key open_this'],
-    account_connect_finish: ['none', false, 'connected refused'],
+    account_connect_finish: ['none', false, 'connected contacts_connected refused'],
     account_list: ['read', false, 'listed'],
     account_disconnect: ['you', true, 'disconnected unknown_account'],
+    contacts_status: ['you', false, 'contacts_ready not_granted not_reachable'],
+    contacts_disconnect: ['you', false, 'contacts_disconnected'],
   });
   // `sort_next` hands over a message's words and is listed as a read, so the
   // door keeps no answer of it and writes no line for it.
   const next = operationList.find((operation) => operation.name === 'sort_next')!;
   assert.deepEqual([next.changes, next.request_id], [false, false]);
-  // The reads that say they may cause bookkeeping to be written are sorting's
-  // four, source_open, capture_report, draft_get, send_status and event_status.
+  // Every read that may cause bookkeeping writes, in operation list order.
   assert.deepEqual(
     operationList.filter((operation) => operation.bookkeeping === true).map((operation) => [operation.part, operation.name, operation.changes]),
     [
+      ['people', 'contacts_preview', false],
       ['sorting', 'sort_status', false],
       ['sorting', 'sort_next', false],
       ['sorting', 'sort_receipt', false],
@@ -355,7 +407,9 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['sources', 'capture_report', false],
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
+      ['effects', 'text_send_status', false],
       ['effects', 'event_status', false],
+      ['effects', 'github_issue_read', false],
     ],
   );
   // The three sign-in operations, the two that connect a mailbox, and the
@@ -376,15 +430,15 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['source_open', 'capture_report', 'draft_get', 'send_status', 'event_status']);
-  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+  assert.deepEqual(others.map((operation) => operation.name), ['contacts_preview', 'source_open', 'capture_report', 'draft_get', 'send_status', 'text_send_status', 'event_status', 'github_issue_read']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\` and \`event_status\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\` and \`event_status\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
@@ -491,7 +545,7 @@ test('a device may call only an operation that carries the device mark: unmarked
   const at = new Date('2026-01-02T03:04:05.006Z');
   const door = openDoor({ store, now: () => at, work: never });
   const levels = new Set(operationList.map((operation) => operation.level));
-  assert.deepEqual([...levels].sort(), ['none', 'prepare', 'read', 'you']);
+  assert.deepEqual([...levels].sort(), ['act', 'none', 'prepare', 'read', 'you']);
   // `sign_in` needs no session, and its work records a right password as the
   // person, so it is the call a device must never reach. The inputs here are
   // ones the operation would take, so the refusal is the rule's and not the
@@ -500,6 +554,8 @@ test('a device may call only an operation that carries the device mark: unmarked
     ['sign_in', { password: 'a made-up password of some length' }],
     ['capture_pair_finish', { code: 'dlp_a-made-up-code' }],
     ['whoami', {}],
+    ['matter_done', { request_id: 'request-brief01', matter: 'abc', version: 1 }],
+    ['matter_undo_done', { request_id: 'request-brief02', matter: 'abc', done_version: 2 }],
     ['agent_list', {}],
     ['capture_list', {}],
     ['agent_set', { request_id: 'request-0001', agent: 'abc', on: true }],
@@ -1077,16 +1133,24 @@ test('a result an operation names as not kept leaves its line and no kept answer
   // operations and the calendar add name unkept results.
   const draftUnkept = ['draft_busy', 'needs_wider_permission', 'unknown_account', 'disconnected', 'needs_sign_in', 'setup_refused', 'unreadable'];
   const saveUnkept = [...draftUnkept, 'prepared_unavailable', 'prepared_preflight_failed', 'prepared_create_unknown'];
-  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address'];
+  const sendUnkept = [...draftUnkept, 'not_reachable', 'refused_address', 'reference_level', 'agent_mail_disabled',
+    'agent_mail_approval_required', 'agent_mail_signature_required', 'agent_mail_draft_unusable', 'agent_mail_changed'];
   assert.deepEqual(
     operationList.filter((operation) => operation.not_kept !== undefined).map((operation) => [operation.name, operation.not_kept]),
     [
       ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['text_send', ['unavailable']],
+      ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
+      ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
       ['github_issue_create', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
-      ['github_issue_attach', ['issue_unverified', 'issue_in_progress']],
+      ['github_issue_attach', ['issue_unverified', 'issue_in_progress', 'issue_destination_changed']],
+      ['github_issue_update', ['issue_conflict', 'issue_refused', 'issue_unknown', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
+      ['github_issue_edit_details', ['issue_details_unknown', 'issue_conflict', 'issue_refused', 'issue_stale', 'issue_sync_held', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured']],
+      ['github_issue_change_member', ['issue_member_unknown', 'issue_member_unavailable', 'issue_refused', 'issue_sync_held', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured']],
+      ['github_issue_comment', ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
     ],
   );
   const store = standIn();
@@ -1236,13 +1300,22 @@ test('outside the door, a landing is made only at the points listed in the contr
   // narrowed calendar grant. In the mail check, the
   // same counting store first, then its own: the claim, letting a claim go
   // (twice), and the landing of one account's check. In effects, the fence:
-  // taking a hold, saying it is still one's own, and letting it go. For
+  // taking a hold, saying it is still one's own, and letting it go. The
+  // draft operation reserves a guarded first Reply and separately checks the
+  // mailbox and recovery reservation before creating a replacement. For
   // prepared replies, reserving a create and sweeping expired proposals. For
   // a calendar add or GitHub issue create, its claim, its close as created,
-  // and letting a definitively refused claim go.
-  // Then the send: a close as sent, a close as not sent or withdrawn, the claim, the
-  // mark that a withdrawal has started, and the mark that Gmail confirmed
-  // a withdrawal's delete.
+  // and letting a definitively refused claim go. The GitHub issue sync adds
+  // one guarded landing for a stale mark or a read with comments, a conflict
+  // kept beside the owner's choice, an already-settled state, a reserved edit,
+  // its confirmed result and its definite refusal, and for comments: an
+  // adopted earlier reply, a reserved attempt, its confirmed result and its
+  // refusal, and the mark that its answer was lost.
+  // The recovery sweep erases expired copies. Send closes as sent or as not
+  // sent or withdrawn, takes the guarded agent claim, then takes the guarded
+  // owner claim with a recovery copy, after a failed copy landing, or without
+  // a copy. The original owner claim path stays separate. Send also marks the
+  // start of a withdrawal and Gmail's confirmation of its delete.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
@@ -1252,19 +1325,39 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
     'effects/src/calendar.ts: land',
+    'effects/src/drafts.ts: land',
+    'effects/src/drafts.ts: land',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
     'effects/src/fence.ts: landOne',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: land',
+    'effects/src/github-issues.ts: landOne',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
     'effects/src/github-issues.ts: land',
     'effects/src/prepared.ts: land',
     'effects/src/prepared.ts: land',
+    'effects/src/reply-recovery.ts: land',
+    'effects/src/send.ts: landOne',
+    'effects/src/send.ts: landOne',
+    'effects/src/send.ts: land',
+    'effects/src/send.ts: land',
+    'effects/src/send.ts: land',
+    'effects/src/send.ts: land',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
     'effects/src/send.ts: landOne',
-    'effects/src/send.ts: landOne',
-    'effects/src/send.ts: landOne',
+    // The local SMS outbox owns its guarded claim, cutoff and receipt landings.
+    ...Array<string>(14).fill('effects/src/sms.ts: land'),
     'sorting/src/sorting.ts: land',
     'sources/src/call-add.ts: land',
     'sources/src/mail-check.ts: land',
@@ -1396,8 +1489,12 @@ test("a kept refusal whose room is taken while it lands is landed again without 
   assert.deepEqual(
     operationList.filter((operation) => operation.refusals !== undefined).map((operation) => [operation.name, operation.refusals]),
     [
+      ['matter_undo_done', ['not_own_done']],
       ['call_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
       ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
+      ['mail_send', ['reference_level', 'agent_mail_disabled', 'agent_mail_approval_required', 'agent_mail_signature_required',
+        'agent_mail_draft_unusable', 'agent_mail_changed']],
+      ['text_send', ['refused', 'text_too_large']],
     ],
   );
   // The day's count reads one below the bound, and then, after another
