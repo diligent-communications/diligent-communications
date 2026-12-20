@@ -1431,6 +1431,8 @@ type Probe = {
   input?: (it: Standing) => Record<string, unknown> | Promise<Record<string, unknown>>;
   result: string;
   changes: boolean;
+  unchangedRun?: true;
+  check?: (answer: Answer, it: Standing) => void | Promise<void>;
 };
 
 // The run is stopped, and its sorter opens another.
@@ -1758,6 +1760,40 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'person_get', input: (it) => ({ person: it.person }), result: 'person', changes: false },
+  {
+    operation: 'person_list', own: true, input: () => ({ size: 100 }), result: 'listed', changes: false, unchangedRun: true,
+    check(answer, { person }) {
+      assert.ok((answer.people as { id: string }[]).some(({ id }) => id === person));
+      assert.equal(answer.next, null);
+    },
+  },
+  {
+    operation: 'person_directory_prepare', own: true, result: 'ready', changes: false, unchangedRun: true,
+    async first({ setup, person }) {
+      await setup.database.prepare('UPDATE people_directory SET name_key = NULL WHERE id = ?').bind(person).run();
+      assert.equal((await run(setup.door, you, 'person_list')).result, 'preparation_needed');
+    },
+    async check(answer, { setup, person }) {
+      assert.equal(answer.prepared, 1);
+      const listed = await run(setup.door, you, 'person_list');
+      assert.equal(listed.result, 'listed');
+      assert.ok((listed.people as { id: string }[]).some(({ id }) => id === person));
+    },
+  },
+  {
+    operation: 'person_history', own: true, caller: reader, input: ({ person }) => ({ person, size: 100 }),
+    result: 'listed', changes: false, unchangedRun: true,
+    async first({ setup, personLink }) {
+      assert.equal((await run(setup.door, you, 'link_accept_person', { link: personLink })).result, 'accepted');
+    },
+    check(answer, { fence, person, handed }) {
+      assert.deepEqual(answer.person, { id: person, confirmed: 'no' });
+      assert.equal(answer.coverage, 'linked_history');
+      assert.ok((answer.history as { matter: { id: string }; message: string | null }[]).some(
+        ({ matter, message }) => matter.id === fence && message === handed.deposit!.id,
+      ));
+    },
+  },
   // A person's ways to reach them are independent of a sort.
   { operation: 'person_find', input: () => ({ reach: '(360) 555-0142' }), result: 'found', changes: false },
   { operation: 'person_add', input: () => ({ name: 'A made-up person' }), result: 'added', changes: false },
@@ -2016,8 +2052,11 @@ test('every operation that changes what a run was offered, or the outcome of a m
     assert.ok(before.run !== undefined, `${about}: a run is open`);
     const answer = await run(it.setup.door, caller, probe.operation, (await probe.input?.(it)) ?? {});
     assert.equal(answer.result, probe.result, about);
-    const touched = touchedBetween(before, await offeredState(it.setup));
+    const afterState = await offeredState(it.setup);
+    const touched = touchedBetween(before, afterState);
     assert.equal(touched.length > 0, probe.changes, `${about}: whether it changed a row of what a run was offered, or a message's outcome`);
+    if (probe.unchangedRun) assert.deepEqual(afterState.run, before.run, `${about}: the open sort did not move`);
+    await probe.check?.(answer, it);
     if (touched.length === 0) {
       continue;
     }

@@ -494,7 +494,15 @@ test("a message's Source opens only a validated Gmail, Texts or matching Calls a
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open'/g)).length, 1, 'an external Gmail address to open is set in one place');
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-text'/g)).length, 1, 'a local text address to open is set in one place');
   assert.deepEqual(Array.from(messageSource.matchAll(/kind: 'open-call'/g)).length, 1);
-  assert.deepEqual(Array.from(messageSource.matchAll(/href: ([a-z.]+)/g), ([, value]) => value), ['state.address', 'state.address', 'state.address']);
+  const anchors = Array.from(messageSource.matchAll(/\bel\('a', \{([^}]+)\}\)/g), ([, attributes]) => [
+    /\bhref: ([^,]+)/.exec(attributes!)?.[1],
+    /\btext: '([^']+)'/.exec(attributes!)?.[1],
+  ]);
+  assert.deepEqual(anchors, [
+    ['state.address', 'Open in Gmail'],
+    ['state.address', 'Open in Texts'],
+    ['state.address', 'Open in Calls'],
+  ]);
   assert.ok(messageSource.includes("target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer'"));
   assert.equal(/window\.open\b|location\.(assign|href|replace)/.test(messageSource), false);
 });

@@ -51,7 +51,7 @@ function launch(t: TestContext, folder: string, ...args: string[]) {
   child.stdin.on('error', () => {});
   child.on('error', (error) => started.reject(error));
   child.on('close', (code, signal) => {
-    started.reject(new Error(`Northbank exited before its banner (${code ?? signal}). ${errors}`));
+    started.reject(new Error(`Northbank exited before its banner (${code ?? signal}).\nstdout:\n${redacted()}\nstderr:\n${errors}`));
     finished.resolve({ code, signal });
   });
   // A deliberately refused launch never produces a startup banner.
@@ -768,7 +768,8 @@ test('Northbank seeds the missing original and renews the exact Calls approval i
 
 test('the Northbank launcher delays one exact replacement and Resume save keeps newer edits without writing',
   { timeout: 90_000 }, async (t) => {
-    const folder = newFolder('northbank-late-replacement');
+    // The persisted D1 path already includes the launcher directory and long database filenames.
+    const folder = newFolder('nb');
     const flag = '--late-replacement';
     const first = launch(t, folder, flag);
     const started = await first.ready;

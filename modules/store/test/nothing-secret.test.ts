@@ -4,6 +4,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import type { Answer } from '../../../contracts/operation.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
+import { MARKS, PRETEND_ACCOUNTS, pretendAllow, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
@@ -18,7 +19,7 @@ after(async () => {
 // Every row of every table, as text.
 async function wholeDatabase(running: Install): Promise<{ text: string; tables: string[] }> {
   const database = await running.database();
-  const tables = (await database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results.map((row) => row.name);
+  const tables = (await database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'").all<{ name: string }>()).results.map((row) => row.name);
   const parts: string[] = [];
   for (const table of tables) {
     const rows = (await database.prepare(`SELECT * FROM "${table}"`).all<Record<string, unknown>>()).results;
@@ -28,7 +29,7 @@ async function wholeDatabase(running: Install): Promise<{ text: string; tables: 
 }
 
 test('after every kind of sign-in has been made and used, none is in the database, a kept answer, a result or a record, except the one answer that first showed each token', async () => {
-  install = await startInstall();
+  install = await startInstall({ pretendGoogle: true, testEntry: 'modules/host/test/helpers/contacts-entry.ts' });
   const running = install;
   const answers: Answer[] = [];
   // Every answer any way in returns is kept for the search.
@@ -160,6 +161,17 @@ test('after every kind of sign-in has been made and used, none is in the databas
   await onScreen.call('sign_out');
   assert.equal((await onScreen.call('sign_in', { password: thirdPassword })).result, 'signed_in');
   const thirdSession = browser.cookies.get('diligent_session')!;
+
+  // Leave an actual fictional Contacts grant in the database for the scan.
+  const contactsSetup = pretendSetup(madeUp('contacts-secret'));
+  const contacts = await onScreen.call('account_connect_start', { grant: 'contacts', ...contactsSetup });
+  assert.equal(contacts.result, 'open_this');
+  const returned = pretendAllow(String(contacts.address), { as: PRETEND_ACCOUNTS.work });
+  assert.ok(returned.code);
+  const consent = await running.fetch(`/connect/google/contacts?${new URLSearchParams(returned)}`);
+  await consent.body?.cancel();
+  assert.deepEqual([consent.status, consent.headers.get('location')], [303, '/#/settings?part=people&contacts=connected']);
+  assert.equal((await onScreen.call('contacts_status')).result, 'contacts_ready');
   const record = await onScreen.call('activity_list', { limit: 200 });
 
   const secrets: Record<string, string> = {
@@ -215,6 +227,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_github_issues',
     'effects_github_requests',
     'effects_prepared_replies',
+    'effects_reply_recovery',
     'effects_reply_saves',
     'effects_send_claims',
     'effects_sms_attempts',
@@ -228,6 +241,8 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'operations_refusal_day',
     'operations_requests',
     'people',
+    'people_directory',
+    'people_directory_walk',
     'people_google_contact_revisions',
     'people_reach',
     'people_suggestion_reach',
@@ -253,6 +268,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
   // The guard table never holds a row.
   assert.ok(text.includes('{"table":"store_guard","rows":[]}'));
   assert.ok(text.includes('"app_version":"1.0-synthetic-check-in"'));
+  assert.match(text, /"table":"connections_contacts","rows":\[\{[^\n]*"sign_in":"v1\./);
   // The search would find plain text: these are there.
   for (const present of ['made-on-screen', 'made-at-command-line', 'scrypt$N=32768,r=8,p=3$', screenRequest.request_id, '"result":"created"', 'Paired from the Screen', 'Paired from the Terminal', '"result":"pair_this"']) {
     assert.ok(text.includes(present), `${present} is in the database`);
@@ -276,6 +292,13 @@ test('after every kind of sign-in has been made and used, none is in the databas
 
   // Every record, as the person reads it.
   for (const [name, secret] of Object.entries(secrets)) {
+    assert.equal(JSON.stringify(record).includes(secret), false, `the ${name} is in the activity record`);
+  }
+  for (const [name, secret] of Object.entries({
+    contactsClientSecret: contactsSetup.client_secret, contactsCode: returned.code, ...MARKS,
+  })) {
+    assert.equal(text.includes(secret), false, `the ${name} is in the database`);
+    assert.equal(shown(secret), 0, `the ${name} is in a returned answer`);
     assert.equal(JSON.stringify(record).includes(secret), false, `the ${name} is in the activity record`);
   }
 
