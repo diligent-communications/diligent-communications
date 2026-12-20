@@ -83,7 +83,7 @@ The limits on the summary and the quote are the target map's proposals. The othe
 `brief-line.ts`. What the Brief shows of one matter beside the matter's own fields. It holds no word of a message.
 
 - `since`: the UTC time the Brief orders the matter by, so how long it has waited is counted from the same time as its place.
-- `from`: where it came from, the `kind` (`mail`, `text` or `call`) of the matter's newest message in force and this install's ID for that message's `account`, never a mail address. Empty when the matter has no message in force.
+- `from`: where it came from, the `kind` (`mail`, `text` or `call`) of the matter's newest message in force and this install's ID for that message's `account`, never a mail address. Only a call marked as voicemail at intake adds `via: 'voicemail'`. Older lines without `via` still fit. Empty when the matter has no message in force.
 - `person`: who it is with, the matter's first person in force, an accepted one before a proposed one: the person's `id` and `name` (at most 100 characters), the link's `state` (`active` or `proposed`), and `more`, how many other people are in force on the matter. Empty when there is none. It is never a sender's name.
 
 ### View

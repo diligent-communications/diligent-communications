@@ -17,5 +17,10 @@ export async function originOf(store: Store, ids: readonly string[], { voicemail
     `SELECT id, kind, account${label} FROM sources_messages WHERE id IN (SELECT value FROM json_each(?))`,
     JSON.stringify([...new Set(ids)]),
   );
-  return new Map(rows.map(({ id, kind, account, via }) => [id, { kind, account, ...(via === 'voicemail' ? { via } : {}) }]));
+  return new Map(rows.map(({ id, kind, account, via }) => [
+    id,
+    kind === 'call'
+      ? { kind, account, ...(via === 'voicemail' ? { via } : {}) }
+      : { kind, account },
+  ]));
 }

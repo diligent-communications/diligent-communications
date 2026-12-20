@@ -2361,126 +2361,124 @@ test('same-origin unclaimed successors can renew the verified leaf with a separa
   }
 });
 
-test('real Effects reapproves unclaimed closures on the only verified alternate line', { timeout: 45_000 }, async (t) => {
-  for (const scenario of ['measured cutoff', 'unproved closure', 'still-unproved clock', 'late family hold', 'advanced leaf']) {
-    await t.test(scenario, async (subtest) => {
-      const simulated = await (await smsFixture(subtest)).start();
-      const alternate = { ...secondLine, revision: 'revision2' };
-      const door = withAlternateLine(simulated, alternate);
-      const r = rig();
-      let beforeLanding: (() => Promise<void>) | undefined;
-      let landing: string | undefined;
-      r.operation(async (name, input) => {
-        if (name === 'text_send' && input.replaces === 'unclaimedleaf') await beforeLanding?.();
-        const { answer } = await door.run(smsOwner, name, input);
-        if (name === 'text_send' && input.replaces === 'unclaimedleaf') landing = answer.result;
-        return answer;
-      });
-      let rows = await r.open('Rows');
-      await rows.type('Original anchor words.');
-      await rows.press('Review text');
-      await rows.press('Send');
-      const anchor = r.sent()[0];
-      const reserved = await simulated.outbox.reserve(anchor.intent!, anchor.intent!, recipient.phone);
-      assert.equal(reserved.result, 'ok');
-      const adopted = await simulated.outbox.adopt(await simulated.saveOnPhone(reserved.value), recipient.phone);
-      assert.equal(adopted.result, 'ok');
-      const pickup = adopted.value;
-      assert.equal(await simulated.savePickup(pickup), true);
-      assert.equal((await simulated.outbox.settle(pickup.intent, pickup.attempt, pickup.phone, { kind: 'close_unsubmitted' })).result, 'ok');
-      const leaf = { ...anchor, intent: 'unclaimedleaf', request_id: 'fixture-unclaimed-leaf', replaces: anchor.intent };
-      assert.equal((await door.run(smsOwner, 'text_send', leaf)).answer.result, 'accepted');
-      const unproved = scenario === 'unproved closure' || scenario === 'still-unproved clock';
-      if (unproved) simulated.setContinuity('null');
-      else await simulated.advanceElapsed(15 * 60_000);
-      const status = (intent: string) => door.run(smsOwner, 'text_send_status', { intent });
-      const { answer: closed } = await status(leaf.intent);
-      assert.equal((closed.status as { state: string }).state, unproved ? 'confirmation_needed' : 'expired');
-      assert.equal((closed.status as { pickup: unknown }).pickup, null);
-      assert.equal(closed.hold, null);
-      assert.equal(closed.retry, null);
-      if (scenario !== 'still-unproved clock') simulated.setContinuity('verified');
-      await simulated.source('eligible', alternate.revision, alternate.phone, alternate.sender_binding);
-      r.source(async (scope) => eligible(scope, [alternate]));
-      r.draft(textScope, recipient, leaf.intent, 'Keep the old line draft.');
+for (const scenario of ['measured cutoff', 'unproved closure', 'still-unproved clock', 'late family hold', 'advanced leaf']) {
+  test(`real Effects reapproves unclaimed closures on the only verified alternate line: ${scenario}`, { timeout: 45_000 }, async (t) => {
+    const simulated = await (await smsFixture(t)).start();
+    const alternate = { ...secondLine, revision: 'revision2' };
+    const door = withAlternateLine(simulated, alternate);
+    const r = rig();
+    let beforeLanding: (() => Promise<void>) | undefined;
+    let landing: string | undefined;
+    r.operation(async (name, input) => {
+      if (name === 'text_send' && input.replaces === 'unclaimedleaf') await beforeLanding?.();
+      const { answer } = await door.run(smsOwner, name, input);
+      if (name === 'text_send' && input.replaces === 'unclaimedleaf') landing = answer.result;
+      return answer;
+    });
+    let rows = await r.open('Rows');
+    await rows.type('Original anchor words.');
+    await rows.press('Review text');
+    await rows.press('Send');
+    const anchor = r.sent()[0];
+    const reserved = await simulated.outbox.reserve(anchor.intent!, anchor.intent!, recipient.phone);
+    assert.equal(reserved.result, 'ok');
+    const adopted = await simulated.outbox.adopt(await simulated.saveOnPhone(reserved.value), recipient.phone);
+    assert.equal(adopted.result, 'ok');
+    const pickup = adopted.value;
+    assert.equal(await simulated.savePickup(pickup), true);
+    assert.equal((await simulated.outbox.settle(pickup.intent, pickup.attempt, pickup.phone, { kind: 'close_unsubmitted' })).result, 'ok');
+    const leaf = { ...anchor, intent: 'unclaimedleaf', request_id: 'fixture-unclaimed-leaf', replaces: anchor.intent };
+    assert.equal((await door.run(smsOwner, 'text_send', leaf)).answer.result, 'accepted');
+    const unproved = scenario === 'unproved closure' || scenario === 'still-unproved clock';
+    if (unproved) simulated.setContinuity('null');
+    else await simulated.advanceElapsed(15 * 60_000);
+    const status = (intent: string) => door.run(smsOwner, 'text_send_status', { intent });
+    const { answer: closed } = await status(leaf.intent);
+    assert.equal((closed.status as { state: string }).state, unproved ? 'confirmation_needed' : 'expired');
+    assert.equal((closed.status as { pickup: unknown }).pickup, null);
+    assert.equal(closed.hold, null);
+    assert.equal(closed.retry, null);
+    if (scenario !== 'still-unproved clock') simulated.setContinuity('verified');
+    await simulated.source('eligible', alternate.revision, alternate.phone, alternate.sender_binding);
+    r.source(async (scope) => eligible(scope, [alternate]));
+    r.draft(textScope, recipient, leaf.intent, 'Keep the old line draft.');
 
+    await rows.press('Check status');
+    await rows.press('Review again');
+    assert.equal(rows.host.querySelector('textarea'), null);
+    await rows.select('From', 'Field line');
+    assert.equal(rows.input().value, '');
+    await rows.type('Fresh draft for the alternate line.');
+    if (scenario === 'measured cutoff' || scenario === 'unproved closure') {
+      await rows.press('Back to status');
+      await rows.press('Close');
+      r.source(async () => ({ result: 'no_line' }));
+      rows = await r.open('Bubbles');
       await rows.press('Check status');
       await rows.press('Review again');
       assert.equal(rows.host.querySelector('textarea'), null);
+      assert.match(rows.notice(), /no verified paired phone sending line/);
+      const studio = { ...recipient, revision: alternate.revision, sender_binding: alternate.sender_binding };
+      r.source(async (scope) => eligible(scope, [studio, alternate]));
+      await rows.press('Check original');
+      await rows.select('From', 'Studio line');
+      assert.equal(rows.input().value, 'Keep the old line draft.');
       await rows.select('From', 'Field line');
-      assert.equal(rows.input().value, '');
-      await rows.type('Fresh draft for the alternate line.');
-      if (scenario === 'measured cutoff' || scenario === 'unproved closure') {
-        await rows.press('Back to status');
-        await rows.press('Close');
-        r.source(async () => ({ result: 'no_line' }));
-        rows = await r.open('Bubbles');
-        await rows.press('Check status');
-        await rows.press('Review again');
-        assert.equal(rows.host.querySelector('textarea'), null);
-        assert.match(rows.notice(), /no verified paired phone sending line/);
-        const studio = { ...recipient, revision: alternate.revision, sender_binding: alternate.sender_binding };
-        r.source(async (scope) => eligible(scope, [studio, alternate]));
-        await rows.press('Check original');
-        await rows.select('From', 'Studio line');
-        assert.equal(rows.input().value, 'Keep the old line draft.');
-        await rows.select('From', 'Field line');
-        assert.equal(rows.input().value, 'Fresh draft for the alternate line.');
-      }
-      await rows.press('Review text');
-      assert.equal(rows.host.querySelector('.sms-composer-words')?.textContent, 'Fresh draft for the alternate line.');
+      assert.equal(rows.input().value, 'Fresh draft for the alternate line.');
+    }
+    await rows.press('Review text');
+    assert.equal(rows.host.querySelector('.sms-composer-words')?.textContent, 'Fresh draft for the alternate line.');
+    assert.equal(r.sent().length, 1);
+    if (scenario === 'advanced leaf') {
+      const winner = { ...leaf, line: alternate.line, revision: alternate.revision, sender_binding: alternate.sender_binding,
+        intent: 'winningleaf', request_id: 'fixture-winning-leaf', replaces: leaf.intent };
+      assert.equal((await door.run(smsOwner, 'text_send', winner)).answer.result, 'accepted');
+    }
+    if (scenario === 'late family hold') beforeLanding = async () => {
+      assert.equal((await simulated.outbox.settle(pickup.intent, pickup.attempt, pickup.phone, { kind: 'receipt', evidence: {
+        intent: pickup.intent, attempt: pickup.attempt, line: pickup.line, phone: pickup.phone,
+        parts: [{ index: 0, send: 'sent', delivery: false }],
+      } })).result, 'ok');
+    };
+    await rows.press('Send');
+    if (scenario === 'advanced leaf') {
       assert.equal(r.sent().length, 1);
-      if (scenario === 'advanced leaf') {
-        const winner = { ...leaf, line: alternate.line, revision: alternate.revision, sender_binding: alternate.sender_binding,
-          intent: 'winningleaf', request_id: 'fixture-winning-leaf', replaces: leaf.intent };
-        assert.equal((await door.run(smsOwner, 'text_send', winner)).answer.result, 'accepted');
-      }
-      if (scenario === 'late family hold') beforeLanding = async () => {
-        assert.equal((await simulated.outbox.settle(pickup.intent, pickup.attempt, pickup.phone, { kind: 'receipt', evidence: {
-          intent: pickup.intent, attempt: pickup.attempt, line: pickup.line, phone: pickup.phone,
-          parts: [{ index: 0, send: 'sent', delivery: false }],
-        } })).result, 'ok');
-      };
-      await rows.press('Send');
-      if (scenario === 'advanced leaf') {
-        assert.equal(r.sent().length, 1);
-        assert.equal((await status(leaf.intent)).answer.replaced_by, 'winningleaf');
-        assert.match(rows.notice(), /Queued/);
-      } else {
+      assert.equal((await status(leaf.intent)).answer.replaced_by, 'winningleaf');
+      assert.match(rows.notice(), /Queued/);
+    } else {
+      assert.equal(r.sent().length, 2);
+      const renewal = r.sent()[1];
+      assert.equal(renewal.replaces, leaf.intent);
+      assert.equal(renewal.line, alternate.line);
+      assert.equal(renewal.to, alternate.to);
+      assert.equal(renewal.sender_binding, alternate.sender_binding);
+      assert.equal(renewal.text, 'Fresh draft for the alternate line.');
+      assert.notEqual(renewal.intent, leaf.intent);
+      assert.notEqual(renewal.request_id, leaf.request_id);
+      if (scenario === 'late family hold' || scenario === 'still-unproved clock') {
+        assert.equal(landing, scenario === 'late family hold' ? 'refused' : 'unavailable');
+        assert.equal((await status(leaf.intent)).answer.replaced_by, null);
+        if (scenario === 'late family hold') assert.match(rows.notice(), /on hold/);
+        await rows.press('Check status');
         assert.equal(r.sent().length, 2);
-        const renewal = r.sent()[1];
-        assert.equal(renewal.replaces, leaf.intent);
-        assert.equal(renewal.line, alternate.line);
-        assert.equal(renewal.to, alternate.to);
-        assert.equal(renewal.sender_binding, alternate.sender_binding);
-        assert.equal(renewal.text, 'Fresh draft for the alternate line.');
-        assert.notEqual(renewal.intent, leaf.intent);
-        assert.notEqual(renewal.request_id, leaf.request_id);
-        if (scenario === 'late family hold' || scenario === 'still-unproved clock') {
-          assert.equal(landing, scenario === 'late family hold' ? 'refused' : 'unavailable');
-          assert.equal((await status(leaf.intent)).answer.replaced_by, null);
-          if (scenario === 'late family hold') assert.match(rows.notice(), /on hold/);
-          await rows.press('Check status');
-          assert.equal(r.sent().length, 2);
-          assert.equal(rows.find('Write another text'), undefined);
-        } else {
-          assert.equal(landing, 'accepted');
-          assert.equal((await status(leaf.intent)).answer.replaced_by, renewal.intent);
-          assert.match(rows.notice(), /Queued/);
-          await rows.press('Open original');
-          assert.deepEqual(rows.routes, [{ ...conversation, line: recipient.line }]);
-          assert.equal(rows.routed[0].guarded, true);
-          assert.equal(r.sent().length, 2);
-        }
+        assert.equal(rows.find('Write another text'), undefined);
+      } else {
+        assert.equal(landing, 'accepted');
+        assert.equal((await status(leaf.intent)).answer.replaced_by, renewal.intent);
+        assert.match(rows.notice(), /Queued/);
+        await rows.press('Open original');
+        assert.deepEqual(rows.routes, [{ ...conversation, line: recipient.line }]);
+        assert.equal(rows.routed[0].guarded, true);
+        assert.equal(r.sent().length, 2);
       }
-      const drafts = Object.values(r.current(textScope)!.drafts).map((draft) => typeof draft === 'string' ? draft : draft.text);
-      for (const words of ['Original anchor words.', 'Keep the old line draft.', 'Fresh draft for the alternate line.']) {
-        assert.ok(drafts.includes(words), words);
-      }
-      assert.deepEqual(simulated.radio, []);
-    });
-  }
-});
+    }
+    const drafts = Object.values(r.current(textScope)!.drafts).map((draft) => typeof draft === 'string' ? draft : draft.text);
+    for (const words of ['Original anchor words.', 'Keep the old line draft.', 'Fresh draft for the alternate line.']) {
+      assert.ok(drafts.includes(words), words);
+    }
+    assert.deepEqual(simulated.radio, []);
+  });
+}
 
 test('losing the reviewed line requires new selection and a newly waiting retry blocks the alternate review', async () => {
   const r = rig();

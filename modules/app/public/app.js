@@ -208,7 +208,8 @@ function sourceName(origin, seen) {
   const ambiguous = labels && [...labels].some(([id, name]) => id !== origin.account && name.toLowerCase() === label.toLowerCase());
   const mailbox = origin.kind === 'mail' ? seen.mailboxAddresses?.get(origin.account) : undefined;
   const qualifier = ambiguous ? ` (${mailbox ?? origin.account})` : '';
-  return { kind: origin.kind, name: `${SOURCE_CHANNEL[origin.kind]}, ${label}${qualifier}` };
+  const voicemail = origin.kind === 'call' && origin.via === 'voicemail';
+  return { kind: voicemail ? 'voicemail' : origin.kind, name: `${voicemail ? 'Voicemail' : SOURCE_CHANNEL[origin.kind]}, ${label}${qualifier}` };
 }
 
 // The words of one matter's row on the Brief: its title with the next action

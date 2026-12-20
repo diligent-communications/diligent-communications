@@ -296,7 +296,7 @@ async function briefLines(store: Store, shown: readonly { id: string; since: str
   const links = await linksInForceOf(store, shown.map((matter) => matter.id));
   const messages = links.filter((link) => link.kind === 'message');
   const persons = links.filter((link) => link.kind === 'person');
-  const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!)), peopleByIds(store, persons.map((link) => link.person!))]);
+  const [origins, people] = await Promise.all([originOf(store, messages.map((link) => link.message!), { voicemail: true }), peopleByIds(store, persons.map((link) => link.person!))]);
   const names = new Map(people.map((person) => [person.id, person.name]));
   // Each matter's links, read once, in the order links gave them: oldest first.
   const byMatter = new Map<string, { messages: Link[]; persons: Link[] }>();
