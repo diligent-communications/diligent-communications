@@ -109,7 +109,10 @@ export function toolsCalledIn(body: string): string[] {
   return names;
 }
 
-// Every operation is offered as a tool.
-export function toolList(): Tool[] {
-  return operationList.map(toolOf);
+// Every operation is offered as a tool. `operations` is the list to offer. The
+// running program gives none, so it offers the operations list and nothing
+// else. A test may give its own, to offer an operation of its own beside the
+// list's.
+export function toolList(operations: readonly Operation[] = operationList): Tool[] {
+  return operations.map(toolOf);
 }

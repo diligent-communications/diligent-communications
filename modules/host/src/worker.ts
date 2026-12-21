@@ -23,8 +23,9 @@ import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
+import type { Store } from '../../store/src/store.ts';
 import { FILE_FRAME_TYPE, fileFrameEnd, fileOf } from '../../../contracts/operation.ts';
-import type { Answer, FileLetters, Operation, Write } from '../../../contracts/operation.ts';
+import type { Answer, FileLetters, Operation, Work, Write } from '../../../contracts/operation.ts';
 import { isRecord } from '../../../contracts/record-fields.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
@@ -149,6 +150,15 @@ type InstallEnv = Env & GitHubIssueBindings;
 type GitHubFor = (env: GitHubIssueBindings) => GitHubIssues | null;
 type ContactsFor = (connections: Connections, key: CryptoKey | null) => ContactsPage;
 
+// An operation a test entry adds beside the shared catalog, and the work
+// behind it. The running program adds none: no setting, variable, header or
+// input can. What a test entry adds is served by the same door, on the
+// operation address and on the agent connection alike.
+export type AddedOperations = {
+  operations: readonly Operation[];
+  work: (store: Store, connections: Connections, env: InstallEnv) => Readonly<Record<string, Work>>;
+};
+
 const recoveryInputs = {
   mail_send: {
     recovery_words: { kind: 'text', min: 0, max: 40_000, lines: 'many', keep_space: true, required: false, meaning: 'Newer unsent reply words.' },
@@ -169,7 +179,8 @@ function withReplyRecovery(operation: Operation): Operation {
 
 const screenReplyOperations = [...operationList.map(withReplyRecovery), ...replyRecoveryOperations];
 
-async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, recoveryClock: string | undefined, contactsFor: ContactsFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void): Promise<Response> {
+async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, readerFor: ReaderFor, google: Google, calendarFor: CalendarFor, githubFor: GitHubFor, smsFor: SmsFor, recoveryClock: string | undefined, contactsFor: ContactsFor, seeOperation: (name: string) => void, seeSentMessageId?: (agrees: boolean) => void, added?: AddedOperations): Promise<Response> {
+  const addedOperations = added?.operations ?? [];
   const url = new URL(request.url);
   const isAgentConnection = url.pathname === AGENT_CONNECTION_PATH;
   // Google's return is a page Google's own site sends the browser to, so it
@@ -201,11 +212,16 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   const viewSession = request.headers.get(VIEW_SESSION_HEADER);
   const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write, ownerBrowser = false) => openDoor({
     store,
-    ...(ownerBrowser || sms !== undefined ? {
-      operations: sms === undefined ? screenReplyOperations : [...(ownerBrowser ? screenReplyOperations : operationList), ...localSmsOperations],
+    ...(ownerBrowser || sms !== undefined || added !== undefined ? {
+      operations: [
+        ...(ownerBrowser ? screenReplyOperations : operationList),
+        ...addedOperations,
+        ...(sms === undefined ? [] : localSmsOperations),
+      ],
     } : {}),
     work: {
       ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key)),
+      ...(added === undefined ? {} : added.work(store, connections, env)),
       ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
       ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),
     },
@@ -268,7 +284,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     return answerAgent(read, env, ctx, async (name, input) => {
       seeOperation(name);
       return (await call(name, input)).answer;
-    });
+    }, [...operationList, ...addedOperations]);
   }
 
   // Every operation is a POST to its own address, a read included, so no
@@ -372,7 +388,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string, contactsFor: ContactsFor = () => noContactsPage): ExportedHandler<InstallEnv> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string, contactsFor: ContactsFor = () => noContactsPage, added?: AddedOperations): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -383,7 +399,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       };
       let streaming = false;
       try {
-        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally.operation, log ? tally.sentMessageId : undefined);
+        const response = await answer(request, env, ctx, readerFor, google.observe?.(tally.google) ?? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally.operation, log ? tally.sentMessageId : undefined, added);
         // The agent connection can send its headers before its tool finishes.
         if (log && response.body !== null && response.headers.get('content-type')?.includes('text/event-stream')) {
           const { writable, readable } = new TransformStream<Uint8Array, Uint8Array>();

@@ -589,7 +589,7 @@ export function openDoor(options: {
     if (turned !== null && (caller.kind !== 'device' || operation.device !== true || !operation.request_id)) {
       return refuseAdmission(turned, who);
     }
-    const requiresStanding = caller.kind === 'device' || (caller.kind === 'agent' && operation.level === 'act');
+    const requiresStanding = caller.kind === 'device' || (caller.kind === 'agent' && (operation.level === 'act' || operation.agent_standing === true));
     if (turned === null && requiresStanding && standing === undefined) {
       throw new Error('A protected caller was let in with no standing to check its landing by.');
     }
@@ -653,7 +653,9 @@ export function openDoor(options: {
     // A protected caller's authority is checked in the same landing as the
     // work and on replay. A clash may mean that authority has changed.
     let reader = caller;
-    const standingNow = (): Write[] => (requiresStanding ? [standing!.holds(doorOf(operation))] : []);
+    const standingNow = (): Write[] => requiresStanding
+      ? [standing!.holds(doorOf(operation), operation.level === 'prepare' ? 'prepare' : undefined)]
+      : [];
     const readAgain = async (): Promise<Ran | null> => {
       if (!requiresStanding) {
         return null;

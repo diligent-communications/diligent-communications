@@ -46,6 +46,9 @@ export const operationList: readonly Operation[] = [
   ...githubIssueOperations,
 ];
 
-export function findOperation(name: string): Operation | undefined {
-  return operationList.find((operation) => operation.name === name);
+// `operations` is the list to look in. The running program gives none, so it
+// looks in the operations list and nothing else. A test may give its own, to
+// find an operation of its own beside the list's.
+export function findOperation(name: string, operations: readonly Operation[] = operationList): Operation | undefined {
+  return operations.find((operation) => operation.name === name);
 }

@@ -127,6 +127,11 @@ export async function settingsOf(store: Store): Promise<Settings> {
   return (await settingsRead(store)).settings;
 }
 
+// Recheck an agent mail read's handover setting before its answer can leave.
+export function stillFullHandover(): Write {
+  return stillTrue("SELECT 1 WHERE (SELECT value FROM store_settings WHERE name = 'handover_level') IS NOT 'reference'", []);
+}
+
 // A guard that makes a landing clash unless every setting is still stored as
 // it was read, a setting with no row included. An answer that lists the
 // settings rests on all of them, so a change to any of them that lands first

@@ -28,7 +28,7 @@ export async function openNorthbankMail(morning = northbankMorning(), state?: Pr
   if (!Number.isSafeInteger(morning) || morning <= 0) throw new Error('Invalid Northbank morning.');
   let armed = state?.lateReplacement === true;
   const gmail = pretendGmail({
-    minimal: 'everything', fields: 'ignored',
+    minimal: 'everything',
     behave({ method }, url, body): GmailBehaviour {
       if (!armed || method !== 'POST' || url.pathname !== draftsPath || !isDispatchReplacement(body, gmail.mailbox(account))) return 'answer';
       armed = false;

@@ -2,6 +2,7 @@ import type { Operation, Work } from '../../../contracts/operation.ts';
 import { REFERENCE_LEVEL_DESCRIPTION, referenceRefusal } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { Store } from '../../store/src/store.ts';
+import { attachmentPermissionOperations } from './attachment-permission.ts';
 import { callAddOperation, callWordsOperation } from './call-add.ts';
 import { captureHealthOperations } from './capture-health.ts';
 import { checkMail } from './mail-check.ts';
@@ -63,6 +64,7 @@ export const sourcesOperations: readonly Operation[] = [
   },
   ...captureHealthOperations,
   ...mailReadOperations,
+  ...attachmentPermissionOperations,
   ...mailChangeOperations,
   ...lineOperations,
   textAddOperation,

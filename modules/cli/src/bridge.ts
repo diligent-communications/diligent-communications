@@ -4,12 +4,12 @@ import path from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { ANY_OPERATION_RESULTS, isAnswer } from '../../../contracts/operation.ts';
-import type { Answer } from '../../../contracts/operation.ts';
+import type { Answer, Operation } from '../../../contracts/operation.ts';
 import { isAgentLevel } from '../../../contracts/who.ts';
 import { OPERATION_PATH } from '../../host/src/addresses.ts';
 import { toolList } from '../../mcp/src/tools.ts';
 import { refusal } from '../../operations/src/door.ts';
-import { findOperation } from '../../operations/src/list.ts';
+import { findOperation, operationList } from '../../operations/src/list.ts';
 
 // The local bridge, `diligent mcp`: an agent that starts a command, rather
 // than holding a token, starts this. It keeps one agent sign-in per agent, in
@@ -54,6 +54,10 @@ export type BridgeSurroundings = {
   // output; a test may hand in its own.
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;
+  // The operations the bridge serves. The running program gives none, so it
+  // serves the operations list. A test may give its own, to put an operation
+  // of its own beside the list's, as the install it calls may.
+  operations?: readonly Operation[];
 };
 
 // A problem with the bridge's folder or file. Its words are the bridge's own.
@@ -213,7 +217,7 @@ type Called = { answer: Answer; ok: boolean } | undefined;
 // redirect is an error, never followed, so the token goes to no other
 // address. No answer, one that is not Diligent's, or one that holds the
 // token itself, is `undefined`: the bridge never passes its own token on.
-async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: Pick<KeptAgent, 'install' | 'token'>, name: string, input: unknown): Promise<Called> {
+export async function callInstall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: Pick<KeptAgent, 'install' | 'token'>, name: string, input: unknown): Promise<Called> {
   try {
     const response = await surroundings.fetch(`${agent.install}${OPERATION_PATH}${name}`, {
       method: 'POST',
@@ -334,7 +338,11 @@ export async function chosenAgent(surroundings: BridgeSurroundings, name: string
     return error instanceof Refused ? error.message : "The bridge's file could not be read.";
   }
   if (name !== undefined) {
-    return agents.find((one) => one.name === name) ?? 'The bridge keeps no agent of that name. Keep one first with: diligent --install <address> mcp --token';
+    const matching = agents.filter((one) => one.name === name);
+    if (matching.length > 1) {
+      return 'The bridge keeps more than one agent of that name. Forget all but one, then try again.';
+    }
+    return matching[0] ?? 'The bridge keeps no agent of that name. Keep one first with: diligent --install <address> mcp --token';
   }
   if (agents.length === 1) {
     return agents[0]!;
@@ -353,8 +361,8 @@ export async function chosenAgent(surroundings: BridgeSurroundings, name: string
 // - An operation that is the person's, which needs no sign-in, and a name that
 //   is no operation, are never sent: the bridge asks `whoami`, a read, and
 //   answers from that, as the agent connection and the door answer an agent.
-export async function answerCall(surroundings: Pick<BridgeSurroundings, 'fetch'>, agent: KeptAgent, name: string, input: unknown): Promise<Answer> {
-  const operation = findOperation(name);
+export async function answerCall(surroundings: Pick<BridgeSurroundings, 'fetch'> & { operations?: readonly Operation[] }, agent: KeptAgent, name: string, input: unknown): Promise<Answer> {
+  const operation = findOperation(name, surroundings.operations ?? operationList);
   if (operation !== undefined && operation.level !== 'none') {
     const called = await callInstall(surroundings, agent, name, input);
     if (called === undefined) {
@@ -385,7 +393,7 @@ export async function answerCall(surroundings: Pick<BridgeSurroundings, 'fetch'>
 // Its tools are the agent connection's own list.
 export async function serve(surroundings: BridgeSurroundings, agent: KeptAgent): Promise<number> {
   const server = new Server({ name: 'diligent', version: '1' }, { capabilities: { tools: {} } });
-  server.setRequestHandler('tools/list', () => ({ tools: toolList() }));
+  server.setRequestHandler('tools/list', () => ({ tools: toolList(surroundings.operations ?? operationList) }));
   server.setRequestHandler('tools/call', async (call) => {
     const answer = await answerCall(surroundings, agent, call.params.name, call.params.arguments ?? {});
     return server.projectCallToolResult({ content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer }, undefined);

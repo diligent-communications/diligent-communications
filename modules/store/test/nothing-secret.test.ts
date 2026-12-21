@@ -208,6 +208,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'access_setup_codes',
     'access_tries',
     'activity',
+    'attachment_permissions',
     'brief_done_changes',
     'brief_field_values',
     'brief_fields',

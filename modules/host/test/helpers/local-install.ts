@@ -94,6 +94,9 @@ export type Install = {
   changeSetupCode(setupCode: string): Promise<void>;
   // Swap the local Worker entry while keeping the test database and address.
   changeWorker(entry: string, options?: { useTestSignIn?: boolean }): Promise<void>;
+  // Give the same install different settings values (its bindings), keeping
+  // its database, address and entry.
+  changeVars(vars: Readonly<Record<string, string>>): Promise<void>;
   // The database itself, for a test to read every row or to move a stored
   // time into the past. Nothing but a test reaches it this way.
   database(): Promise<Database>;
@@ -183,8 +186,9 @@ export async function startInstall(
   let useTestSignIn = signInKey !== null;
   // Extra bindings come only from the test. Only the pretend Google gets a
   // sign-in key, so a real entry has nothing to send to Google.
+  let vars = { ...options.vars };
   const settings = (code: string, main = entry, useKey = useTestSignIn) => installSettings(main, {
-    ...options.vars, SETUP_CODE: code, ...(signInKey !== null && useKey ? { SIGN_IN_KEY: signInKey } : {}),
+    ...vars, SETUP_CODE: code, ...(signInKey !== null && useKey ? { SIGN_IN_KEY: signInKey } : {}),
   });
   const server = createTestHarness(settings(setupCode) as never);
   // The tooling reads the setting when the install starts.
@@ -209,6 +213,10 @@ export async function startInstall(
       await server.update(settings(install.setupCode, main, useKey) as never);
       entry = main;
       useTestSignIn = useKey;
+    },
+    async changeVars(next) {
+      vars = { ...next };
+      await server.update(settings(install.setupCode) as never);
     },
     async database() {
       const env = await server.getWorker<{ DB: Database }>().getEnv();

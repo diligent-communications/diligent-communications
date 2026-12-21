@@ -177,7 +177,11 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'sorting.sort_start',
     'sorting.sort_status',
     'sorting.sort_stop',
+    'sources.attachment_allow',
     'sources.attachment_get',
+    'sources.attachment_permissions',
+    'sources.attachment_read_allowed',
+    'sources.attachment_revoke',
     'sources.call_add',
     'sources.call_get',
     'sources.call_list',
@@ -333,6 +337,10 @@ test('the levels, request IDs and named results are the ones the operations tabl
     // A file to save: the person's alone, a read with no request ID. No agent
     // reaches it, so no reference_level.
     attachment_get: ['you', false, mailRead('file', 'gone', 'too_large').split(' ').filter((name) => name !== 'reference_level').join(' ')],
+    attachment_allow: ['you', true, 'allowed missing needs_sign_in not_reachable rate_limited reference_level unsupported'],
+    attachment_permissions: ['prepare', false, 'listed reference_level'],
+    attachment_read_allowed: ['prepare', false, 'expired missing needs_sign_in not_reachable original rate_limited reference_level stale_revision unsupported'],
+    attachment_revoke: ['you', true, 'revoked unknown_permission'],
     // Organising mail: the person's alone, a change with a request ID and a
     // kept answer. No agent reaches it, so no reference_level.
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
@@ -1140,7 +1148,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
     [
       ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
-      ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['attachment_allow', ['needs_sign_in', 'not_reachable', 'rate_limited']],
+    ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
       ['text_send', ['unavailable']],
       ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
       ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],

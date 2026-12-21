@@ -207,7 +207,9 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
     Array.from(worker.matchAll(/\breaderFor\b.{0,24}/g), (match) => match[0]),
     ['readerFor: ReaderFor, google: Goo', 'readerFor(connections), connectio', 'readerFor: ReaderFor, google: Goo', 'readerFor, google.observe?.(tally'],
   );
-  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally\.operation, log \? tally\.sentMessageId : undefined\)/);
+  // The additions a test entry may make are the last argument, and the running
+  // program gives none: the reader and the Google client are the ones above.
+  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally\.operation, log \? tally\.sentMessageId : undefined(?:, added)?\)/);
   // What the real entry reads of a request and of its settings is a fixed list.
   assert.ok(worker.includes("const VIEW_SESSION_HEADER = 'x-diligent-view-session';"));
   const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type', 'Diligent-Capture-Origin', 'VIEW_SESSION_HEADER']);

@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "Exact revocable Mail attachment permissions for named agents", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
 ---
 # sources — What exists at each source
 
@@ -666,3 +666,14 @@ The [target map](../../map/target.md#rules-that-belong-to-one-part) is the plan.
 - A noticed message records no who: the shape has no place for it. The check row that noticed it says who checked.
 - The look back's reach is days before the look back began, not before the mailbox was connected.
 - Counted as characters divided by four, this contract with its references and working files is above the 8,000-token guide for one read.
+
+
+### Exact Mail attachment permissions
+
+The owner can allow one named agent to read an attachment from a selected mailbox, message and part with an explicit UTC expiry. The source checks the original through the normal attachment reader and binds its exact SHA-256 revision before recording the permission. The permission record holds identity, revision, expiry and revocation metadata. It does not hold file contents, file names or credentials. The ordinary owner-only file download remains available separately.
+
+An agent sees only its active permissions and requests a read by permission ID through the ordinary CLI or MCP operation. The door checks current agent standing, and Sources rechecks the original revision, connected mailbox, full handover setting and permission at the final landing. A rejected, missing, stale, expired or revoked permission returns no bytes. Successful reads return complete base64url bytes through the named operation. The owner can inspect or revoke the permission from the attachment or from the command line.
+
+### Outputs
+
+- Exact revocable Mail attachment permissions for named agents

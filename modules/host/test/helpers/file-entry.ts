@@ -36,6 +36,20 @@ type FileKind = keyof typeof FILES;
 // answer that never ends ends in seconds.
 const FILE_WAIT_MS = 3_000;
 
+type FileHold = { phase: 'armed' | 'claimed' | 'waiting' | 'released' };
+let ordinaryFileHold: FileHold | undefined;
+
+// A temporary pause inside an ordinary fixture response. Each request owns
+// its timer, and the separate release request changes only this test's flag.
+async function waitForFile(predicate: () => boolean): Promise<boolean> {
+  const until = Date.now() + FILE_WAIT_MS;
+  while (!predicate()) {
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+
 // The bytes of each file: made up, the same each time, different for each file.
 function fileByte(kind: FileKind, index: number): number {
   const seed = Object.keys(FILES).indexOf(kind) + 1;
@@ -57,7 +71,7 @@ function lettersOf(bytes: Uint8Array): string {
 // Gmail's answer for one file, made as it is read, in chunks: its data as
 // base64url, then, by the file's answer, its proper end, more after it, an
 // end cut off, or nothing more, ever, until the reader lets it go.
-function fileAnswer(kind: FileKind, signal: AbortSignal): Response {
+function fileAnswer(kind: FileKind, signal: AbortSignal, hold?: FileHold): Response {
   const { size, answer } = FILES[kind];
   const step = 3 * 16_384;
   let at = 0;
@@ -80,6 +94,13 @@ function fileAnswer(kind: FileKind, signal: AbortSignal): Response {
         }
         if (stage === 'tail') {
           stage = 'done';
+          if (hold !== undefined) {
+            hold.phase = 'waiting';
+            if (!(await waitForFile(() => hold.phase === 'released' || signal.aborted)) || signal.aborted) {
+              stream.error(new Error('The held fixture file was not released.'));
+              return;
+            }
+          }
           if (answer === 'no_end') {
             await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
             stream.error(new Error('Let go.'));
@@ -155,7 +176,9 @@ async function send(request: Request): Promise<Response> {
     if (kind === undefined || !Object.hasOwn(FILES, kind)) {
       return Response.json({ error: { code: 400, message: 'Invalid attachment token' } }, { status: 400 });
     }
-    return fileAnswer(kind as FileKind, request.signal);
+    const hold = kind === 'ordinary' && ordinaryFileHold?.phase === 'armed' ? ordinaryFileHold : undefined;
+    if (hold !== undefined) hold.phase = 'claimed';
+    return fileAnswer(kind as FileKind, request.signal, hold);
   }
   return gmail.send(request);
 }
@@ -195,6 +218,17 @@ export default {
   async fetch(request, env, ctx): Promise<Response> {
     fill();
     const url = new URL(request.url);
+    if (url.pathname === '/__test/hold-ordinary-file' && request.method === 'POST') {
+      ordinaryFileHold = { phase: 'armed' };
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/__test/held-ordinary-file' && request.method === 'GET') {
+      return Response.json(await waitForFile(() => ordinaryFileHold?.phase === 'waiting'));
+    }
+    if (url.pathname === '/__test/release-ordinary-file' && request.method === 'POST') {
+      if (ordinaryFileHold?.phase === 'waiting') ordinaryFileHold.phase = 'released';
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === '/__test/gmail-send-count' && request.method === 'GET') {
       return Response.json(gmail.requests.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.endsWith('/drafts/send')).length);
     }
