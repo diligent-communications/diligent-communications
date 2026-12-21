@@ -120,6 +120,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
   assert.equal(script.RETURN_PATH, RETURN_PATH);
   const reachedByReturn = new Set(['account_connect_finish']);
   const withoutScreenEntry = new Set([
+    // Only named agents use the grant to read file bytes. The owner uses Download.
+    'attachment_read_allowed',
     // Agents use the versioned Done contract. The owner screen uses its normal disposition control.
     'matter_done',
     'matter_undo_done',

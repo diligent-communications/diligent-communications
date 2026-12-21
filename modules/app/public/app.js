@@ -113,6 +113,8 @@ export const CHANGES = [
   'held_release',
   'sort_stop',
   'account_disconnect',
+  'attachment_allow',
+  'attachment_revoke',
   'brief_reply_recovery_discard',
   'agent_mail_set',
   'agent_set',

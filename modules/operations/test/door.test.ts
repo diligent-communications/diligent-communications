@@ -1148,7 +1148,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
     [
       ['contact_suggestion_accept', ['number_taken']],
       ['call_add', ['unknown_line', 'dated_ahead']], ['call_words_add', ['unknown_call', 'out_of_order', 'too_long']],
-      ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
+      ['attachment_allow', ['needs_sign_in', 'not_reachable', 'rate_limited']],
+    ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
       ['text_send', ['unavailable']],
       ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
       ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],
