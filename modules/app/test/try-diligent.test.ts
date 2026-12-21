@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { URL } from 'node:url';
 import type { Account } from '../../../contracts/account.ts';
 import type { Matter } from '../../../contracts/matter.ts';
-import { screen } from '../../host/test/helpers/ways.ts';
+import { pretendFileBytes } from '../../connections/test/helpers/pretend-gmail.ts';
+import { agentConnection, screen } from '../../host/test/helpers/ways.ts';
 import { northbank } from './fixtures/northbank.ts';
 import { openPage } from './helpers/stand-in-page.ts';
 import { startNorthbank } from './try-diligent.ts';
@@ -236,4 +238,51 @@ test('Northbank saves a fictional threaded reply to the exact Brief email', asyn
     account: context.account, draft: saved.draft, thread: context.thread, parent: northbank.mail[1].id,
   });
   assert.equal(otherParent.result, 'draft_parent_changed');
+});
+
+test('Northbank lets the owner grant and revoke access to its exact Mail attachment', async (t) => {
+  const { install, password } = await startNorthbank();
+  t.after(() => install.close());
+  const owner = screen(install);
+  assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
+
+  const listed = await owner.call('account_list');
+  assert.equal(listed.result, 'listed');
+  const mailbox = (listed.accounts as Account[]).find((entry) => entry.state === 'connected');
+  assert.ok(mailbox);
+  const [dispatch] = northbank.mail;
+  const thread = await owner.call('thread_get', { account: mailbox.id, thread: dispatch.id });
+  assert.equal(thread.result, 'thread');
+  const messages = thread.messages as { id: string; attachments: { part: string; type: string }[] }[];
+  const message = messages.find(({ id }) => id === dispatch.id);
+  const file = message?.attachments.find(({ type }) => type === 'application/pdf');
+  assert.ok(file);
+
+  const made = await owner.call('agent_create', { name: 'Northbank attachment reader', level: 'prepare' });
+  assert.equal(made.result, 'created');
+  const agent = made.agent as { id: string };
+  const allowed = await owner.call('attachment_allow', {
+    account: mailbox.id, message: dispatch.id, part: file.part, agent: agent.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  assert.equal(allowed.result, 'allowed', allowed.description);
+  const grant = allowed.permission as { id: string; revision: string };
+  const bytes = pretendFileBytes(dispatch.id);
+  const revision = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(grant.revision, revision);
+
+  const reader = await agentConnection(install, String(made.token));
+  try {
+    const input = { permission: grant.id };
+    const original = await reader.call('attachment_read_allowed', input);
+    assert.equal(original.result, 'original');
+    assert.equal(original.revision, revision);
+    assert.ok(Buffer.from(String(original.data), 'base64url').equals(bytes));
+    assert.equal((await owner.call('attachment_revoke', input)).result, 'revoked');
+    const refused = await reader.call('attachment_read_allowed', input);
+    assert.equal(refused.result, 'not_allowed');
+    assert.equal(refused.data, undefined);
+  } finally {
+    await reader.close();
+  }
 });
