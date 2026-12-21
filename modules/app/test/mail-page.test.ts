@@ -574,6 +574,41 @@ test('Mail rows show sender, subject, snippet and time with a native conversatio
   });
 });
 
+test('compact Browser Back restores focus to the exact conversation in the settled Mail list', async () => {
+  const primary = mailHash({ place: 'primary' });
+  const thread = 'pt-work-timber';
+  await withMail(primary, { wide: false }, async ({ page }) => {
+    const selector = '.mail-row-link[data-mail-row-thread="' + thread + '"]';
+    const row = () => q(page, selector);
+    await page.until(() => page.document.querySelector(selector) !== null, 'the exact thread row');
+
+    async function open() {
+      row().focus();
+      page.go(row().getAttribute('href')!);
+      await page.until(() => !q(page, '[data-mail-reading]').hidden && page.document.querySelector('.mail-message') !== null,
+        'the compact conversation');
+    }
+
+    async function back() {
+      page.go(primary);
+      await page.until(() => q(page, '[data-mail-reading]').hidden && page.document.querySelector(selector) !== null,
+        'the rebuilt compact list');
+      await page.idle();
+    }
+
+    await open();
+    q(page, 'body').focus();
+    await back();
+    assert.equal(page.document.activeElement === row(), true, 'Back restores the exact row after the reader lost focus');
+
+    await open();
+    const places = q(page, '[data-mail-places-toggle]');
+    places.focus();
+    await back();
+    assert.equal(page.document.activeElement === places, true, 'Back preserves deliberate focus outside the reader');
+  });
+});
+
 test('read and unread conversations, named labels, multiple messages and drafts draw as Mail rows', async () => {
   await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page }) => {
     page.rewrite('mail_list', (answer) => ({

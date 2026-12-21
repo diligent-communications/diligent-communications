@@ -8647,7 +8647,8 @@ async function renderMail(path, params) {
   const openingFromRow = inFrame && thread !== null && thread !== prevThread &&
     active?.classList?.contains('mail-row-link') && active.getAttribute('data-mail-row-thread') === thread;
   mail.returnFocus = null;
-  if (inFrame && thread === null && prevThread !== null && active?.closest?.('[data-mail-reading]')) {
+  const canReturnFocus = active?.closest?.('[data-mail-reading]') || (!inFrame && (!active || active === page.body));
+  if (thread === null && prevThread !== null && canReturnFocus) {
     const index = mail.drawn.indexOf(prevThread);
     mail.returnFocus = { view: viewNow, thread: prevThread, index: index >= 0 ? index : mail.openIndex };
   }

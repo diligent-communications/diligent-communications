@@ -375,6 +375,19 @@ async function mountedCallsRenewal(install: ReturnType<typeof at>, owner: Return
     const draft = q('.sms-composer textarea');
     draft.value = words;
     await draft.fire('input');
+    await press('Close');
+    await page.until(() => page.document.querySelector('.sms-composer') === null, 'the closed call reply');
+    await q(reply).fire('click');
+    await page.until(() => page.document.querySelector(toPicker) !== null, 'the reopened Call reply choices');
+    const reopenedTo = q(toPicker);
+    reopenedTo.value = recipient.value;
+    await reopenedTo.fire('change');
+    const reopenedFrom = q('.sms-composer select[aria-label="From"]');
+    reopenedFrom.value = line;
+    await reopenedFrom.fire('change');
+    await page.until(() => page.document.querySelector('.sms-composer textarea')?.value === words, 'the exact unsent call draft body');
+    assert.deepEqual(approvals(), []);
+    assert.deepEqual(radioReceipts(file), []);
     const reviewed = () => {
       assert.equal(q('.sms-composer h2').textContent, 'Review text');
       assert.deepEqual(q('.sms-composer-details').querySelectorAll('dd').map((field) => field.textContent), [
