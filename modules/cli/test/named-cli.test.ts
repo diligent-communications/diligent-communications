@@ -448,3 +448,33 @@ test('the existing forms are kept: --agent is still agent_set\'s own input', asy
   assert.equal(await terminal.run(['agent_set', '--agent', agent.id, '--on', 'false']), 0, terminal.said.join(' '));
   assert.equal((JSON.parse(terminal.printed.at(-1)!) as Answer).result, 'changed');
 });
+
+test('a command with an agent operand honors the explicit caller and never uses the owner session', async () => {
+  const name = 'Fictional explicit reader';
+  const caller = await makeAgent(name, 'prepare');
+  const target = await makeAgent('Fictional managed agent', 'read');
+  const home = newFolder('named-home');
+  await keepAgent(install.origin, home, caller.token);
+  const terminal = watched(home);
+  assert.equal(await terminal.run(['--install', install.origin, 'sign_in'], [password]), 0);
+  assert.equal((JSON.parse(terminal.printed.at(-1)!) as Answer).result, 'signed_in');
+  const sessionFile = path.join(home, 'session.json');
+  const session = await readFile(sessionFile, 'utf8');
+  const start = terminal.sent.length;
+
+  const commands = [
+    ['agent_set', '--agent', target.id, '--on', 'false'],
+    ['attachment_allow', '--agent', target.id, '--account', 'fictional', '--message', 'fictional', '--part', '1'],
+  ];
+  for (const command of commands) {
+    assert.equal(await terminal.run(['--agent', name, ...command]), 0, terminal.said.join(' '));
+    assert.equal((JSON.parse(terminal.printed.at(-1)!) as Answer).result, 'not_allowed');
+    const sent = terminal.sent.at(-1)!;
+    assert.equal(sent.headers.authorization, `Bearer ${caller.token}`);
+    assert.equal(sent.headers.cookie, undefined);
+  }
+  assert.equal(terminal.sent.length, start + commands.length);
+  assert.equal(await readFile(sessionFile, 'utf8'), session);
+  const listed = await person.call('agent_list');
+  assert.equal((listed.agents as Agent[]).find(({ id }) => id === target.id)?.on, true);
+});

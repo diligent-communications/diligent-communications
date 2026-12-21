@@ -9994,6 +9994,7 @@ async function fileAccess(account, message, file, trigger) {
   el('p', { class: 'mail-message-from', text: file.name }), form, grants, status, close);
   const here = () => dialog.open && holds(fence);
   const agents = new Map();
+  const eligible = new Set();
   let busy = true;
   let pending;
 
@@ -10020,7 +10021,9 @@ async function fileAccess(account, message, file, trigger) {
       return;
     }
     grants.replaceChildren(...answer.permissions.map((permission) => {
-      const revoke = el('button', { type: 'button', class: 'button button-quiet', text: 'Revoke access' });
+      const agentName = agents.get(permission.agent) ?? `Agent ${permission.agent}`;
+      const revoke = el('button', { type: 'button', class: 'button button-quiet',
+        'aria-label': `Revoke access for ${agentName}`, text: 'Revoke access' });
       revoke.addEventListener('click', async () => {
         if (!here() || busy) return;
         busy = true;
@@ -10031,17 +10034,18 @@ async function fileAccess(account, message, file, trigger) {
         if (replied.result === 'revoked') await refresh();
         if (!here()) return;
         busy = false;
-        save.disabled = revoke.disabled = false;
+        save.disabled = eligible.size === 0;
+        revoke.disabled = false;
       });
       return el('li', {}, el('span', {
-        text: `${agents.get(permission.agent) ?? 'Agent'} · until ${whenName(permission.expires_at)}`,
+        text: `${agentName} · until ${whenName(permission.expires_at)}`,
       }), revoke);
     }));
   }
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!here() || busy || !agents.has(agent.value)) return;
+    if (!here() || busy || !eligible.has(agent.value)) return;
     const duration = Number(minutes.value);
     const expiry = new Date(Date.now() + duration * 60_000);
     if (!Number.isSafeInteger(duration) || duration < 1 || !Number.isFinite(expiry.getTime())) {
@@ -10077,16 +10081,17 @@ async function fileAccess(account, message, file, trigger) {
     return;
   }
   for (const one of listed.agents) {
+    agents.set(one.id, one.name);
     if (one.on && (one.level === 'prepare' || one.level === 'act')) {
-      agents.set(one.id, one.name);
+      eligible.add(one.id);
       agent.append(el('option', { value: one.id, text: one.name }));
     }
   }
-  status.textContent = agents.size ? '' : 'No eligible agent is switched on.';
+  status.textContent = eligible.size ? '' : 'No eligible agent is switched on.';
   await refresh();
   if (!here()) return;
   busy = false;
-  save.disabled = agents.size === 0;
+  save.disabled = eligible.size === 0;
 }
 
 async function downloadFile(account, message, file, button, status) {

@@ -125,7 +125,7 @@ The bridge, `diligent mcp`, is for an agent that starts a command rather than ho
 2. The token goes only to the address kept with it, checked as an operation's address is. A `--install` that names another address is refused, and a redirect is an error, never followed.
 3. The operation is the ordinary one, with the same inputs. A secret is still asked for, never taken from an argument. For an operation at the person's level (`you` or `none`) no secret is asked. An operation that needs no sign-in is answered only after the agent is checked, as the bridge checks it, so a token the install does not know runs nothing; the install refuses the rest. A file operation is the person's, and a named agent never saves its file.
 4. It prints the install's answer and adds nothing of its own. A switched-off agent, a token the install no longer knows, and a level too low are the install's own explicit refusals, unchanged.
-5. `--agent` remains `agent_set`'s own input: for an operation that takes an `agent` input, the option is that input, as before. `diligent mcp --agent <name>` still serves as that agent.
+5. `--agent <name>` before an operation selects the caller's identity. After an operation with an `agent` input, it names that operation's subject. For operations without that input, a trailing `--agent <name>` is also accepted. Duplicate identity selectors are refused. `diligent mcp --agent <name>` still serves as that agent.
 
 ### Check
 

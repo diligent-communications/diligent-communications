@@ -94,11 +94,8 @@ function valueOf(field: InputField, text: string): unknown {
   return text;
 }
 
-// `agentNames` holds every `--agent` value as it was typed, in order. It is
-// the named-agent option only for an operation that takes no `agent` input of
-// its own: `agent_set --agent <ID>` keeps its meaning, and so does
-// `mcp --agent <name>`.
-type Parsed = { install?: string; save?: string | null; operation?: string; given: Map<string, string | null>; agentNames: (string | null)[] };
+// A selector before the command is distinct from an operation's agent input.
+type Parsed = { install?: string; save?: string | null; operation?: string; given: Map<string, string | null>; selectedAgent?: string | null };
 
 // The longest file frame read: a 25 MB file's letters and its answer, with room.
 const FILE_FRAME_LIMIT = 36 * 1024 * 1024;
@@ -126,7 +123,7 @@ function addressOf(text: string): { address: string } | { refused: string } {
 }
 
 function parse(args: readonly string[], operations: readonly Operation[]): Parsed | string {
-  const parsed: Parsed = { given: new Map(), agentNames: [] };
+  const parsed: Parsed = { given: new Map() };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (!arg.startsWith('--')) {
@@ -153,10 +150,11 @@ function parse(args: readonly string[], operations: readonly Operation[]): Parse
       // Where a file an operation hands over is saved. It is the command
       // line's own, so it is taken only after an operation that hands one over.
       parsed.save = value;
+    } else if (name === 'agent' && parsed.operation === undefined) {
+      if (parsed.selectedAgent !== undefined) return 'Name one agent with --agent.';
+      parsed.selectedAgent = value;
     } else {
-      if (name === 'agent') {
-        parsed.agentNames.push(value);
-      }
+      if (name === 'agent' && parsed.given.has(name)) return 'Give --agent once after the command.';
       parsed.given.set(name!, value);
     }
   }
@@ -252,6 +250,13 @@ export async function run(surroundings: Surroundings): Promise<number> {
     return parsed.operation === undefined && !parsed.given.has('help') ? 1 : 0;
   }
   if (parsed.operation === BRIDGE_COMMAND) {
+    if (parsed.selectedAgent !== undefined) {
+      if (parsed.given.has('agent')) {
+        surroundings.say('Name one agent with --agent.');
+        return 1;
+      }
+      parsed.given.set('agent', parsed.selectedAgent);
+    }
     return bridge(parsed, surroundings);
   }
   const operation = findOperation(parsed.operation, operations);
@@ -259,20 +264,23 @@ export async function run(surroundings: Surroundings): Promise<number> {
     surroundings.say('There is no operation with that name. Run diligent --help for the list.');
     return 1;
   }
-  // A named agent, when one is named and the operation takes no `agent` input
-  // of its own. It is resolved before the session file is read, so a named
-  // command can never fall back to the person's session.
-  if (parsed.agentNames.length > 0 && operation.input.agent === undefined) {
-    if (parsed.agentNames.length > 1) {
+  // Resolve identity before reading the person's session. An operation with an
+  // agent input keeps it after the command. Other operations accept a trailing
+  // selector for compatibility.
+  let name = parsed.selectedAgent;
+  if (operation.input.agent === undefined && parsed.given.has('agent')) {
+    if (name !== undefined) {
       surroundings.say('Name one agent with --agent.');
       return 1;
     }
-    const name = parsed.agentNames[0];
+    name = parsed.given.get('agent');
+    parsed.given.delete('agent');
+  }
+  if (name !== undefined) {
     if (name === null || name === '') {
       surroundings.say('`--agent` needs the name of an agent the bridge keeps.');
       return 1;
     }
-    parsed.given.delete('agent');
     return namedCall(name, parsed, surroundings, operation);
   }
   let kept = await readKept(surroundings.home);

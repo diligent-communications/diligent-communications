@@ -393,3 +393,39 @@ test('the owner allows and revokes one exact original through the normal product
     await install.changeVars({ ATTACHMENT_FIXTURE: binding });
   }
 });
+
+test('the product attachment read withholds bytes when its grant is revoked before the file finishes', async (t) => {
+  const files = await startInstall({ pretendGoogle: true, testEntry: 'modules/host/test/helpers/file-entry.ts' });
+  t.after(() => files.close());
+  const owner = screen(files);
+  assert.equal((await owner.call('password_set', { code: files.setupCode, password: madeUp('password') })).result, 'set');
+  await connect(files, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  const account = ((await owner.call('account_list')).accounts as { id: string }[])[0]!.id;
+  const file = (await (await files.fetch('/__test/files')).json()) as {
+    message: string; files: { ordinary: { part: string } };
+  };
+  const made = await owner.call('agent_create', { name: 'In-flight fixture reader', level: 'prepare' });
+  assert.equal(made.result, 'created');
+  const allowed = await owner.call('attachment_allow', {
+    account, message: file.message, part: file.files.ordinary.part, agent: (made.agent as Agent).id,
+    expires_at: '2099-01-01T00:00:00.000Z',
+  });
+  assert.equal(allowed.result, 'allowed');
+  const permission = (allowed.permission as { id: string }).id;
+  const mcp = await agentConnection(files, String(made.token));
+  t.after(() => mcp.close());
+
+  assert.equal((await files.fetch('/__test/hold-ordinary-file', { method: 'POST' })).status, 204);
+  const pending = mcp.call('attachment_read_allowed', { permission });
+  const settled = Promise.allSettled([pending]);
+  try {
+    assert.equal(await (await files.fetch('/__test/held-ordinary-file')).json(), true, 'the allowed file reached its tail');
+    assert.equal((await owner.call('attachment_revoke', { permission })).result, 'revoked');
+  } finally {
+    await files.fetch('/__test/release-ordinary-file', { method: 'POST' });
+    await settled;
+  }
+  const answer = await pending;
+  assert.equal(answer.result, 'not_allowed');
+  assert.equal(answer.data, undefined);
+});

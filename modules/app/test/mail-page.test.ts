@@ -3783,3 +3783,54 @@ test('ordinary Drafts shares Brief reply custody and retires only a confirmed te
     });
   }
 });
+
+test('Mail distinguishes and revokes one grant among two temporarily ineligible agents', async () => {
+  const files = await startInstall({ pretendGoogle: true, testEntry: 'modules/host/test/helpers/file-entry.ts' });
+  try {
+    const owner = screen(files);
+    assert.equal((await owner.call('password_set', { code: files.setupCode, password: madeUp('password') })).result, 'set');
+    await connect(files, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    const mailbox = ((await owner.call('account_list')).accounts as { id: string }[])[0]!.id;
+    const spec = (await (await files.fetch('/__test/files')).json()) as {
+      thread: string; message: string; files: { ordinary: { part: string } };
+    };
+    const part = spec.files.ordinary.part;
+    const target = { account: mailbox, message: spec.message, part };
+
+    async function grant(name: string) {
+      const created = await owner.call('agent_create', { name, level: 'prepare' });
+      assert.equal(created.result, 'created');
+      const agent = (created.agent as { id: string }).id;
+      const issued = await owner.call('attachment_allow', { ...target, agent, expires_at: '2099-01-01T00:00:00.000Z' });
+      assert.equal(issued.result, 'allowed');
+      return { agent, permission: (issued.permission as { id: string }).id };
+    }
+
+    const away = await grant('Paused file recipient');
+    const read = await grant('Read-only file recipient');
+    assert.equal((await owner.call('agent_set', { agent: away.agent, on: false })).result, 'changed');
+    assert.equal((await owner.call('agent_set', { agent: read.agent, level: 'read' })).result, 'changed');
+
+    await withMail(`#/mail/thread/${spec.thread}?account=${mailbox}&place=primary`,
+      { wide: false, on: { install: files, person: owner } }, async ({ page }) => {
+        const access = `[data-mail-file-access="${part}"]`;
+        await page.until(() => page.document.querySelector(access) !== null, 'the selected attachment');
+        await q(page, access).fire('click');
+        const box = '[data-mail-file-access-dialog]';
+        await page.until(() => page.document.querySelectorAll(`${box} li`).length === 2, 'both current grants');
+        assert.equal(page.document.querySelector(`${box} option[value="${away.agent}"]`), null);
+        assert.equal(page.document.querySelector(`${box} option[value="${read.agent}"]`), null);
+        assert.match(q(page, `${box} ul`).textContent, /Paused file recipient/);
+        assert.match(q(page, `${box} ul`).textContent, /Read-only file recipient/);
+        await q(page, `${box} [aria-label="Revoke access for Paused file recipient"]`).fire('click');
+        await page.until(() => page.document.querySelectorAll(`${box} li`).length === 1, 'one grant remains');
+        assert.equal((q(page, `${box} [type="submit"]`) as PageNode & { disabled?: boolean }).disabled, true);
+        assert.equal(page.document.querySelector(`${box} [aria-label="Revoke access for Paused file recipient"]`), null);
+        assert.ok(q(page, `${box} [aria-label="Revoke access for Read-only file recipient"]`));
+        const remaining = await owner.call('attachment_permissions', target);
+        assert.deepEqual((remaining.permissions as { id: string }[]).map(({ id }) => id), [read.permission]);
+      });
+  } finally {
+    await files.close();
+  }
+});
