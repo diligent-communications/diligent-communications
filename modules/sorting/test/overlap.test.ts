@@ -1928,6 +1928,10 @@ const PROBES: readonly Probe[] = [
   { operation: 'mail_list', input: () => ({ account: 'ffffffffffffffff', place: 'primary' }), result: 'unknown_account', changes: false },
   { operation: 'thread_get', input: () => ({ account: 'ffffffffffffffff', thread: 'abc123' }), result: 'unknown_account', changes: false },
   { operation: 'attachment_get', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1' }), result: 'unknown_account', changes: false },
+  { operation: 'attachment_allow', input: () => ({ account: 'ffffffffffffffff', message: 'abc123', part: '1', agent: '1111111111111111', expires_at: '2099-01-01T00:00:00.000Z' }), result: 'not_allowed', changes: false },
+  { operation: 'attachment_permissions', input: () => ({}), result: 'listed', changes: false },
+  { operation: 'attachment_read_allowed', input: () => ({ permission: '1111111111111111' }), result: 'not_allowed', changes: false },
+  { operation: 'attachment_revoke', input: () => ({ permission: '1111111111111111' }), result: 'unknown_permission', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
   { operation: 'reply_context', input: (it) => ({ matter: it.fence, version: 2_000_000, link: '1111111111111111', source: '2222222222222222' }), result: 'changed_since', changes: false },
   // The ordinary install has no paired simulator.

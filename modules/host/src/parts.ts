@@ -31,6 +31,7 @@ import { peopleTables, peopleWork } from '../../people/src/people.ts';
 import { plansWork } from '../../plans/src/operations.ts';
 import { plansTables, projectEnds } from '../../plans/src/plans.ts';
 import { sortingTables, sortingWork, transcriptChangedWrites } from '../../sorting/src/sorting.ts';
+import { attachmentPermissionTables, attachmentPermissionWork } from '../../sources/src/attachment-permission.ts';
 import { callIntakeWork, callKeptChecks } from '../../sources/src/call-add.ts';
 import { callReadWork } from '../../sources/src/call-read.ts';
 import { captureHealthWork } from '../../sources/src/capture-health.ts';
@@ -49,7 +50,7 @@ const assembledEffectsTables: Tables = {
   steps: [...effectsTables.steps, replyRecoveryPrivacyStep],
 };
 
-export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, assembledEffectsTables, plansTables, projectLinksTables];
+export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, assembledEffectsTables, plansTables, projectLinksTables, attachmentPermissionTables];
 
 // What gives one request its calendar, from that request's connections. An
 // entry that names none has `noCalendarYet`: no account, so no proposal and
@@ -104,6 +105,7 @@ export function partsWork(
     ...sorting,
     ...connections.work,
     ...sourcesWork(store, connections),
+    ...attachmentPermissionWork(store, connections, access),
     ...callIntakeWork(store, transcriptChangedWrites, automaticDirectFeeder),
     ...callReadWork(store, (ids) => callMatters(store, ids)),
     ...captureHealthWork(store, access.captureHealth),

@@ -45,6 +45,7 @@ export type Access = {
   identify(credentials: Credentials, now?: Date): Promise<{ caller: Caller; seen: Write[]; standing?: Standing; deviceKind?: CaptureKind }>;
   work: Readonly<Record<string, Work>>;
   sessionStanding: OwnerSession;
+  prepareAgent(id: string): Promise<Write | null>;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
   captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };
 };
@@ -396,6 +397,10 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         check: stillTrue(SESSION_CURRENT, values),
       };
     },
+    async prepareAgent(id) {
+      const query = "SELECT 1 FROM access_agents WHERE id = ? AND is_on = 1 AND level IN ('prepare', 'act')";
+      return (await store.rows(query, id)).length === 1 ? stillTrue(query, [id]) : null;
+    },
     capture: (lines) => captureWork(store, lines),
     captureHealth: {
       ...captureHealthAccess(store),
@@ -423,13 +428,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
           caller: agentCaller(row),
           seen: stale ? [{ sql: 'UPDATE access_agents SET last_used_at = ? WHERE id = ?', values: [now.toISOString(), row.id] }] : [],
         };
-        if (row.level !== 'act') return identified;
+        if (row.level === 'read') return identified;
         return {
           ...identified,
           standing: {
-            holds: () => stillTrue(
-              "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND level = 'act'",
-              [row.id, tokenFingerprint],
+            holds: (_door, minimum = 'act') => stillTrue(
+              "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND (level = 'act' OR level = ?)",
+              [row.id, tokenFingerprint, minimum],
             ),
             async again() {
               const current = await agentFor(tokenFingerprint);

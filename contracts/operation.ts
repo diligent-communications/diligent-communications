@@ -1,6 +1,6 @@
 import { isRecord } from './record-fields.ts';
 import { OPEN_DOORS, isLevel } from './who.ts';
-import type { Caller, Level, OpenDoor, Who } from './who.ts';
+import type { AgentLevel, Caller, Level, OpenDoor, Who } from './who.ts';
 
 // What an operation answers: the name of the result, a plain description that
 // names what it is about, and the fields that result carries.
@@ -73,6 +73,8 @@ type OperationFields = {
   // when it is called. The caller still asks for no change: no line is
   // recorded for the call and no answer of it is kept.
   bookkeeping?: true;
+  // Require the current named sign-in at landing even for a Prepare read.
+  agent_standing?: true;
   // `device`: true when a capture device may call it. A device may call an
   // operation that says so and no other, whatever the other's level. It is
   // said only of an operation at the level `you`, so it is open to a device
@@ -193,6 +195,9 @@ export function isOperation(value: unknown): value is Operation {
   }
   // Bookkeeping is said of a read only. A change is a change already.
   if (value.bookkeeping !== undefined && (value.bookkeeping !== true || value.changes)) {
+    return false;
+  }
+  if (value.agent_standing !== undefined && (value.agent_standing !== true || value.level !== 'prepare')) {
     return false;
   }
   // Open to a device is said as true or not at all, and only of an operation
@@ -368,8 +373,9 @@ export type Outcome = {
 export type Standing = {
   // A write that changes nothing and makes the whole landing clash unless,
   // at that landing, the caller is still on and holds the same token.
-  // An agent must still hold Act. A device's named door must still be on.
-  holds(door?: OpenDoor): Write;
+  // An agent must still meet the minimum level, which defaults to Act.
+  // A device's named door must still be on.
+  holds(door?: OpenDoor, minimum?: AgentLevel): Write;
   // The caller as a new request with the same token would be identified now:
   // the caller as it is, or nobody when the token is no longer a sign-in.
   again(): Promise<Caller>;

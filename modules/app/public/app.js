@@ -897,6 +897,7 @@ function latest(token) {
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
 function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false } = {}) {
+  closeAttachmentAccess();
   retireSmsMount();
   smsDrafts?.store.retire();
   smsDrafts = null;
@@ -8508,6 +8509,7 @@ function cacheOf(fence) {
 
 // Leaving Mail ends its view: nothing asked for it is drawn or kept after.
 function mailLeft() {
+  closeAttachmentAccess();
   writer.leave();
   closeMailPlaces();
   mail.view += 1;
@@ -8650,6 +8652,7 @@ async function renderMail(path, params) {
   if (thread !== null && thread !== prevThread) {
     mail.openIndex = mail.drawn.indexOf(thread);
   }
+  closeAttachmentAccess();
   writer.leave(thread, params.get('account') ?? mail.account);
   layoutMailHeader();
   if (mail.pickedIn !== pickedIn || (params.has('account') && params.get('account') !== mail.account)) {
@@ -9932,6 +9935,9 @@ function fileItem(account, message, file) {
   const can = account !== null && canDownload(file);
   const button = can ? el('button', { type: 'button', class: 'button button-quiet', 'data-mail-file': file.part, 'aria-label': `Download ${file.name}`, text: 'Download' }) : null;
   button?.addEventListener('click', () => void downloadFile(account, message, file, button, status));
+  const access = can ? el('button', { type: 'button', class: 'button button-quiet',
+    'data-mail-file-access': file.part, 'aria-label': `Agent access to ${file.name}`, text: 'Agent access' }) : null;
+  access?.addEventListener('click', () => void fileAccess(account, message, file, access));
   const over = Number.isSafeInteger(file.size) && file.size > MAIL_FILE_LIMIT;
   // The name, size and what became of a download in a column that gives way,
   // and Download held at the other side, so each file's button lines up at
@@ -9951,8 +9957,133 @@ function fileItem(account, message, file) {
       ),
       can ? status : over ? el('div', { class: 'mail-message-meta', text: FILE_WORDS.too_large }) : null,
     ),
-    button,
+    can ? el('div', { class: 'mail-attachment-actions' }, button, access) : null,
   );
+}
+
+function closeAttachmentAccess() {
+  const dialog = document.querySelector('dialog[data-mail-file-access-dialog]');
+  if (!dialog) return;
+  dialog.close();
+  dialog.remove();
+}
+
+async function fileAccess(account, message, file, trigger) {
+  const fence = mailFence();
+  if (!holds(fence) || account !== fence.account || document.querySelector('[data-mail-file-access-dialog]')) return;
+
+  const target = { account, message, part: file.part };
+  const agent = el('select', { 'aria-label': 'Agent', required: true },
+    el('option', { value: '', text: 'Choose an agent' }));
+  const minutes = el('input', { type: 'number', min: 1, step: 1, value: '15', required: true, 'aria-label': 'Minutes until expiry' });
+  const status = el('p', { role: 'status', class: 'mail-write-state', text: 'Loading agent access…' });
+  const grants = el('ul', { 'aria-label': 'Current attachment permissions' });
+  const save = el('button', { type: 'submit', class: 'button button-main', disabled: true, text: 'Allow access' });
+  const form = el('form', {},
+    el('label', { class: 'mail-write-field' }, el('span', { text: 'Agent' }), agent),
+    el('label', { class: 'mail-write-field' }, el('span', { text: 'Minutes until expiry' }), minutes),
+    save);
+  const close = el('button', { type: 'button', class: 'button button-quiet', text: 'Close', autofocus: true });
+  const dialog = el('dialog', {
+    class: 'mail-write-discard-dialog', 'data-mail-file-access-dialog': '',
+    'aria-labelledby': 'mail-file-access-title',
+  }, el('h2', { id: 'mail-file-access-title', text: 'Agent access' }),
+  el('p', { class: 'mail-message-from', text: file.name }), form, grants, status, close);
+  const here = () => dialog.open && holds(fence);
+  const agents = new Map();
+  let busy = true;
+  let pending;
+
+  const restoreFocus = () => {
+    if (trigger.isConnected && holds(fence)) trigger.focus({ preventScroll: true });
+  };
+  close.addEventListener('click', () => {
+    closeAttachmentAccess();
+    restoreFocus();
+  });
+  dialog.addEventListener('close', () => {
+    if (!dialog.isConnected) return;
+    dialog.remove();
+    restoreFocus();
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  async function refresh() {
+    const answer = await call('attachment_permissions', target);
+    if (!here()) return;
+    if (answer.result !== 'listed') {
+      status.textContent = answer.description;
+      return;
+    }
+    grants.replaceChildren(...answer.permissions.map((permission) => {
+      const revoke = el('button', { type: 'button', class: 'button button-quiet', text: 'Revoke access' });
+      revoke.addEventListener('click', async () => {
+        if (!here() || busy) return;
+        busy = true;
+        save.disabled = revoke.disabled = true;
+        const replied = await change('attachment_revoke', { permission: permission.id });
+        if (!here()) return;
+        status.textContent = replied.description;
+        if (replied.result === 'revoked') await refresh();
+        if (!here()) return;
+        busy = false;
+        save.disabled = revoke.disabled = false;
+      });
+      return el('li', {}, el('span', {
+        text: `${agents.get(permission.agent) ?? 'Agent'} · until ${whenName(permission.expires_at)}`,
+      }), revoke);
+    }));
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!here() || busy || !agents.has(agent.value)) return;
+    const duration = Number(minutes.value);
+    const expiry = new Date(Date.now() + duration * 60_000);
+    if (!Number.isSafeInteger(duration) || duration < 1 || !Number.isFinite(expiry.getTime())) {
+      status.textContent = 'Give a positive whole number of minutes.';
+      return;
+    }
+    busy = true;
+    save.disabled = agent.disabled = minutes.disabled = true;
+    pending ??= { agent: agent.value, expires_at: expiry.toISOString(), id: crypto.randomUUID() };
+    const replied = await change('attachment_allow', { ...target, agent: pending.agent, expires_at: pending.expires_at }, pending.id);
+    if (!here()) return;
+    status.textContent = replied.result === 'allowed'
+      ? `Access allowed. Permission ID: ${replied.permission.id}`
+      : replied.description;
+    if (replied.result === 'unavailable') {
+      status.textContent = 'Access could not be confirmed. Retry to check the same request.';
+      save.textContent = 'Retry';
+    } else {
+      pending = undefined;
+      save.textContent = 'Allow access';
+      agent.disabled = minutes.disabled = false;
+      if (replied.result === 'allowed') await refresh();
+    }
+    if (!here()) return;
+    busy = false;
+    save.disabled = false;
+  });
+
+  const listed = await call('agent_list');
+  if (!here()) return;
+  if (listed.result !== 'listed') {
+    status.textContent = listed.description;
+    return;
+  }
+  for (const one of listed.agents) {
+    if (one.on && (one.level === 'prepare' || one.level === 'act')) {
+      agents.set(one.id, one.name);
+      agent.append(el('option', { value: one.id, text: one.name }));
+    }
+  }
+  status.textContent = agents.size ? '' : 'No eligible agent is switched on.';
+  await refresh();
+  if (!here()) return;
+  busy = false;
+  save.disabled = agents.size === 0;
 }
 
 async function downloadFile(account, message, file, button, status) {

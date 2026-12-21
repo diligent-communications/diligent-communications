@@ -5206,3 +5206,18 @@ body:has([data-mail-layout][hidden]) .mail-write-compose-phone { display: none; 
     min-height: var(--control-small-size);
   }
 }
+
+.mail-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+[data-mail-file-access-dialog] li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}

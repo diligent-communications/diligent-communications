@@ -3561,6 +3561,9 @@ test("a message's files download whole from the mailbox they were read in, under
     await person.call('password_set', { code: files.setupCode, password: madeUp('password') });
     await connect(files, person, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
     account = ((await person.call('account_list')).accounts as { id: string }[])[0]!.id;
+    const allowedAgent = await person.call('agent_create', { name: 'Fixture file recipient', level: 'prepare' });
+    assert.equal(allowedAgent.result, 'created');
+    const agentId = (allowedAgent.agent as { id: string }).id;
     const spec = (await (await files.fetch('/__test/files')).json()) as { thread: string; message: string; files: Record<string, { part: string; name: string; sha256: string }> };
     for (const wide of [true, false]) {
       await withMail(mailHash({ place: 'primary' }, spec.thread), { wide, split: wide }, async ({ page }) => {
@@ -3585,7 +3588,7 @@ test("a message's files download whole from the mailbox they were read in, under
             const button = q(page, `[data-mail-file="${spec.files[kind]!.part}"]`);
             assert.equal(button.getAttribute('aria-label'), `Download ${kind === 'unsafe' ? '_.._CON__rota______.txt' : spec.files[kind]!.name}`);
             await button.fire('click');
-            const status = button.parent!.querySelector('[data-mail-file-status]')!;
+            const status = button.parent!.parent!.querySelector('[data-mail-file-status]')!;
             await page.until(() => status.textContent !== '', `the status of ${kind}`);
             return status.textContent;
           };
@@ -3607,6 +3610,23 @@ test("a message's files download whole from the mailbox they were read in, under
             assert.equal(await press(kind), 'The file did not arrive whole, so nothing was saved. Try again.', kind);
             assert.equal(saved.length, before, kind);
           }
+          const access = q(page, `[data-mail-file-access="${spec.files.ordinary!.part}"]`);
+          await access.fire('click');
+          const box = '[data-mail-file-access-dialog]';
+          await page.until(() => page.document.querySelector(`${box} option[value="${agentId}"]`) !== null, 'the designated agent choice');
+          q(page, `${box} select`).value = agentId;
+          await page.until(() => (q(page, `${box} [type="submit"]`) as PageNode & { disabled?: boolean }).disabled === false, 'the permissions list');
+          await q(page, `${box} form`).fire('submit');
+          await page.until(() => page.document.querySelector(`${box} li button`) !== null, 'the saved permission and its revoke control');
+          assert.match(q(page, `${box} [role="status"]`).textContent, /Access allowed. Permission ID:/);
+          const request = page.requests.find((one) => one.operation === 'attachment_allow')!.input as Record<string, string>;
+          assert.deepEqual([request.account, request.message, request.part, request.agent], [account, spec.message, spec.files.ordinary!.part, agentId]);
+          await q(page, `${box} li button`).fire('click');
+          await page.until(() => page.document.querySelector(`${box} li button`) === null, 'the revoked permission is gone');
+          await q(page, `${box} button[autofocus]`).fire('click');
+          await page.until(() => page.document.querySelector(box) === null, 'the access dialog closed');
+          assert.equal(page.document.activeElement, access);
+
           // Each file was asked of the mailbox the conversation was read in.
           const asked = page.requests.filter((one) => one.operation === 'attachment_get').map((one) => one.input as Record<string, string>);
           assert.ok(asked.every((input) => input.account === account && input.message === spec.message));

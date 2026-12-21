@@ -327,3 +327,69 @@ test('an expired or absent binding refuses, and no original is kept anywhere', a
     assert.equal(rows.includes(spec.encoded), false, table);
   }
 });
+
+test('the owner allows and revokes one exact original through the normal product catalog', async () => {
+  await install.changeVars({});
+  const grant = {
+    account: work, message: spec.message, part: spec.part, agent: designated.id,
+    expires_at: '2099-01-01T00:00:00.000Z', request_id: madeUp('allow-original'),
+  };
+  const opened = await person.call('attachment_allow', grant);
+  assert.equal(opened.result, 'allowed');
+  assert.deepEqual(await person.call('attachment_allow', grant), opened);
+  const permission = opened.permission as { id: string; revision: string };
+  assert.equal(permission.revision, spec.revision);
+  assert.equal(opened.data, undefined);
+  const named = commandLine(install);
+  assert.equal(await named.run(['--install', install.origin, 'mcp', '--token'], [designated.token]), 0);
+  const mcp = await agentConnection(install, designated.token);
+  const peerMcp = await agentConnection(install, peer.token);
+  try {
+    assert.ok((await mcp.toolNames()).includes('attachment_read_allowed'));
+    const listed = await mcp.call('attachment_permissions');
+    assert.deepEqual(listed.permissions, [opened.permission]);
+    assert.deepEqual((await peerMcp.call('attachment_permissions')).permissions, []);
+    const request = { permission: permission.id };
+    const throughMcp = await mcp.call('attachment_read_allowed', request);
+    const throughPeer = await peerMcp.call('attachment_read_allowed', request);
+    assert.equal(throughPeer.result, 'not_allowed');
+    assert.equal(throughPeer.data, undefined);
+    assert.equal(throughMcp.result, 'original');
+    assert.equal(throughMcp.revision, spec.revision);
+    assert.equal(throughMcp.data, spec.encoded);
+    assert.equal((await mcp.call('attachment_revoke', { ...request, request_id: madeUp('revoke-as-agent') })).result, 'not_allowed');
+    assert.equal(await named.run(['--agent', designated.name, 'attachment_read_allowed', '--permission', permission.id]), 0);
+    assert.deepEqual(JSON.parse(named.printed.at(-1)!), throughMcp);
+
+    assert.equal((await person.call('agent_set', { agent: designated.id, level: 'read' })).result, 'changed');
+    const downgraded = await mcp.call('attachment_read_allowed', request);
+    assert.equal(downgraded.result, 'not_allowed');
+    assert.equal(downgraded.data, undefined);
+    assert.equal((await person.call('agent_set', { agent: designated.id, level: 'prepare' })).result, 'changed');
+    assert.deepEqual(await mcp.call('attachment_read_allowed', request), throughMcp);
+
+    const database = await install.database();
+    const kept = await database.prepare('SELECT * FROM attachment_permissions WHERE id = ?').bind(permission.id).all();
+    assert.equal(JSON.stringify(kept.results).includes(spec.encoded), false);
+    const before = await database.prepare('SELECT * FROM operations_requests').all();
+    assert.equal(JSON.stringify(before.results).includes(spec.encoded), false);
+
+    await database.prepare('UPDATE attachment_permissions SET revision = ? WHERE id = ?').bind('0'.repeat(64), permission.id).run();
+    const stale = await mcp.call('attachment_read_allowed', request);
+    assert.equal(stale.result, 'stale_revision');
+    assert.equal(stale.data, undefined);
+    await database.prepare('UPDATE attachment_permissions SET revision = ?, expires_at = ? WHERE id = ?')
+      .bind(spec.revision, '2000-01-01T00:00:00.000Z', permission.id).run();
+    assert.equal((await mcp.call('attachment_read_allowed', request)).result, 'expired');
+
+    assert.equal(await person.call('attachment_revoke', { ...request, request_id: madeUp('revoke-original') }).then((answer) => answer.result), 'revoked');
+    const revoked = await mcp.call('attachment_read_allowed', request);
+    assert.equal(revoked.result, 'not_allowed');
+    assert.equal(revoked.data, undefined);
+    assert.deepEqual((await mcp.call('attachment_permissions')).permissions, []);
+  } finally {
+    await mcp.close();
+    await peerMcp.close();
+    await install.changeVars({ ATTACHMENT_FIXTURE: binding });
+  }
+});
