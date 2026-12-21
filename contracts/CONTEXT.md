@@ -226,6 +226,7 @@ Each is empty until there has been one. Check-ins, and where a line's freshness 
 - `level`: `read`, `prepare`, `act`, `you`, or `none`. A level is required for every operation. Act includes Prepare and the operations explicitly marked Act in the catalog. `none` means it needs no session: its part's contract says what the call itself must prove. An agent sign-in is answered `not_allowed`.
 - `changes`: true when the caller asks it to change something. A read is false.
 - `bookkeeping`: true for a read that may make the install write bookkeeping of its own when it is called. It is said of a read only. The caller still asks for no change: no line is recorded for the call and no answer of it is kept. Which bookkeeping, and why, is in the contract of the part that owns the operation.
+- `agent_standing`: true for a Prepare read whose result requires current named agent standing at landing. The agent must still have the same token, be switched on and hold Prepare or Act.
 - `device`: true when a capture [device](#caller) may call it. A device may call an operation that says so and no other, whatever the other's level, one at `none` included. It is said only of an operation at the level `you`, so such an operation is open to a device or the person, and an agent, whose level never reaches `you`, is answered `not_allowed`. The [door](../modules/operations/CONTEXT.md) checks the mark, in its step 3. No operation in the list carries it yet.
 - `door`: said with the mark and never without it. It is the [door](#doors) a device's call comes through, `texts`, `calls` or `contacts_in`, or `none` for an operation that comes through no door, such as a check-in. It is on the operation's entry, not in what its work hands back, so that it cannot be left out by one path of the work and is known before the work runs and when a kept answer is given again. A marked operation that says nothing of its door is not an operation: `isOperation` refuses it, the `Operation` type does not compile without it, and the door of operations does not open with it in its list. An operation that comes through a door lists `door_off` among its results, with its own words for it, and no other operation lists that result. Only the door answers it: a [work](#work) that hands it back is an error.
 - `request_id`: true when it takes a request ID and its answer is kept. Only an operation that changes something may.
@@ -252,12 +253,12 @@ A part may also supply a `KeptAnswerCheck` for a marked operation. For a matchin
 
 ### Standing
 
-`operation.ts`. [Access](../modules/access/CONTEXT.md) hands standing to the [door](../modules/operations/CONTEXT.md) alongside a capture device or Act agent.
+`operation.ts`. [Access](../modules/access/CONTEXT.md) hands standing to the [door](../modules/operations/CONTEXT.md) alongside a capture device or a Prepare or Act agent.
 
-- `holds` makes a [write](#work) that changes nothing and makes the whole landing clash unless the caller still exists, is on and holds the same token. A capture device must still have the operation's named door on, if any. An agent must still hold Act.
+- `holds` makes a [write](#work) that changes nothing and makes the whole landing clash unless the caller still exists, is on and holds the same token. A capture device must still have the operation's named door on, if any. An agent must still hold Act by default. Operations marked with `agent_standing` require Prepare or Act.
 - `again` identifies the same token as a new request would, returning the current caller or nobody.
 
-Step 7 of the door's contract applies this check to capture-device results and agent results of operations at Act, including kept answers.
+Step 7 of the door's contract applies this check to capture-device results, agent results of operations at Act and agent results of marked Prepare operations. It also checks standing before returning a protected kept answer.
 
 A write is one SQL statement and its values. Only [store](../modules/store/CONTEXT.md) runs one.
 

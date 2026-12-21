@@ -432,10 +432,13 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
         return {
           ...identified,
           standing: {
-            holds: (_door, minimum = 'act') => stillTrue(
-              "SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND (level = 'act' OR level = ?)",
-              [row.id, tokenFingerprint, minimum],
-            ),
+            holds(_door, minimum) {
+              const level = minimum === 'prepare' ? "level IN ('prepare', 'act')" : "level = 'act'";
+              return stillTrue(
+                `SELECT 1 FROM access_agents WHERE id = ? AND fingerprint = ? AND is_on = 1 AND ${level}`,
+                [row.id, tokenFingerprint],
+              );
+            },
             async again() {
               const current = await agentFor(tokenFingerprint);
               return current === undefined ? NOBODY : agentCaller(current);
