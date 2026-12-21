@@ -26,6 +26,10 @@ export type Surroundings = {
   // and output unless a test hands in its own.
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;
+  // The operations the command line serves. The running program gives none,
+  // so it serves the operations list. A test may give its own, to put an
+  // operation of its own beside the list's, as the install it calls may.
+  operations?: readonly Operation[];
 };
 
 // The one command that is not an operation: the local bridge an agent starts.
@@ -59,7 +63,7 @@ async function writeKept(home: string, kept: Kept): Promise<void> {
   await chmod(file, 0o600);
 }
 
-function usage(): string {
+function usage(operations: readonly Operation[]): string {
   const lines = [
     'Usage: diligent [--install <address>] [--agent <name>] <operation> [--<input> <value> ...]',
     '',
@@ -75,7 +79,7 @@ function usage(): string {
     "  diligent mcp --forget <name>                 Stop keeping that agent's token.",
     '',
     'Operations:',
-    ...operationList.map((operation) => `  ${operation.name}  ${operation.meaning}`),
+    ...operations.map((operation) => `  ${operation.name}  ${operation.meaning}`),
   ];
   return lines.join('\n');
 }
@@ -121,7 +125,7 @@ function addressOf(text: string): { address: string } | { refused: string } {
   return { address: url.origin };
 }
 
-function parse(args: readonly string[]): Parsed | string {
+function parse(args: readonly string[], operations: readonly Operation[]): Parsed | string {
   const parsed: Parsed = { given: new Map(), agentNames: [] };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -145,7 +149,7 @@ function parse(args: readonly string[]): Parsed | string {
         return NOT_AN_ADDRESS;
       }
       parsed.install = value;
-    } else if (name === 'save' && parsed.operation !== undefined && findOperation(parsed.operation)?.file === true) {
+    } else if (name === 'save' && parsed.operation !== undefined && findOperation(parsed.operation, operations)?.file === true) {
       // Where a file an operation hands over is saved. It is the command
       // line's own, so it is taken only after an operation that hands one over.
       parsed.save = value;
@@ -237,19 +241,20 @@ function sessionChange(response: Response): { session: string | null } | undefin
 // Runs one command and returns the exit code: 0 when the install answered and
 // the answer was printed, 1 when there is no answer to print.
 export async function run(surroundings: Surroundings): Promise<number> {
-  const parsed = parse(surroundings.args);
+  const operations = surroundings.operations ?? operationList;
+  const parsed = parse(surroundings.args, operations);
   if (typeof parsed === 'string') {
     surroundings.say(parsed);
     return 1;
   }
   if (parsed.operation === undefined || parsed.given.has('help')) {
-    surroundings.say(usage());
+    surroundings.say(usage(operations));
     return parsed.operation === undefined && !parsed.given.has('help') ? 1 : 0;
   }
   if (parsed.operation === BRIDGE_COMMAND) {
     return bridge(parsed, surroundings);
   }
-  const operation = findOperation(parsed.operation);
+  const operation = findOperation(parsed.operation, operations);
   if (operation === undefined) {
     surroundings.say('There is no operation with that name. Run diligent --help for the list.');
     return 1;

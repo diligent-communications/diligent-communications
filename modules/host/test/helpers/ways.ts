@@ -3,10 +3,10 @@
 // real client of the agent protocol, in either of the protocol's two forms.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { isAnswer } from '../../../../contracts/operation.ts';
-import type { Answer } from '../../../../contracts/operation.ts';
+import type { Answer, Operation } from '../../../../contracts/operation.ts';
 import { run } from '../../../cli/src/diligent.ts';
 import { AGENT_CONNECTION_PATH } from '../../../mcp/src/address.ts';
-import { findOperation } from '../../../operations/src/list.ts';
+import { findOperation, operationList } from '../../../operations/src/list.ts';
 import { newFolder, sendHere } from './local-install.ts';
 import type { Install } from './local-install.ts';
 
@@ -21,8 +21,8 @@ type ScreenScript = { requestFor(operation: string, input: Input): { path: strin
 
 const screenScript: Promise<ScreenScript> = import(new URL('../../../app/public/app.js', import.meta.url).href);
 
-function withRequestId(operation: string, input: Input): Input {
-  return findOperation(operation)?.request_id === true && input.request_id === undefined
+function withRequestId(operation: string, input: Input, operations: readonly Operation[] = operationList): Input {
+  return findOperation(operation, operations)?.request_id === true && input.request_id === undefined
     ? { ...input, request_id: crypto.randomUUID() }
     : input;
 }
@@ -91,7 +91,9 @@ export type CommandLine = Way & {
 
 // The command line: the real program, with its session file in a folder
 // inside the test folder. A secret input is asked for, never an argument.
-export function commandLine(install: Reachable): CommandLine {
+// `operations` is the catalog it serves: the shared one unless a test gives
+// its own, as the install it calls may be given the same one.
+export function commandLine(install: Reachable, operations: readonly Operation[] = operationList): CommandLine {
   const home = newFolder('command-line-home');
   const printed: string[] = [];
   const said: string[] = [];
@@ -109,10 +111,11 @@ export function commandLine(install: Reachable): CommandLine {
         say: (text) => void said.push(text),
         // A redirect is never followed.
         fetch: sendHere,
+        operations,
       });
     },
     async call(operation, input = {}) {
-      const described = findOperation(operation);
+      const described = findOperation(operation, operations);
       const args = ['--install', install.origin, operation];
       const secrets: string[] = [];
       // Secrets are asked for in the order the operation lists them.

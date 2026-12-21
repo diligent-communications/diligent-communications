@@ -1,23 +1,30 @@
 import { Server } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
-import type { Answer } from '../../../contracts/operation.ts';
+import type { Answer, Operation } from '../../../contracts/operation.ts';
+import { operationList } from '../../operations/src/list.ts';
 import { AGENT_CONNECTION_PATH } from './address.ts';
 import { toolList } from './tools.ts';
 
 // Answers one request on the agent connection. The agent protocol itself is
 // the platform's maintained handler. This part only lists the operations as
 // tools and passes each call to the door through `run`.
+//
+// `operations` is the list to offer. The running program gives none, so it
+// offers the operations list and nothing else. A test may give its own, to
+// offer an operation of its own beside the list's, as the door it calls is
+// given the same one.
 export function answerAgent(
   request: Request,
   env: unknown,
   ctx: ExecutionContext,
   run: (name: string, input: unknown) => Promise<Answer>,
+  operations: readonly Operation[] = operationList,
 ): Promise<Response> {
   const handler = createMcpHandler(
     () => {
       const server = new Server({ name: 'diligent', version: '1' }, { capabilities: { tools: {} } });
-      server.setRequestHandler('tools/list', () => ({ tools: toolList() }));
+      server.setRequestHandler('tools/list', () => ({ tools: toolList(operations) }));
       server.setRequestHandler('tools/call', async (call) => {
         let answer: Answer;
         try {
