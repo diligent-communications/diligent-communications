@@ -3101,10 +3101,10 @@ async function openGitHubIssue(matter) {
   function showProposal(initialProposal, currentStatus) {
     let active = { ...initialProposal };
     let conflict = null;
-    let rejectedVersion = null;
     let busy = false;
 
     const isDirty = () => title.value !== active.title || body.value !== active.body;
+    const isRefused = () => active.refused_version === active.version;
     const canApprove = () => active.state === 'pending' && active.configured === true &&
       active.destination_current === true && active.can_create === true;
     const destinationLine = () => {
@@ -3124,7 +3124,7 @@ async function openGitHubIssue(matter) {
           parts.push(el('p', { text: 'GitHub issue creation is disabled for this installation. You can inspect, edit or dismiss this local draft.' }));
         } else if (isDirty() && conflict === null) {
           parts.push(el('p', { text: 'Save draft edits privately before creating the GitHub issue.' }));
-        } else if (rejectedVersion === active.version && conflict === null) {
+        } else if (isRefused() && conflict === null) {
           parts.push(el('p', { text: `Version ${active.version} was refused. Edit and save a new draft version, or dismiss this proposal.` }));
         }
       }
@@ -3147,10 +3147,11 @@ async function openGitHubIssue(matter) {
               if (!current() || busy) return;
               active = { ...conflict.latest };
               conflict = null;
-              rejectedVersion = null;
               title.value = active.title;
               body.value = active.body;
-              status.textContent = `Loaded saved version ${active.version}. Review before creating.`;
+              status.textContent = isRefused()
+                ? `Loaded saved version ${active.version}. Version ${active.version} was refused; edit and save a new draft version before creating.`
+                : `Loaded saved version ${active.version}. Review before creating.`;
               updateProposalControls();
               title.focus();
             };
@@ -3208,7 +3209,7 @@ async function openGitHubIssue(matter) {
       linkChoice.textContent = 'Link existing issue';
 
       submit.hidden = !approvable;
-      submit.disabled = busy || conflict !== null || isDirty() || rejectedVersion === active.version;
+      submit.disabled = busy || conflict !== null || isDirty() || isRefused();
       submit.textContent = 'Create GitHub issue';
 
       renderProposalMeta();
@@ -3289,8 +3290,9 @@ async function openGitHubIssue(matter) {
       if (conflict?.kind === 'changed' && conflict.latest !== null && nextTitle === baseline.title && nextBody === baseline.body) {
         active = { ...baseline };
         conflict = null;
-        rejectedVersion = null;
-        status.textContent = `Loaded saved version ${active.version}. Review before creating.`;
+        status.textContent = isRefused()
+          ? `Loaded saved version ${active.version}. Version ${active.version} was refused; edit and save a new draft version before creating.`
+          : `Loaded saved version ${active.version}. Review before creating.`;
         updateProposalControls();
         return;
       }
@@ -3306,22 +3308,19 @@ async function openGitHubIssue(matter) {
       if (!current() || endedAnswer(answer)) return;
       busy = false;
       if (answer.result === 'edited') {
-        active = { ...baseline, title: nextTitle, body: nextBody, version: answer.version, state: 'pending' };
+        active = { ...baseline, title: nextTitle, body: nextBody, version: answer.version, state: 'pending', refused_version: null };
         conflict = null;
-        rejectedVersion = null;
         status.textContent = `Draft saved privately as version ${answer.version}. Nothing was sent to GitHub.`;
         updateProposalControls();
         (submit.hidden || submit.disabled ? close : submit).focus();
         return;
       }
       if (answer.result === 'changed_since') {
-        rejectedVersion = baseVersion;
         status.textContent = 'This proposal changed while you were editing. Your edits are still here.';
         await reconcileStale(answer.version);
         return;
       }
       if (answer.result === 'not_pending' || answer.result === 'unknown_proposal') {
-        rejectedVersion = baseVersion;
         status.textContent = answer.description;
         await reconcileStale(active.version);
         return;
@@ -3395,7 +3394,7 @@ async function openGitHubIssue(matter) {
         proposalSave.focus();
         return;
       }
-      if (rejectedVersion === active.version) {
+      if (isRefused()) {
         status.textContent = `Version ${active.version} was refused. Edit and save a new draft version, or dismiss this proposal.`;
         updateProposalControls();
         return;
@@ -3424,7 +3423,6 @@ async function openGitHubIssue(matter) {
           clearProposalControls();
           showExisting(answer, true);
         } else if (answer.result === 'changed_since') {
-          rejectedVersion = active.version;
           status.textContent = 'This proposal changed before approval. Review the current saved version before creating.';
           await reconcileStale(answer.version);
         } else if (answer.result === 'issue_destination_changed') {
@@ -3442,11 +3440,15 @@ async function openGitHubIssue(matter) {
           status.textContent = answer.description;
           updateProposalControls();
           close.focus();
-        } else if (answer.result === 'issue_refused' || answer.result === 'issue_destination_unverified') {
-          rejectedVersion = active.version;
+        } else if (answer.result === 'issue_refused') {
+          active = { ...active, refused_version: answer.refused_version ?? active.version };
           status.textContent = answer.description;
           updateProposalControls();
           title.focus();
+        } else if (answer.result === 'issue_destination_unverified') {
+          status.textContent = answer.description;
+          updateProposalControls();
+          close.focus();
         } else if (answer.result === 'unavailable') {
           clearProposalControls();
           showFields(false);
@@ -3455,7 +3457,6 @@ async function openGitHubIssue(matter) {
           status.textContent = 'Diligent did not get an answer. Close and reopen this action to check the issue status.';
           close.focus();
         } else if (answer.result === 'unknown_proposal') {
-          rejectedVersion = active.version;
           status.textContent = answer.description;
           await reconcileStale(active.version);
         } else {

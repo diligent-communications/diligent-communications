@@ -285,6 +285,7 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
   const water = matters.water!;
   const sealant = matters.sealant!;
   const deposit = matters.deposit!;
+  const registration = matters.registration!;
 
   const privateNote = 'PRIVATE-BRIEF-NOTE-842-STAY-LOCAL gate code 8821';
   const beforeLumber = (await owner.call('matter_get', { matter: lumber })).matter as Matter;
@@ -369,6 +370,13 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
     matter: sealant, title: 'Draft sealant task to dismiss', body: 'Temporary agent draft.',
   });
   assert.equal(proposedSealant.result, 'proposed');
+
+  const proposedRegistration = await bridge.call('github_issue_propose', {
+    matter: registration, title: 'Renew utility trailer registration', body: 'Initial draft that provider refuses before restart.',
+    request_id: madeUp('propose-registration'),
+  });
+  assert.equal(proposedRegistration.result, 'proposed');
+  const registrationProposal = String(proposedRegistration.proposal);
 
   // Pre-existing saved link on deposit rejects new proposals.
   assert.equal((await bridge.call('github_issue_propose', {
@@ -550,6 +558,30 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
     await page.until(() => find('[data-github-issue-actions]') !== null && q('[data-github-status] a').getAttribute('href') === `https://github.com/${REPO}/issues/25`, 'preferred existing saved link #25');
     await click('[data-github-close]');
 
+    // Definitive provider refusal on registration v1 persists across close and reopen, and will survive Host restart.
+    await remote('refused');
+    await openMatterIssue(registration);
+    await page.until(() => heading.textContent === 'GitHub issue proposal' && dest.textContent.includes('Version 1') && !confirmBtn.disabled, 'registration proposal v1');
+    const approveBeforeRefuse = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
+    await click('[data-github-confirm]');
+    await page.until(() => Boolean(confirmBtn.disabled) && status.textContent.includes('GitHub refused'), 'registration v1 refused');
+    assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveBeforeRefuse + 1);
+    assert.match(sync.textContent, /Version 1 was refused/);
+    await click('[data-github-close]');
+
+    // Reopen the dialog on boot 1 after provider returns to normal: unchanged v1 stays refused with zero provider mutations.
+    await remote('normal');
+    const observedAfterBoot1Refusal = await observed();
+    await openMatterIssue(registration);
+    await page.until(() => heading.textContent === 'GitHub issue proposal' && dest.textContent.includes('Version 1'), 'reopened refused registration proposal');
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(sync.textContent, /Version 1 was refused/);
+    const approveAfterReopen = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
+    await click('[data-github-confirm]');
+    assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveAfterReopen);
+    assert.deepEqual(await observed(), observedAfterBoot1Refusal);
+    await click('[data-github-close]');
+
     // No private proposal draft text was ever written to browser storage.
     const storageDump = JSON.stringify(storedWrites);
     assert.doesNotMatch(storageDump, /lumber invoice|Owner stale edit|Agent v3|Approved lumber|Draft sealant|PRIVATE-BRIEF-NOTE/i);
@@ -619,10 +651,14 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
   const resumedOwner = screen(second);
   assert.equal((await resumedOwner.call('sign_in', { password })).result, 'signed_in');
 
-  // Reopen the mounted screen after Host restart: same saved links persist, zero new provider issues created.
+  // Reopen the mounted screen after Host restart: same saved links persist, refused v1 stays locked, zero new provider issues created.
   const reopened = await mountScreen(second, resumedOwner, { width: 1440 });
   try {
-    const { page, q, find, click, openMatterIssue } = reopened;
+    const { page, q, button, find, click, openMatterIssue, typeProposal } = reopened;
+    const heading = q('[id="github-issue-heading"]');
+    const dest = q('[data-github-destination]');
+    const sync = q('[data-github-sync]');
+    const confirmBtn = button('[data-github-confirm]');
     await page.until(() => find(`[data-row-issue="${lumber}"] .row-issue`)?.textContent === '#26', 'persisted #26 on Brief after restart');
     assert.equal(find(`[data-row-issue="${water}"] .row-issue`)?.textContent, '#28');
     assert.equal(find(`[data-row-issue="${sealant}"] .row-issue`)?.textContent, '#27');
@@ -636,6 +672,35 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
     await openMatterIssue(water);
     await page.until(() => find('[data-github-issue-actions]') !== null, 'reopened water linked issue');
     assert.equal(q('[data-github-status] a').getAttribute('href'), `https://github.com/${REPO}/issues/28`);
+    await click('[data-github-close]');
+
+    // Refused registration v1 stays locked after real on-disk Host restart and fresh owner session.
+    const observedBeforePostRestartRefused = await observed();
+    await openMatterIssue(registration);
+    await page.until(() => heading.textContent === 'GitHub issue proposal' && dest.textContent.includes('Version 1'), 'refused registration proposal after restart');
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(sync.textContent, /Version 1 was refused/);
+    const approveCountPostRestart = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
+    await click('[data-github-confirm]');
+    assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveCountPostRestart);
+    // Direct repeat approval of unchanged v1 via authoritative operation refuses with zero provider mutations.
+    const repeatPostRestart = await resumedOwner.call('github_issue_proposal_approve', {
+      proposal: registrationProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+      request_id: madeUp('restart-repeat'),
+    });
+    assert.equal(repeatPostRestart.result, 'issue_refused');
+    assert.equal(repeatPostRestart.version, 1);
+    assert.equal(repeatPostRestart.refused_version, 1);
+    assert.deepEqual(await observed(), observedBeforePostRestartRefused);
+
+    // Owner edits and saves changed v2 privately, then explicitly approves v2 after restart.
+    await typeProposal('Renew utility trailer registration (revised)', 'Revised shared description after restart.');
+    await click('[data-github-proposal-save]');
+    await page.until(() => dest.textContent.includes('Version 2') && !confirmBtn.disabled, 'revised registration v2 ready after restart');
+    assert.deepEqual(await observed(), observedBeforePostRestartRefused);
+    await click('[data-github-confirm]');
+    await page.until(() => find('[data-github-issue-actions]') !== null, 'revised registration v2 approved after restart');
+    assert.equal(q('[data-github-status] a').getAttribute('href'), `https://github.com/${REPO}/issues/29`);
     await click('[data-github-close]');
     await page.idle();
     assert.deepEqual(page.failures, []);
@@ -665,7 +730,7 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
 
   // Original matter, private notes, and messages stayed intact inside Comms.
   assert.deepEqual(await resumedOwner.call('matter_get', { matter: lumber }), lumberSnapshot);
-  assert.equal((await mutations()).length, 3, 'exactly three issues created: lumber proposal, sealant direct, water recovered proposal');
+  assert.equal((await mutations()).length, 5, 'five Create mutations: lumber v5, sealant direct, registration v1 refused, water recovered, registration v2 revised');
 
   await bridge2.close();
   await stopHost();
@@ -679,7 +744,8 @@ test('mounted screen handles disabled, changed and unconfigured destinations, re
   const install = await startInstall({ testEntry: GITHUB_ENTRY, vars: disabledBindings });
   t.after(() => install.close());
   const owner = screen(install);
-  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('owner') })).result, 'set');
+  const ownerPassword = madeUp('owner');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password: ownerPassword })).result, 'set');
   const { matters } = await loadMadeUpBrief(await install.database(), 'you');
   const lumber = matters.lumber!;
   const water = matters.water!;
@@ -776,28 +842,52 @@ test('mounted screen handles disabled, changed and unconfigured destinations, re
     await click('[data-github-close]');
     assert.deepEqual(await observed(), { created: 0, requests: [] });
 
-    // 4. Provider refusal locks the rejected revision against resubmission until edited & saved as a new version.
+    // 4. Temporary unavailability does not lock the version; definitive provider refusal locks the exact version
+    // across close/reopen, direct repeat approval, and an independent owner session until edited & saved as a new version.
     await install.changeVars(fictionalGitHubBindings);
-    await mode('refused');
+    await mode('unreadable_at_preflight');
     await openMatterIssue(deposit);
     await page.until(() => heading.textContent === 'GitHub issue proposal' && !confirmBtn.hidden, 'refusal test proposal');
+    await click('[data-github-confirm]');
+    await page.until(() => status.textContent.includes('could not verify the private GitHub destination'), 'temporary unavailability reported');
+    assert.equal(confirmBtn.disabled, false);
+    assert.doesNotMatch(sync.textContent, /Version 1 was refused/);
+    assert.equal((await owner.call('github_issue_proposal_get', { proposal: depositProp.proposal })).refused_version, null);
+
+    await mode('refused');
     const approveCountBefore = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
     await click('[data-github-confirm]');
     await page.until(() => Boolean(confirmBtn.disabled) && status.textContent.includes('GitHub refused'), 'refused revision locked');
     assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveCountBefore + 1);
     assert.match(sync.textContent, /Version 1 was refused/);
-    // Clicking Create again does NOT resubmit rejected version 1.
+    // Clicking Create again in the same dialog does NOT resubmit rejected version 1.
     await click('[data-github-confirm]');
     assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveCountBefore + 1);
-    // Edit and save v2, then explicitly approve v2 once provider accepts.
+
+    // Close and reopen the dialog after provider returns to normal: refused v1 stays locked with zero provider mutations.
+    await click('[data-github-close]');
     await mode('normal');
-    await typeProposal('Refusal test draft v2', 'Revised after refusal.');
-    await click('[data-github-proposal-save]');
-    await page.until(() => dest.textContent.includes('Version 2') && !confirmBtn.disabled, 'revised v2 ready');
+    const observedAfterDepositRefusal = await observed();
+    await openMatterIssue(deposit);
+    await page.until(() => heading.textContent === 'GitHub issue proposal' && dest.textContent.includes('Version 1'), 'reopened refused deposit proposal');
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(sync.textContent, /Version 1 was refused/);
+    const approveCountAfterReopen = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
     await click('[data-github-confirm]');
-    await page.until(() => page.document.querySelector('[data-github-issue-actions]') !== null, 'v2 approved cleanly');
-    assert.equal(q('[data-github-status] a').getAttribute('href'), `https://github.com/${REPO}/issues/1`);
-    assert.equal((await observed()).created, 1);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, approveCountAfterReopen);
+
+    // Authoritative direct repeat approval (fresh request ID) and agent approval are both refused with zero provider requests.
+    const repeatDirect = await owner.call('github_issue_proposal_approve', {
+      proposal: depositProp.proposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+      request_id: madeUp('deposit-refused-repeat'),
+    });
+    assert.equal(repeatDirect.result, 'issue_refused');
+    assert.equal(repeatDirect.version, 1);
+    assert.equal(repeatDirect.refused_version, 1);
+    assert.equal((await mcp.call('github_issue_proposal_approve', {
+      proposal: depositProp.proposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+    })).result, 'not_allowed');
+    assert.deepEqual(await observed(), observedAfterDepositRefusal);
     await click('[data-github-close]');
 
     // 5. Route change discards a late in-flight proposal get and clears all transient fields/actions.
@@ -837,5 +927,47 @@ test('mounted screen handles disabled, changed and unconfigured destinations, re
     assert.deepEqual(page.failures, []);
   } finally {
     await mounted.page.close();
+  }
+
+  // 7. Independent owner session (fresh sign-in and mounted page) still sees refused deposit v1 locked,
+  // makes zero provider requests on unchanged repeat click, and approves only after saving changed v2.
+  const observedBeforeIndependent = await observed();
+  const independentOwner = screen(install);
+  assert.equal((await independentOwner.call('sign_in', { password: ownerPassword })).result, 'signed_in');
+  const independentMounted = await mountScreen(install, independentOwner, { width: 1440 });
+  try {
+    const { page, q, button, click, openMatterIssue, typeProposal, storedWrites } = independentMounted;
+    const heading = q('[id="github-issue-heading"]');
+    const dest = q('[data-github-destination]');
+    const sync = q('[data-github-sync]');
+    const confirmBtn = button('[data-github-confirm]');
+
+    await openMatterIssue(deposit);
+    await page.until(
+      () => heading.textContent === 'GitHub issue proposal' && dest.textContent.includes('Version 1'),
+      'independent session sees refused deposit proposal',
+    );
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(sync.textContent, /Version 1 was refused/);
+    const indApproveBefore = page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length;
+    await click('[data-github-confirm]');
+    assert.equal(page.requests.filter(({ operation }) => operation === 'github_issue_proposal_approve').length, indApproveBefore);
+    assert.deepEqual(await observed(), observedBeforeIndependent);
+
+    // Edit and save changed v2 privately, then explicitly approve v2 once provider accepts.
+    await typeProposal('Refusal test draft v2', 'Revised after refusal.');
+    await click('[data-github-proposal-save]');
+    await page.until(() => dest.textContent.includes('Version 2') && !confirmBtn.disabled, 'revised v2 ready');
+    assert.deepEqual(await observed(), observedBeforeIndependent);
+    await click('[data-github-confirm]');
+    await page.until(() => page.document.querySelector('[data-github-issue-actions]') !== null, 'v2 approved cleanly');
+    assert.equal(q('[data-github-status] a').getAttribute('href'), `https://github.com/${REPO}/issues/1`);
+    assert.equal((await observed()).created, 1);
+    await click('[data-github-close]');
+    assert.doesNotMatch(JSON.stringify(storedWrites), /Refusal test draft v2|Revised after refusal/i);
+    await page.idle();
+    assert.deepEqual(page.failures, []);
+  } finally {
+    await independentMounted.page.close();
   }
 });

@@ -28,7 +28,7 @@ import { findOperation } from '../../operations/src/list.ts';
 import { storeTables } from '../../store/src/activity.ts';
 import { openStore } from '../../store/src/store.ts';
 import { effectsTables } from '../src/fence.ts';
-import { githubIssueOperations, githubIssueProposalStep, githubIssueWork } from '../src/github-issues.ts';
+import { githubIssueOperations, githubIssueProposalRefusalStep, githubIssueProposalStep, githubIssueWork } from '../src/github-issues.ts';
 
 const BIN = path.join(REPOSITORY, 'modules/cli/src/bin.ts');
 const GITHUB_ENTRY = 'modules/host/test/helpers/github-entry.ts';
@@ -507,16 +507,55 @@ test('duplicate proposals, concurrent approvals, cross-proposal request ID reuse
   assert.deepEqual(proposeRace.map(({ result }) => result).sort(), ['already_proposed', 'proposed']);
   const wonProposal = String(proposeRace.find(({ result }) => result === 'proposed')!.proposal);
 
-  // Provider refusal releases both the claim and the proposal back to pending, while binding the refused request ID.
+  // Provider refusal releases the claim and persists refused_version on that exact version,
+  // while binding the refused request ID and blocking unchanged repeat approvals with zero provider calls.
   await mode('refused');
   const refusedId = madeUp('refused-approve');
-  assert.equal((await owner.call('github_issue_proposal_approve', {
+  const refused = await owner.call('github_issue_proposal_approve', {
     proposal: wonProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: refusedId,
-  })).result, 'issue_refused');
-  assert.equal((await owner.call('github_issue_proposal_get', { proposal: wonProposal })).state, 'pending');
+  });
+  assert.equal(refused.result, 'issue_refused');
+  assert.equal(refused.proposal, wonProposal);
+  assert.equal(refused.version, 1);
+  assert.equal(refused.refused_version, 1);
+  const afterRefusalPreview = await owner.call('github_issue_proposal_get', { proposal: wonProposal });
+  assert.equal(afterRefusalPreview.state, 'pending');
+  assert.equal(afterRefusalPreview.version, 1);
+  assert.equal(afterRefusalPreview.refused_version, 1);
+  const agentRefusedPreview = await mcp.call('github_issue_proposal_get', { proposal: wonProposal });
+  assert.equal(agentRefusedPreview.state, 'pending');
+  assert.equal(agentRefusedPreview.version, 1);
+  assert.equal(agentRefusedPreview.refused_version, 1);
+  const waitingAfterRefusal = (await owner.call('github_issue_proposal_list', { matter: matterA })).waiting as Record<string, unknown>[];
+  assert.equal(waitingAfterRefusal[0]?.refused_version, 1);
   assert.deepEqual((await owner.call('github_issue_status', { matter: matterA })).issues, []);
+
+  // Even after the provider returns to normal, repeating approval of unchanged v1 (same or fresh request ID)
+  // is refused locally with zero additional provider requests; agents stay denied.
+  await mode('normal');
+  const observedAfterRefusal = await observed();
+  for (const repeatId of [refusedId, madeUp('refused-repeat-fresh')]) {
+    const repeat = await owner.call('github_issue_proposal_approve', {
+      proposal: wonProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: repeatId,
+    });
+    assert.equal(repeat.result, 'issue_refused');
+    assert.equal(repeat.version, 1);
+    assert.equal(repeat.refused_version, 1);
+  }
+  assert.equal((await mcp.call('github_issue_proposal_approve', {
+    proposal: wonProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+  })).result, 'not_allowed');
+  assert.deepEqual(await observed(), observedAfterRefusal);
+
+  // Saving an unchanged edit on a refused version is rejected; saving a changed version clears refused_version.
+  assert.equal((await owner.call('github_issue_proposal_edit', {
+    proposal: wonProposal, version: 1, title: String(afterRefusalPreview.title), body: String(afterRefusalPreview.body),
+  })).result, 'invalid_input');
+  assert.equal((await owner.call('github_issue_proposal_get', { proposal: wonProposal })).refused_version, 1);
+
   // Owner can edit the released proposal and retry with a fresh request ID; reusing refusedId with different inputs is rejected.
   assert.equal((await owner.call('github_issue_proposal_edit', { proposal: wonProposal, version: 1, title: 'Retried after refusal' })).version, 2);
+  assert.equal((await owner.call('github_issue_proposal_get', { proposal: wonProposal })).refused_version, null);
   assert.equal((await owner.call('github_issue_proposal_approve', {
     proposal: wonProposal, version: 2, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: refusedId,
   })).result, 'request_id_reused');
@@ -567,6 +606,27 @@ test('duplicate proposals, concurrent approvals, cross-proposal request ID reuse
   ]);
   assert.deepEqual(cross.map(({ result }) => result).sort(), ['issue_created', 'request_id_reused']);
   assert.equal((await observed()).created, 2);
+
+  // Temporary unavailability (issue_destination_unverified) does not mark the version refused;
+  // once GitHub is reachable again, the same unchanged version can be approved.
+  const tempProposal = String((await mcp.call('github_issue_propose', {
+    matter: matters.registration!, title: 'Registration reminder', body: 'Renew before due date.',
+  })).proposal);
+  await mode('unreadable_at_preflight');
+  assert.equal((await owner.call('github_issue_proposal_approve', {
+    proposal: tempProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+  })).result, 'issue_destination_unverified');
+  const afterTemp = await owner.call('github_issue_proposal_get', { proposal: tempProposal });
+  assert.equal(afterTemp.state, 'pending');
+  assert.equal(afterTemp.version, 1);
+  assert.equal(afterTemp.refused_version, null);
+  await mode('normal');
+  const approvedAfterTemp = await owner.call('github_issue_proposal_approve', {
+    proposal: tempProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+  });
+  assert.equal(approvedAfterTemp.result, 'issue_created');
+  assert.equal(approvedAfterTemp.version, 1);
+  assert.equal((await observed()).created, 3);
 });
 
 test('a lost provider response during proposal approval survives a real on-disk restart and recovers to one saved link', async (t) => {
@@ -608,9 +668,11 @@ test('a lost provider response during proposal approval survives a real on-disk 
     remoteBindings: false,
   });
   let matter: string;
+  let refusedMatter: string;
   try {
     const brief = await loadMadeUpBrief(proxy.env.DB, 'you');
     matter = brief.matters.lumber!;
+    refusedMatter = brief.matters.registration!;
   } finally {
     await proxy.dispose();
   }
@@ -648,6 +710,19 @@ test('a lost provider response during proposal approval survives a real on-disk 
   assert.equal((await bridge1.call('github_issue_link_status', { matter })).result, 'issue_in_progress');
   assert.equal((await bridge1.call('github_issue_proposal_edit', { proposal, version: 2, title: 'Blocked' })).result, 'not_pending');
   assert.equal((await owner1.call('github_issue_proposal_dismiss', { proposal })).result, 'not_pending');
+
+  // Also trigger a definitive provider refusal on a second proposal before stopping the Host.
+  const refusedProposed = await cli.call(namedArgs(agent.name, 'github_issue_propose', {
+    matter: refusedMatter, title: 'Restart refused task', body: 'Initial draft that GitHub refuses.', request_id: madeUp('restart-refused-prop'),
+  }));
+  assert.equal(refusedProposed.result, 'proposed');
+  const refusedProposal = String(refusedProposed.proposal);
+  await mode('refused');
+  const boot1Refused = await owner1.call('github_issue_proposal_approve', {
+    proposal: refusedProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: madeUp('boot1-refused'),
+  });
+  assert.equal(boot1Refused.result, 'issue_refused');
+  assert.equal(boot1Refused.refused_version, 1);
   await bridge1.close();
   await stopHost();
 
@@ -703,9 +778,39 @@ test('a lost provider response during proposal approval survives a real on-disk 
   assert.deepEqual(linkCli, await mcp2.call('github_issue_link_status', { matter }));
   assert.equal(linkCli.url, `https://github.com/${REPO}/issues/1`);
   assert.deepEqual(await owner2.call('matter_get', { matter }), baseline);
+
+  // Refused proposal version persists across the real on-disk Host restart and fresh owner session.
+  const refusedAfterRestart = await owner2.call('github_issue_proposal_get', { proposal: refusedProposal });
+  assert.equal(refusedAfterRestart.state, 'pending');
+  assert.equal(refusedAfterRestart.version, 1);
+  assert.equal(refusedAfterRestart.refused_version, 1);
+  assert.equal((await cli.call(namedArgs(agent.name, 'github_issue_proposal_get', { proposal: refusedProposal }))).refused_version, 1);
+  assert.equal((await mcp2.call('github_issue_proposal_get', { proposal: refusedProposal })).refused_version, 1);
+  const beforeRefusedRetry = await observed();
+  const blockedAfterRestart = await owner2.call('github_issue_proposal_approve', {
+    proposal: refusedProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: madeUp('boot2-refused-repeat'),
+  });
+  assert.equal(blockedAfterRestart.result, 'issue_refused');
+  assert.equal(blockedAfterRestart.version, 1);
+  assert.equal(blockedAfterRestart.refused_version, 1);
+  assert.equal((await cli.call(namedArgs(agent.name, 'github_issue_proposal_approve', {
+    proposal: refusedProposal, version: 1, repository: REPO, repository_id: REPO_ID, confirm: true,
+  }))).result, 'not_allowed');
+  assert.deepEqual(await observed(), beforeRefusedRetry);
+  // Editing and saving a changed version clears refused_version and permits explicit approval after restart.
+  assert.equal((await owner2.call('github_issue_proposal_edit', {
+    proposal: refusedProposal, version: 1, title: 'Restart refused task (revised)', body: 'Revised after restart.',
+  })).version, 2);
+  assert.equal((await owner2.call('github_issue_proposal_get', { proposal: refusedProposal })).refused_version, null);
+  const revisedApproved = await owner2.call('github_issue_proposal_approve', {
+    proposal: refusedProposal, version: 2, repository: REPO, repository_id: REPO_ID, confirm: true, request_id: madeUp('boot2-revised-approve'),
+  });
+  assert.equal(revisedApproved.result, 'issue_created');
+  assert.equal(revisedApproved.number, 2);
+
   const finalObserved = await observed();
-  assert.equal(finalObserved.created, 1);
-  assert.equal(finalObserved.requests.filter(({ operation }) => operation === 'Create').length, 1);
+  assert.equal(finalObserved.created, 2);
+  assert.equal(finalObserved.requests.filter(({ operation }) => operation === 'Create').length, 3);
   assert.doesNotMatch(JSON.stringify(finalObserved), new RegExp(privateNote));
 });
 
@@ -791,7 +896,7 @@ test('additive upgrade preserves representative existing issue rows and supports
   assert.deepEqual(sqlite.prepare('SELECT * FROM effects_github_comments ORDER BY matter, comment_id').all(), beforeComments);
   const afterUpgrades = sqlite.prepare("SELECT step, applied_at FROM store_upgrades WHERE part = 'effects' ORDER BY step").all();
   assert.deepEqual(afterUpgrades.slice(0, beforeUpgrades.length), beforeUpgrades);
-  assert.equal(afterUpgrades.length, beforeUpgrades.length + 1);
+  assert.equal(afterUpgrades.length, beforeUpgrades.length + 2);
 
   const door = openDoor({
     store, now: () => now,
@@ -826,6 +931,48 @@ test('additive upgrade preserves representative existing issue rows and supports
   const afterIssues = sqlite.prepare('SELECT * FROM effects_github_issues WHERE matter <> ? ORDER BY matter').all('freshmatter');
   assert.deepEqual(afterIssues, beforeIssues);
   close();
+
+  // Step 2b: Upgrade a store that already applied githubIssueProposalStep (with an existing pending proposal row)
+  // to add githubIssueProposalRefusalStep without disturbing the existing proposal.
+  const midFile = joinPath('mid-upgrade-proposals', 'mid.sqlite');
+  const refusalStepIndex = effectsTables.steps.indexOf(githubIssueProposalRefusalStep);
+  assert.equal(refusalStepIndex, proposalStepIndex + 1);
+  const midEffects = { ...effectsTables, steps: effectsTables.steps.slice(0, refusalStepIndex) };
+  let midSqlite: DatabaseSync | undefined = new DatabaseSync(midFile);
+  t.after(() => midSqlite?.close());
+  const midStore = await openStore(databaseFor(midSqlite), [storeTables, operationsTables, briefTables, linksTables, midEffects]);
+  assert.equal(await midStore.land([
+    ...newMatterWrites({
+      id: 'existingprop', title: 'Existing proposal matter', version: 1, kind: 'do', lane: 'work', next_action: '', owed_by: '',
+      summary: '', latest_update: '', timing: '', state: 'open', snoozed_until: null, main_action: 'reply',
+      notes: 'Private note', due: null, set_by_you: [],
+    }, 'you', now),
+    {
+      sql: `INSERT INTO effects_github_issue_proposals
+        (id, matter, who, repository, repository_id, title, body, version, state, made_at, changed_at)
+        VALUES (?, 'existingprop', ?, ?, ?, 'Pre-refusal proposal', 'Saved before refusal step.', 1, 'pending', ?, ?)`,
+      values: ['a'.repeat(32), 'agent:upgradeagent01', REPO, REPO_ID, at, at],
+    },
+  ]), 'landed');
+  const beforeMidUpgrades = midSqlite.prepare("SELECT step, applied_at FROM store_upgrades WHERE part = 'effects' ORDER BY step").all();
+  midSqlite.close();
+  midSqlite = new DatabaseSync(midFile);
+  const upgradedMidStore = await openStore(databaseFor(midSqlite), [storeTables, operationsTables, briefTables, linksTables, effectsTables]);
+  const afterMidUpgrades = midSqlite.prepare("SELECT step, applied_at FROM store_upgrades WHERE part = 'effects' ORDER BY step").all();
+  assert.deepEqual(afterMidUpgrades.slice(0, beforeMidUpgrades.length), beforeMidUpgrades);
+  assert.equal(afterMidUpgrades.length, beforeMidUpgrades.length + 1);
+  const upgradedMidDoor = openDoor({
+    store: upgradedMidStore, now: () => now,
+    operations: [...briefOperations, ...githubIssueOperations],
+    work: { ...briefWork(upgradedMidStore), ...githubIssueWork(upgradedMidStore, briefMatterEnds(upgradedMidStore), github) },
+  });
+  const preservedProp = (await upgradedMidDoor.run(owner, 'github_issue_proposal_get', { proposal: 'a'.repeat(32) })).answer;
+  assert.equal(preservedProp.result, 'proposal');
+  assert.equal(preservedProp.title, 'Pre-refusal proposal');
+  assert.equal(preservedProp.version, 1);
+  assert.equal(preservedProp.refused_version, null);
+  midSqlite.close();
+  midSqlite = undefined;
 
   // Step 3: Verify a completely fresh database applies all steps cleanly.
   const freshFile = joinPath('fresh-proposals', 'fresh.sqlite');

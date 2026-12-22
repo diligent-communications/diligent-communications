@@ -18,7 +18,7 @@ import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX }
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
 import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
-import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueProposalStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
+import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueProposalRefusalStep, githubIssueProposalStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 import { agentMailStep } from './agent-mail.ts';
 import { replyRecoveryRollbackStep, replyRecoveryStep } from './reply-recovery.ts';
 
@@ -144,6 +144,7 @@ export const effectsTables: Tables = {
       BEGIN SELECT RAISE(IGNORE); END`,
     replyRecoveryRollbackStep,
     githubIssueProposalStep,
+    githubIssueProposalRefusalStep,
   ],
 };
 
