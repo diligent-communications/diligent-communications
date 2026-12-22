@@ -215,6 +215,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'brief_history',
     'brief_matters',
     'brief_views',
+    'brief_waiting_followups',
     'connections_accounts',
     'connections_calendar',
     'connections_contacts',

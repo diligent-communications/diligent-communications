@@ -210,6 +210,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'matter_search',
     'matter_set_state',
     'matter_undo_done',
+    'matter_waiting_followup',
     'password_set',
     'person_add',
     'person_directory_prepare',

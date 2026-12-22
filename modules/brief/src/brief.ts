@@ -95,6 +95,11 @@ export const briefTables: Tables = {
       PRIMARY KEY (matter, done_version),
       CHECK ((state = 'snoozed') = (snoozed_until IS NOT NULL))
     ) STRICT`,
+    `CREATE TABLE brief_waiting_followups (
+      matter TEXT PRIMARY KEY,
+      person TEXT NOT NULL,
+      check_back TEXT NOT NULL CHECK (length(check_back) = 10)
+    ) STRICT`,
   ],
 };
 
@@ -117,6 +122,20 @@ const COLUMNS =
 
 type MatterRow = Omit<Matter, 'set_by_you'> & { set_by_you: string };
 type MatterSummary = Pick<Matter, 'id' | 'title' | 'state'>;
+type WaitingFollowup = { matter: string; person: string; check_back: string };
+
+async function waitingFollowups(store: Store, matters: readonly Matter[]) {
+  const waiting = matters.filter(({ state }) => state === 'waiting').map(({ id }) => id);
+  if (waiting.length === 0) return {};
+  const followups = await store.rows<WaitingFollowup>(
+    'SELECT matter, person, check_back FROM brief_waiting_followups WHERE matter IN (SELECT value FROM json_each(?))',
+    JSON.stringify(waiting),
+  );
+  const people = await peopleByIds(store, [...new Set(followups.map(({ person }) => person))]);
+  const names = new Map(people.map(({ id, name }) => [id, name]));
+  return Object.fromEntries(followups.map(({ matter, person, check_back }) =>
+    [matter, { person, name: names.get(person) ?? '', check_back }]));
+}
 
 async function matterSummaries(store: Store, ids: readonly string[]): Promise<Map<string, MatterSummary>> {
   if (ids.length === 0) return new Map();
@@ -274,6 +293,12 @@ function stateChange(matter: Matter, to: MatterState, until: string | null, who:
         sql: 'UPDATE brief_matters SET version = ?, state = ?, snoozed_until = ?, state_as_of = ? WHERE id = ? AND version = ?',
         values: [after.version, to, until, at, matter.id, matter.version],
       },
+      // An explicit return to Waiting starts a new follow-up. Exact Undo
+      // restores the prior disposition and keeps its follow-up.
+      ...(to === 'waiting' && !undoDone ? [{
+        sql: 'DELETE FROM brief_waiting_followups WHERE matter = ?',
+        values: [matter.id],
+      }] : []),
       historyWrite(matter.id, { at, who, what: undoDone ? `Undid Done. ${line}` : line }),
     ],
   };
@@ -380,6 +405,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       );
       const matters = shown.map(({ since: _since, field_values: _values, ...row }) => matterOf(row));
       const lines = await briefLines(store, shown);
+      const followups = show === 'waiting' ? await waitingFollowups(store, matters) : {};
       const fields = fieldsOf(counts!.fields);
       const values: Record<string, Record<string, string>> = {};
       for (const row of shown) {
@@ -401,6 +427,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
           lane,
           groups,
           lines,
+          ...(Object.keys(followups).length === 0 ? {} : { waiting_followups: followups }),
           fields,
           values,
           lanes: lanes.map((row) => row.lane),
@@ -416,6 +443,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return unknownMatter();
       }
       const { matter, fields, values } = found;
+      const followup = (await waitingFollowups(store, [matter]))[matter.id];
       const links = await linksOfMatter(store, matter.id);
       const own = await store.rows<HistoryLine>('SELECT at, who, what FROM brief_history WHERE matter = ? ORDER BY id', matter.id);
       const onProjects = (await reads.projectHistory?.(matter.id)) ?? [];
@@ -447,7 +475,8 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         .filter((link) => link.kind === 'person' && link.state !== 'removed')
         .map(({ id, person, state }) => ({ link: id, person, state }));
       return {
-        answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values },
+        answer: { result: 'matter', description: `The matter "${matter.title}".`, matter, messages, people, history, fields, values,
+          ...(followup === undefined ? {} : { waiting_followup: followup }) },
         ...(calls.size === 0 ? {} : { finalCheck: stillReturnableCalls(calls) }),
       };
     },
@@ -648,6 +677,49 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         };
       }
       return stateChange(matter, to, until, whoOf(caller)!, now);
+    },
+
+    async matter_waiting_followup({ caller, input, now }) {
+      const { person, check_back } = input;
+      if (!isId(person) || !isDate(check_back)) return invalid('Choose a saved person and a calendar date.');
+      const matter = await matterById(store, String(input.matter));
+      if (matter === undefined) return unknownMatter();
+      if (matter.version !== input.version) return dispositionChanged(matter);
+      const on = `matter:${matter.id}`;
+      if (matter.state === 'done' || matter.state === 'dismissed') {
+        return { on, answer: { result: 'closed_matter', description: 'Reopen this matter before setting a Waiting follow-up.' }, writes: [stillAt(matter)] };
+      }
+      const [saved] = await peopleByIds(store, [person]);
+      if (saved === undefined) {
+        return { on, answer: { result: 'unknown_person', description: 'That saved person could not be found.' }, writes: [stillAt(matter)] };
+      }
+      const [current] = await store.rows<WaitingFollowup>(
+        'SELECT matter, person, check_back FROM brief_waiting_followups WHERE matter = ?', matter.id,
+      );
+      const followup = { person, name: saved.name, check_back };
+      if (matter.state === 'waiting' && current?.person === person && current.check_back === check_back) {
+        return { on, answer: { result: 'already_so', description: 'This Waiting follow-up is already saved.', matter, waiting_followup: followup }, writes: [stillAt(matter)] };
+      }
+      const after = { ...matter, state: 'waiting', version: matter.version + 1, snoozed_until: null };
+      const at = now.toISOString();
+      return {
+        on,
+        answer: { result: 'changed', description: 'The Waiting follow-up was saved.', matter: after, waiting_followup: followup },
+        writes: [
+          stillAt(matter),
+          {
+            sql: `UPDATE brief_matters SET version = ?, state_as_of = CASE WHEN state = 'waiting' THEN state_as_of ELSE ? END,
+              state = 'waiting', snoozed_until = NULL WHERE id = ? AND version = ?`,
+            values: [after.version, at, matter.id, matter.version],
+          },
+          {
+            sql: `INSERT INTO brief_waiting_followups (matter, person, check_back) VALUES (?, ?, ?)
+              ON CONFLICT (matter) DO UPDATE SET person = excluded.person, check_back = excluded.check_back`,
+            values: [matter.id, person, check_back],
+          },
+          historyWrite(matter.id, { at, who: whoOf(caller)!, what: `Waiting follow-up set for ${check_back}.` }),
+        ],
+      };
     },
 
     async matter_done({ caller, input, now }) {

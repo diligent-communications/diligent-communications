@@ -105,6 +105,14 @@ test('Waiting and due date survive an actual local Host restart and reopen retur
   assert.equal((waited.matter as { state: string; due: string | null }).state, 'waiting');
   assert.equal((waited.matter as { due: string | null }).due, seeded.due);
 
+  const contact = await second.call('person_add', { name: 'Fictional follow-up contact' });
+  assert.equal(contact.result, 'added');
+  const followup = await second.call('matter_waiting_followup', {
+    matter: seeded.id, version: (waited.matter as { version: number }).version,
+    person: (contact.person as { id: string }).id, check_back: '2001-03-02',
+  });
+  assert.equal(followup.result, 'changed');
+
   const waitingBeforeRestart = await second.call('brief_list', { show: 'waiting' });
   const activeBeforeRestart = await second.call('brief_list');
   const waitingGroupsBefore = waitingBeforeRestart.groups as { matters: { id: string; due: string | null }[] }[];
@@ -133,6 +141,8 @@ test('Waiting and due date survive an actual local Host restart and reopen retur
   assert.equal(gotAfterRestart.result, 'matter');
   assert.equal((gotAfterRestart.matter as { state: string; due: string | null }).state, 'waiting');
   assert.equal((gotAfterRestart.matter as { due: string | null }).due, seeded.due);
+  assert.deepEqual(gotAfterRestart.waiting_followup, followup.waiting_followup);
+  assert.deepEqual(waitingAfterRestart.waiting_followups, waitingBeforeRestart.waiting_followups);
 
   // Reopen explicitly and prove it returns with the same due date and one correct history transition.
   const reopened = await third.call('matter_set_state', { matter: seeded.id, to: 'open' });
@@ -149,6 +159,8 @@ test('Waiting and due date survive an actual local Host restart and reopen retur
   const reopenLines = history.filter((line) => line.what === 'Back on the Brief.');
   assert.equal(waitingLines.length, 1);
   assert.equal(reopenLines.length, 1);
+  assert.equal(history.filter((line) => line.what === 'Waiting follow-up set for 2001-03-02.').length, 1);
+  assert.equal(gotAfterReopen.waiting_followup, undefined);
   // Newest first: reopen is the latest transition.
   assert.equal(history[0]?.what, 'Back on the Brief.');
   assert.equal(history[0]?.who, 'you');

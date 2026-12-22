@@ -598,6 +598,15 @@ export async function openPage(options: {
         windowListeners.push({ type, listener });
       }
     },
+    removeEventListener: (type: string, listener: (event?: unknown) => unknown) => {
+      if (type === 'hashchange') {
+        const index = hashListeners.indexOf(listener);
+        if (index !== -1) hashListeners.splice(index, 1);
+      } else {
+        const index = windowListeners.findIndex((entry) => entry.type === type && entry.listener === listener);
+        if (index !== -1) windowListeners.splice(index, 1);
+      }
+    },
     ...(options.media === undefined
       ? {}
       : {

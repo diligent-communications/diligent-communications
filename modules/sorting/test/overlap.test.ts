@@ -1719,6 +1719,10 @@ const PROBES: readonly Probe[] = [
     changes: false,
   },
   { operation: 'matter_set_state', input: (it) => ({ matter: it.fence, to: 'waiting' }), result: 'changed', changes: false },
+  { operation: 'matter_waiting_followup', input: async (it) => ({
+    matter: it.fence, person: it.person, check_back: '2099-01-16',
+    version: ((await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter).version,
+  }), result: 'changed', changes: false },
   { operation: 'matter_done', input: async (it) => ({ matter: it.fence,
     version: ((await run(it.setup.door, you, 'matter_get', { matter: it.fence })).matter as Matter).version }), result: 'changed', changes: false },
   { operation: 'matter_undo_done', input: async (it) => ({ matter: it.fence,

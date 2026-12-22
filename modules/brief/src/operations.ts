@@ -150,6 +150,28 @@ export const briefOperations: readonly Operation[] = [
     },
   },
   {
+    name: 'matter_waiting_followup',
+    part: 'brief',
+    meaning: 'Mark a matter Waiting for a saved person with a check-back date, or change its current follow-up. The due date stays separate.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      matter: matterInput,
+      version: versionOf('matter', true, MAX_DONE_VERSION),
+      person: { kind: 'text', meaning: 'The selected saved person ID.', required: true, max: 64 },
+      check_back: { kind: 'text', meaning: 'The local calendar date to mark the follow-up due, as YYYY-MM-DD.', required: true, min: 10, max: 10 },
+    },
+    results: {
+      changed: 'The Waiting follow-up was saved.',
+      already_so: 'This Waiting follow-up is already saved.',
+      changed_since: 'The matter changed first. Read it again.',
+      unknown_matter: unknownMatter,
+      unknown_person: 'That saved person could not be found.',
+      closed_matter: 'Reopen this matter before setting a Waiting follow-up.',
+    },
+  },
+  {
     name: 'matter_done',
     part: 'brief',
     meaning: 'Mark the version of a matter you read Done. Only a change returns a done_version for matter_undo_done.',

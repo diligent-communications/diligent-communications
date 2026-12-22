@@ -139,3 +139,38 @@ test('Restore from History uses the displayed version, preserves a newer decisio
   const stillWaiting = listed(await reloaded.call('brief_list', { show: 'waiting' })).find(({ id }) => id === done!.id);
   assert.equal(stillWaiting?.due, '2099-01-15');
 });
+
+test('a named check-back stays in Waiting, preserves Due and survives an exact replay and Done undo', async (t) => {
+  const it = await startBriefInstall();
+  t.after(() => it.close());
+  const matter = it.brief.matters.deposit!;
+  const before = (await it.onScreen.call('matter_get', { matter })).matter as Matter;
+  const due = await it.onScreen.call('matter_edit', { matter, version: before.version, due: '2099-01-15' });
+  const version = (due.matter as Matter).version;
+  const person = it.brief.people.halvik;
+  const payload = { matter, person, check_back: '2001-03-02', version, request_id: crypto.randomUUID() };
+  assert.equal((await it.reader.call('matter_waiting_followup', payload)).result, 'not_allowed');
+  assert.equal((await it.onScreen.call('matter_waiting_followup', { ...payload, request_id: crypto.randomUUID(), version: before.version })).result, 'changed_since');
+  assert.equal((await it.onScreen.call('matter_waiting_followup', { ...payload, request_id: crypto.randomUUID(), check_back: '2026-02-30' })).result, 'invalid_input');
+  const saved = await it.onScreen.call('matter_waiting_followup', payload);
+  assert.equal(saved.result, 'changed');
+  assert.deepEqual(await it.onScreen.call('matter_waiting_followup', payload), saved);
+  assert.deepEqual(saved.waiting_followup, { person, name: 'Teodor Halvik', check_back: '2001-03-02' });
+  const after = saved.matter as Matter;
+  assert.equal(after.state, 'waiting');
+  assert.equal(after.due, '2099-01-15');
+  assert.equal(after.snoozed_until, null);
+  const waiting = await it.reader.call('brief_list', { show: 'waiting' });
+  assert.ok(listed(waiting).some(({ id }) => id === matter));
+  assert.deepEqual((waiting.waiting_followups as Record<string, unknown>)[matter], saved.waiting_followup);
+  assert.ok(!listed(await it.reader.call('brief_list')).some(({ id }) => id === matter));
+  const history = async () => await it.reader.call('matter_get', { matter });
+  assert.equal(((await history()).history as HistoryLine[]).filter(({ what }) => what === 'Waiting follow-up set for 2001-03-02.').length, 1);
+  const done = await it.onScreen.call('matter_done', { matter, version: after.version });
+  assert.equal((await history()).waiting_followup, undefined);
+  assert.equal((await it.onScreen.call('matter_undo_done', { matter, done_version: done.done_version })).result, 'changed');
+  assert.deepEqual((await history()).waiting_followup, saved.waiting_followup);
+  await it.onScreen.call('matter_set_state', { matter, to: 'open' });
+  await it.onScreen.call('matter_set_state', { matter, to: 'waiting' });
+  assert.equal((await history()).waiting_followup, undefined, 'an ordinary new Waiting cycle does not reuse an old check-back');
+});

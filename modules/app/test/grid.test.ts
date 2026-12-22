@@ -14,6 +14,7 @@ type Words = {
   id: string;
   title: string;
   next: string;
+  followup?: string;
   person: string;
   personName: string;
   proposed: boolean;
@@ -30,7 +31,7 @@ type Words = {
 };
 type Line = { since: string; from: { kind: string; account: string } | null; person: { id: string; name: string; state: string; more: number } | null };
 type Field = { id: string; version: number; name: string; type: string; choices: { id: string; name: string }[]; archived: boolean };
-type Seen = { now?: Date; labels?: Map<string, string>; lineLabels?: Map<string, string>; mailboxAddresses?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>>; calendar?: Map<string, string> };
+type Seen = { now?: Date; labels?: Map<string, string>; lineLabels?: Map<string, string>; mailboxAddresses?: Map<string, string>; fields?: Field[]; values?: Record<string, Record<string, string>>; calendar?: Map<string, string>; waitingFollowups?: Record<string, { person: string; name: string; check_back: string }> };
 type Column = { key: string; title: string; type: string; width: number; sortable?: boolean; required?: boolean; binding: { mode: string; summary: string } };
 type View = { columns: { key: string; width?: number; pin?: string; hidden?: boolean }[]; sort: unknown[]; group: string };
 
@@ -583,11 +584,22 @@ test('the filter narrows only what brief_list returned, and the count beside it 
 test('markup in what an operation returns is kept as words, for the cells to set as text', () => {
   const words = script.rowWords(matter('h1', { title: '<b>Not bold</b>', next_action: '<i>x</i>', owed_by: '<u>Kestrel & Sons</u>', lane: 'work', timing: '<img>' }));
   assert.deepEqual([words.title, words.next, words.owes, words.timing], ['<b>Not bold</b>', '<i>x</i>', 'waiting on <u>Kestrel & Sons</u>', '<img>']);
+  const waiting = script.rowWords(
+    matter('h2', { state: 'waiting', next_action: '<i>Call back</i>', lane: 'work' }),
+    null,
+    { now: NOW, waitingFollowups: { h2: { person: 'p1', name: '<script>x</script>', check_back: '2026-11-30' } } },
+  );
+  const checkBackDay = new Date(2026, 10, 30).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  assert.equal(waiting.followup, `Check-back ${checkBackDay} · <script>x</script>`);
+  assert.equal(waiting.next, '<i>Call back</i>');
+  assert.equal(waiting.narrow, `Check-back ${checkBackDay} · <script>x</script> · Work`);
   // Every word in a cell is set with `text:`, which sets textContent.
   const cells = source.slice(source.indexOf('function rowNodes('), source.indexOf('function gridRow('));
-  for (const word of ['words.title', 'words.next', 'words.narrow', 'words.person', 'words.wait', 'words.lane', 'words.timing', 'words.owes']) {
+  assert.ok(cells.includes("const followupAndAction = [words.followup, words.next].filter(Boolean).join(' · ');"), 'words.followup and words.next combine into followupAndAction');
+  for (const word of ['words.title', 'followupAndAction', 'words.narrow', 'words.person', 'words.wait', 'words.lane', 'words.timing', 'words.owes']) {
     assert.ok(cells.includes(`text: ${word} `) || cells.includes(`text: ${word})`) || cells.includes(`text: ${word} }`), `${word} is set as text`);
   }
+  assert.ok(source.includes("el('p', { text: checkBackWords(got.waiting_followup) })"), 'matter check-back line is set as text');
   assert.ok(source.includes("if (name === 'text') {\n      node.textContent = value;"));
 });
 
