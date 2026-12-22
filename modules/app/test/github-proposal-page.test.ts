@@ -11,7 +11,9 @@ import { isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import { madeUpBrief, loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { BRIDGE_COMMAND, run as runCli } from '../../cli/src/diligent.ts';
+import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueProposalStep } from '../../effects/src/github-issues.ts';
+import { replyRecoveryPrivacyStep } from '../../effects/src/reply-recovery.ts';
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { fictionalGitHubBindings } from '../../host/test/helpers/github-entry.ts';
@@ -248,8 +250,10 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
     await proveClosed(origin);
   }
 
-  // Seed a pre-proposal on-disk store (without githubIssueProposalStep) containing Brief matters
-  // and an already-linked issue receipt on deposit, then let the normal Host upgrade it additively.
+  // Seed a pre-proposal on-disk store at the exact prior 122-step Host baseline
+  // (including replyRecoveryPrivacyStep at effects:28 and both privacy triggers)
+  // containing Brief matters and an already-linked issue receipt on deposit,
+  // then let the normal Host upgrade it additively (applying effects:29 and 30).
   await remote('remote issue 25 Existing porch deposit issue');
   const { getPlatformProxy } = await import('wrangler');
   const seedProxy = await getPlatformProxy<{ DB: Database }>({
@@ -260,10 +264,21 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
   });
   let matters: ReturnType<typeof madeUpBrief>['matters'];
   try {
+    const releasedEffects = [...effectsTables.steps.slice(0, 27), replyRecoveryPrivacyStep];
     const preProposalParts = PART_TABLES.map((part) => part.part === 'effects'
-      ? { ...part, steps: part.steps.slice(0, part.steps.indexOf(githubIssueProposalStep)) }
+      ? { ...part, steps: releasedEffects }
       : part);
+    assert.equal(preProposalParts.reduce((sum, part) => sum + part.steps.length, 0), 122);
+    assert.equal(PART_TABLES.find((part) => part.part === 'effects')!.steps.indexOf(githubIssueProposalStep), 28);
     const preStore = await openStore(seedProxy.env.DB as unknown as D1Database, preProposalParts);
+    const triggers = (await seedProxy.env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('effects_reply_recovery_disconnect', 'effects_reply_recovery_reset') ORDER BY name",
+    ).all<{ name: string }>()).results.map((row) => row.name);
+    assert.deepEqual(triggers, ['effects_reply_recovery_disconnect', 'effects_reply_recovery_reset']);
+    assert.equal(
+      (await seedProxy.env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effects_github_issue_proposals'").all()).results.length,
+      0,
+    );
     const brief = madeUpBrief('you', new Date());
     assert.equal(await preStore.land(brief.writes), 'landed');
     matters = brief.matters;

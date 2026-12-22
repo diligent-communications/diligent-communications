@@ -143,6 +143,10 @@ export const effectsTables: Tables = {
       WHEN OLD.transport = 'copy' AND NEW.withdrawing_at IS NOT NULL
       BEGIN SELECT RAISE(IGNORE); END`,
     replyRecoveryRollbackStep,
+    // The Host assembly in `modules/host/src/parts.ts` inserts the Host-only
+    // `replyRecoveryPrivacyStep` immediately after `replyRecoveryRollbackStep`
+    // at `effects:28`. Steps appended below land at `effects:29+` on the Host
+    // while standalone `effectsTables` stays free of Access/Connections tables.
     githubIssueProposalStep,
     githubIssueProposalRefusalStep,
   ],

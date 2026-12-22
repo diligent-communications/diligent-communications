@@ -17,7 +17,7 @@ import { draftsWork } from '../../effects/src/drafts.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
-import { replyRecoveryPrivacyStep } from '../../effects/src/reply-recovery.ts';
+import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
 import { smsWork } from '../../effects/src/sms.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
@@ -45,9 +45,23 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import type { KeptAnswerCheck, Work } from '../../../contracts/operation.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 
+// The released Host recorded `replyRecoveryPrivacyStep` at `effects:28`,
+// immediately after `replyRecoveryRollbackStep` (`effects:27`). Keep that
+// Host-only step pinned at `effects:28` so subsequent `effectsTables` steps
+// (such as GitHub issue proposals at `effects:29` and refusal persistence at
+// `effects:30`) land afterward without shifting released ledger identities,
+// while standalone `effectsTables` keeps no Access or Connections dependency.
+const HOST_EFFECTS_PRIVACY_INDEX = effectsTables.steps.indexOf(replyRecoveryRollbackStep) + 1;
+if (HOST_EFFECTS_PRIVACY_INDEX !== 27) {
+  throw new Error(`Expected replyRecoveryRollbackStep at effects:27, found index ${HOST_EFFECTS_PRIVACY_INDEX - 1}.`);
+}
 const assembledEffectsTables: Tables = {
   ...effectsTables,
-  steps: [...effectsTables.steps, replyRecoveryPrivacyStep],
+  steps: [
+    ...effectsTables.steps.slice(0, HOST_EFFECTS_PRIVACY_INDEX),
+    replyRecoveryPrivacyStep,
+    ...effectsTables.steps.slice(HOST_EFFECTS_PRIVACY_INDEX),
+  ],
 };
 
 export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, accessTables, briefTables, linksTables, peopleTables, sourcesTables, sortingTables, connectionsTables, assembledEffectsTables, plansTables, projectLinksTables, attachmentPermissionTables];
