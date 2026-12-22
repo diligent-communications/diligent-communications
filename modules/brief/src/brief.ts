@@ -948,13 +948,16 @@ export async function sortedMatter(store: Store, sorted: Sorted, who: Who, at: D
 // matter's ID and title, any number of them in one query, and a write that
 // clashes unless the matter is still there. Links reads no other part.
 export function briefMatterEnds(store: Store): {
-  matter(id: string): Promise<{ id: string; title: string } | undefined>;
+  matter(id: string): Promise<{ id: string; title: string; kind: MatterKind; due: string | null } | undefined>;
   matters(ids: readonly string[]): Promise<{ id: string; title: string }[]>;
   stillMatter(id: string): Write;
 } {
   return {
     async matter(id) {
-      const [found] = await store.rows<{ id: string; title: string }>('SELECT id, title FROM brief_matters WHERE id = ?', id);
+      const [found] = await store.rows<{ id: string; title: string; kind: MatterKind; due: string | null }>(
+        'SELECT id, title, kind, due FROM brief_matters WHERE id = ?',
+        id,
+      );
       return found;
     },
     async matters(ids) {

@@ -185,6 +185,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'github_issue_propose',
     'github_issue_read',
     'github_issue_status',
+    'github_issue_submit',
     'github_issue_update',
     'goal_close',
     'goal_create',

@@ -7778,6 +7778,111 @@ test('leaving the selected matter clears its GitHub confirmation and discards a 
   });
 });
 
+test('a handled matter keeps its saved GitHub issue visible and actionable in ordinary detail at desktop and phone widths without reopening', async () => {
+  const own = await startBriefInstall();
+  try {
+    const id = own.brief.matters.lumber!;
+    const repository = 'example-org/private-tasks';
+    const repoId = 994;
+    const issueId = 'I_handled_1';
+    const issueUrl = `https://github.com/${repository}/issues/1`;
+    const issueTitle = 'Confirm decking delivery timing';
+    const issueDescription = `Confirm delivery window.\n\nComms matter: ${own.install.origin}/#/matter/${id}`;
+
+    for (const { label, wide, width } of [
+      { label: 'desktop', wide: true, width: 1440 },
+      { label: 'phone', wide: false, width: 390 },
+    ] as const) {
+      assert.equal((await own.atCommandLine.call('matter_set_state', { matter: id, to: 'open' })).result !== 'unknown_matter', true);
+      await withPage(`#/matter/${id}`, { wide, on: own, window: { innerWidth: width } }, async (page) => {
+        const box = q(page, wide ? '[data-panel-matter]' : '[data-matter]');
+        const dialog = q(page, '[id="github-issue"]');
+        const sync = q(page, '[data-github-sync]');
+        page.rewrite('github_issue_status', () => ({
+          result: 'issue_status',
+          destination: { repository, id: repoId },
+          can_create: false,
+          issues: [{ matter: id, repository, repository_id: repoId, number: 1 }],
+        }), { times: 20 });
+        page.rewrite('github_issue_lookup', () => ({
+          result: 'issue_found',
+          issue_id: issueId,
+          number: 1,
+          repository,
+          repository_id: repoId,
+          title: issueTitle,
+          url: issueUrl,
+        }), { when: (input) => input.matter === id, times: 1 });
+        page.rewrite('github_issue_read', () => ({
+          result: 'issue_read',
+          matter: id,
+          issue_id: issueId,
+          number: 1,
+          repository,
+          repository_id: repoId,
+          state: 'open',
+          close_reason: null,
+          details: { title: issueTitle, description: issueDescription },
+          can_sync: false,
+          comments_fresh: true,
+          comments: [],
+        }), { when: (input) => input.matter === id, times: 1 });
+
+        await page.until(() => box.getAttribute('data-shows') === id && box.querySelector('.state-row .brief-done') !== null, `${label} open detail`);
+        assert.notEqual(box.querySelector('[data-more-anchor]'), null, `${label} open detail has More`);
+        assert.equal(box.querySelector('[data-matter-issue]'), null, `${label} open detail uses More rather than handled issue button`);
+
+        // Mark Done from ordinary Brief detail.
+        await box.querySelector('.state-row .brief-done')!.fire('click');
+        await page.until(() => box.querySelector('[data-reopen]') !== null && box.querySelector('[data-matter-issue]') !== null, `${label} handled detail shows Reopen and GitHub issue`);
+        const buttons = box.querySelectorAll('.state-row button');
+        assert.equal(buttons[0]?.hasAttribute('data-reopen'), true, `${label} Reopen stays first control in state row`);
+        assert.equal(buttons[1]?.getAttribute('aria-label'), 'GitHub issue #1', `${label} saved issue stays visible beside Reopen`);
+        assert.equal(buttons[1]?.textContent, 'GitHub issue #1');
+        assert.equal(box.querySelector('[data-more-anchor]'), null, `${label} More stays hidden for handled matter`);
+        if (!wide) {
+          assert.equal(q(page, '[data-matter-back]').getAttribute('href'), '#/');
+        }
+
+        const doneBefore = (await own.onScreen.call('matter_get', { matter: id })).matter as Matter;
+        assert.equal(doneBefore.state, 'done');
+        const writesBefore = page.requests.filter(({ operation }) => operation === 'matter_set_state' || operation === 'matter_edit').length;
+
+        // Open the saved GitHub issue directly from handled ordinary detail and verify it never mutates or reopens the matter.
+        await buttons[1]!.fire('click');
+        await page.until(
+          () => dialog.open && page.document.querySelector('[data-github-status] a')?.getAttribute('href') === issueUrl && sync.textContent.includes(issueTitle),
+          `${label} verified issue dialog`,
+        );
+        assert.ok(sync.textContent.includes(issueDescription), `${label} issue dialog shows description and matter reference`);
+        await q(page, '[data-github-close]').fire('click');
+        assert.equal(dialog.open, false);
+
+        const doneAfter = (await own.onScreen.call('matter_get', { matter: id })).matter as Matter;
+        assert.equal(doneAfter.state, 'done', `${label} reading the issue does not reopen the matter`);
+        assert.equal(doneAfter.version, doneBefore.version, `${label} reading the issue does not mutate the matter`);
+        assert.equal(page.requests.filter(({ operation }) => operation === 'matter_set_state' || operation === 'matter_edit').length, writesBefore);
+
+        // Existing attachment verification still refuses an unverified issue without reopening.
+        page.rewrite('github_issue_lookup', () => ({ result: 'issue_unverified', description: 'Fixture refusal.' }), { when: (input) => input.matter === id });
+        await box.querySelector('[data-matter-issue]')!.fire('click');
+        await page.until(() => q(page, '[data-github-status]').textContent.includes('could not verify'), `${label} unverified refusal`);
+        assert.equal(q(page, '[data-github-status]').querySelector('a'), null);
+        await q(page, '[data-github-close]').fire('click');
+        assert.equal(((await own.onScreen.call('matter_get', { matter: id })).matter as Matter).version, doneBefore.version);
+
+        // Reopen still works from the handled matter detail.
+        await box.querySelector('[data-reopen]')!.fire('click');
+        await page.until(() => box.querySelector('.state-row .brief-done') !== null && box.querySelector('[data-more-anchor]') !== null, `${label} Reopen restores open detail`);
+        assert.equal(((await own.onScreen.call('matter_get', { matter: id })).matter as Matter).state, 'open');
+        await page.idle();
+      });
+    }
+  } finally {
+    await own.close();
+  }
+});
+
 for (const [how, end] of [
   [
     'the person signs out',

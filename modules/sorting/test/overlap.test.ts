@@ -144,6 +144,8 @@ async function setUp(mails: readonly PretendMail[]): Promise<Setup> {
     destination: githubDestination,
     canCreate: true,
     canWrite: true,
+    directAgentIds: new Set(),
+    workspaceOrigin: null,
     repository: async () => githubRepository,
     create: async () => ({ kind: 'created', issue: {
       id: 'I_synthetic', number: 1, title: 'Synthetic issue title', url: 'https://github.com/example-org/private-tasks/issues/1', repository: githubRepository,
@@ -2047,6 +2049,11 @@ const PROBES: readonly Probe[] = [
       return { proposal: proposed.proposal, version: 1, repository: githubDestination.repository, repository_id: githubDestination.id, confirm: true };
     },
     result: 'issue_created', changes: false,
+  },
+  {
+    operation: 'github_issue_submit',
+    input: ({ stone }) => ({ matter: stone, action: 'follow_up', confirm: true }),
+    result: 'not_allowed', changes: false,
   },
   {
     operation: 'event_dismiss',

@@ -5570,15 +5570,26 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       sources.states.delete(link);
     }
   }
-  const [agents, others, people] = await Promise.all([
+  const shown = pageState(matter, new Date());
+  const [agents, others, people, issueStatus] = await Promise.all([
     agentNamesFor(got.history.map((line) => line.who), view.agents, loadAgents),
     otherMatters(matter.id),
     Promise.all(got.people.map(async (link) => ({ ...link, found: await call('person_get', { person: link.person }) }))),
+    shown.main === 'reopen' ? call('github_issue_status', { matter: matter.id }) : null,
   ]);
-  if (!latest(token) || route !== location.hash || olderDisposition(matter) || olderObservation(matter)) {
+  if (!latest(token) || route !== location.hash || olderDisposition(matter) || olderObservation(matter) ||
+      (issueStatus !== null && endedAnswer(issueStatus))) {
     return;
   }
   view.agents = agents;
+  const foundIssue = issueStatus?.result === 'issue_status' && Array.isArray(issueStatus.issues)
+    ? issueStatus.issues.find((one) => one?.matter === matter.id)
+    : undefined;
+  if (issueStatus?.result === 'issue_status') {
+    if (foundIssue !== undefined) view.github.set(matter.id, foundIssue);
+    else view.github.delete(matter.id);
+  }
+  const handledIssue = shown.main === 'reopen' ? (foundIssue ?? view.github.get(matter.id)) : undefined;
 
   const draftKey = (field) => `${matter.id}:${field}`;
   // Read focus after the asynchronous loads, just before replacing this
@@ -5594,7 +5605,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   const formKey = form?.getAttribute('data-draft-key');
   const editKey = sameDetail ? active.getAttribute('data-edit-key') : null;
   const closingMore = sameMatter && stateRefresh && active?.closest('[id="more"]')?.matches(':popover-open');
-  let actionFocus = sameDetail && stateRefresh ? active.closest('[data-more-anchor], .brief-done, [data-reopen]') : null;
+  let actionFocus = sameDetail && stateRefresh ? active.closest('[data-more-anchor], .brief-done, [data-reopen], [data-matter-issue]') : null;
   if (closingMore) {
     // Closing More sends focus back to its anchor, which this draw replaces.
     actionFocus = box.querySelector('[data-more-anchor="on"]');
@@ -5698,10 +5709,19 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
   }
 
   const later = MAIN_ACTION_LATER[params.get('from') ?? ''];
-  const shown = pageState(matter, new Date());
   const more = shown.main === 'reopen' ? null : el('button', { type: 'button', class: 'button button-icon', 'aria-label': 'More for this matter', 'aria-haspopup': 'true', 'data-more-anchor': 'off' }, icon('more'));
   more?.addEventListener('click', () => openMore(matter, more));
   if (more) registerMatterAction(more, matter);
+  const matterIssue = Number.isSafeInteger(handledIssue?.number) && handledIssue.number > 0
+    ? el('button', {
+      type: 'button',
+      class: 'button matter-issue',
+      'data-matter-issue': '',
+      'aria-label': `GitHub issue #${handledIssue.number}`,
+      text: `GitHub issue #${handledIssue.number}`,
+      onclick: () => void openGitHubIssue(matter),
+    })
+    : null;
   const restoring = briefListMode(params) === 'history';
   const reopen = shown.main === 'reopen' ? el('button', { type: 'button', class: 'button', 'data-reopen': '', 'data-reopen-for': matter.id,
     ...(restoring ? { 'data-restore': '' } : {}), 'aria-label': restoring ? 'Restore' : 'Reopen', onclick: () => void reopenMatter() }) : null;
@@ -5712,7 +5732,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     el('span', { class: `badge badge-${shown.kind}`, text: shown.badge }),
     // Done here is the Brief's own Done, with its notice and Undo.
     reopen ?? doneButton(matter),
-    more,
+    more ?? matterIssue,
   );
 
   const title = editField({
@@ -5946,6 +5966,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
       : editKey ? box.querySelector(`[data-edit-key="${editKey}"]`) : null;
     if (actionFocus) {
       if (actionFocus.hasAttribute('data-more-anchor')) control = box.querySelector('[data-more-anchor]');
+      else if (actionFocus.hasAttribute('data-matter-issue')) control = box.querySelector('[data-matter-issue]');
       control ??= box.querySelector('.brief-done') ?? box.querySelector('[data-reopen]');
     }
     if (visibleControl(control)) {

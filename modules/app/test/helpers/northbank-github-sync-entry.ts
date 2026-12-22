@@ -15,8 +15,11 @@ export default {
       if (app !== undefined || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) return new Response(null, { status: 400 });
       const provider = new URL('/__test/github/provider', origin);
       const gmail = await openNorthbankMail();
-      const github = githubIssues(fictionalGitHubBindings, (outbound) => sendHere(new Request(provider, outbound)));
-      app = program(gmailReader, pretendGoogle({ gmail }), undefined, () => github);
+      app = program(gmailReader, pretendGoogle({ gmail }), undefined, (currentEnv) => githubIssues({
+        ...fictionalGitHubBindings,
+        ...(currentEnv.GITHUB_ISSUE_DIRECT_AGENT_IDS === undefined ? {} : { GITHUB_ISSUE_DIRECT_AGENT_IDS: currentEnv.GITHUB_ISSUE_DIRECT_AGENT_IDS }),
+        ...(currentEnv.GITHUB_ISSUE_WORKSPACE_ORIGIN === undefined ? {} : { GITHUB_ISSUE_WORKSPACE_ORIGIN: currentEnv.GITHUB_ISSUE_WORKSPACE_ORIGIN }),
+      }, (outbound) => sendHere(new Request(provider, outbound))));
       return new Response(null, { status: 204 });
     }
     if (app === undefined) return new Response(null, { status: 503 });

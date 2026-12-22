@@ -34,6 +34,8 @@ export type GitHubIssues = {
   destination: Destination;
   canCreate: boolean;
   canWrite: boolean;
+  directAgentIds: ReadonlySet<string>;
+  workspaceOrigin: string | null;
   repository(): Promise<GitHubRepository | null>;
   create(repository: GitHubRepository, title: string, body: string): Promise<Creation>;
   issue(repository: GitHubRepository, number: number): Promise<GitHubIssue | null>;
@@ -58,10 +60,48 @@ export type GitHubIssues = {
 
 export type GitHubIssueBindings = {
   GITHUB_ISSUE_CREATION_ENABLED?: string;
+  GITHUB_ISSUE_DIRECT_AGENT_IDS?: string;
+  GITHUB_ISSUE_WORKSPACE_ORIGIN?: string;
   GITHUB_ISSUE_REPOSITORY?: string;
   GITHUB_ISSUE_REPOSITORY_ID?: string;
   GITHUB_ISSUE_TOKEN?: string;
 };
+
+const AGENT_ID = /^[0-9a-f]{16}$/;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+// Parses the owner-controlled private deployment binding naming durable agent
+// IDs permitted to submit one Brief matter directly as a GitHub issue. Fails
+// closed to an empty set if omitted, blank, or containing any malformed entry.
+export function directGitHubIssueAgentIds(raw: unknown): ReadonlySet<string> {
+  if (typeof raw !== 'string') return new Set();
+  const trimmed = raw.trim();
+  if (trimmed === '') return new Set();
+  const entries = trimmed.split(',').map((entry) => entry.trim());
+  if (entries.some((entry) => !AGENT_ID.test(entry))) return new Set();
+  return new Set(entries);
+}
+
+// Parses the owner-controlled canonical workspace origin for outbound Brief
+// matter permalinks. Accepts only an exact origin with no path, query,
+// fragment, or credentials: https:// for any host, or http:// only for
+// explicit loopback hosts used in local development and tests.
+export function canonicalWorkspaceOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin === 'null' || parsed.origin !== trimmed) return null;
+    if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') return null;
+    if (parsed.username !== '' || parsed.password !== '') return null;
+    if (parsed.protocol === 'https:') return parsed.origin;
+    if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return parsed.origin;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 const DEFINITE_REFUSALS = [400, 401, 403, 404, 410, 422, 429];
@@ -226,6 +266,8 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
   if (!isRepositoryName(repository) || repositoryId !== String(id) || !Number.isSafeInteger(id) || id < 1 ||
       typeof token !== 'string' || !/^[!-~]+$/.test(token)) return null;
   const allowCreate = bindings.GITHUB_ISSUE_CREATION_ENABLED === 'true';
+  const directAgentIds = directGitHubIssueAgentIds(bindings.GITHUB_ISSUE_DIRECT_AGENT_IDS);
+  const workspaceOrigin = canonicalWorkspaceOrigin(bindings.GITHUB_ISSUE_WORKSPACE_ORIGIN);
   const [owner, name] = repository.split('/');
 
   function sendGraphQL(query: string, variables: Record<string, unknown>) {
@@ -310,6 +352,8 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
     // The same deployment opt-in covers every write to the issue repository
     // in this slice. Reads need none.
     canWrite: allowCreate,
+    directAgentIds,
+    workspaceOrigin,
     async repository() {
       try {
         const found = (await dataOf(await sendGraphQL(REPOSITORY_QUERY, { owner, name })))?.repository;

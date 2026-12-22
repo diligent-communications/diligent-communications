@@ -99,7 +99,7 @@ export const KEPT_REPLAY = Symbol.for('diligent.operations.keptReplay');
 export const KEPT_FINGERPRINT = Symbol.for('diligent.operations.keptFingerprint');
 const CONDITIONAL_OUTCOME = Symbol.for('diligent.operations.conditionalOutcome');
 type ConditionalFallback = { when: Write; otherwise: { answer: Answer; on?: string } };
-type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash' | { answer: Answer; checks: readonly Write[] }>;
+type KeptReplayHook = (call: Call, answer: Answer) => Promise<'ok' | 'clash' | { answer?: Answer; checks: readonly Write[] }>;
 type KeptFingerprint = (request: string, checked: string) => Promise<string | null>;
 type WorkWithKeptHooks = Work & { [KEPT_REPLAY]?: KeptReplayHook; [KEPT_FINGERPRINT]?: KeptFingerprint };
 
@@ -127,10 +127,16 @@ export function openDoor(options: {
       throw new Error(`The work ${name} is not in the operations list.`);
     }
     const hooks = work[name] as WorkWithKeptHooks;
-    if (hooks[KEPT_REPLAY] !== undefined || hooks[KEPT_FINGERPRINT] !== undefined) {
+    if (hooks[KEPT_FINGERPRINT] !== undefined) {
       const operation = operations.get(name);
       if (operation?.level !== 'you' || !operation.request_id) {
         throw new Error(`Kept-answer hooks for ${name} need an owner operation with a request ID.`);
+      }
+    }
+    if (hooks[KEPT_REPLAY] !== undefined) {
+      const operation = operations.get(name);
+      if ((operation?.level !== 'you' && operation?.level !== 'act') || !operation.request_id) {
+        throw new Error(`Kept-answer hooks for ${name} need an owner or Act operation with a request ID.`);
       }
     }
   }
@@ -695,7 +701,7 @@ export function openDoor(options: {
             const answer = JSON.parse(kept.answer) as Answer;
             const checked = await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run, authority: ownerViewGuard }, answer);
             if (checked === 'clash') continue;
-            if (typeof checked === 'object') {
+            if (typeof checked === 'object' && checked.answer !== undefined) {
               if (ownerViewGuard === undefined) continue;
               if (!Object.hasOwn(operation.results, checked.answer.result)) {
                 throw new Error(`${name} reconciled to ${checked.answer.result}, which is not one of its named results.`);
@@ -710,11 +716,18 @@ export function openDoor(options: {
             }
             return { answer };
           }
+          const keptAnswer = JSON.parse(kept.answer) as Answer;
           const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
-          const guard = checked === undefined ? [] : [checked.guard];
+          const replayHook = checked === undefined && hooks[KEPT_REPLAY] !== undefined
+            ? await hooks[KEPT_REPLAY]({ caller: reader, input: check.input, now: at, run }, keptAnswer)
+            : undefined;
+          if (replayHook === 'clash') continue;
+          const guard = checked !== undefined
+            ? [checked.guard]
+            : typeof replayHook === 'object' ? replayHook.checks : [];
           const checks = [...standingNow(), ...guard];
-          const denied = checked?.refusal;
-          const answer = denied ?? (JSON.parse(kept.answer) as Answer);
+          const denied = checked?.refusal ?? (typeof replayHook === 'object' ? replayHook.answer : undefined);
+          const answer = denied ?? keptAnswer;
           if ((await store.land(denied === undefined ? [...checks, ...replay!.seen] : checks)) === 'landed') {
             return { answer };
           }

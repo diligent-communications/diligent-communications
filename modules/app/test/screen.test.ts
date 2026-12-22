@@ -130,6 +130,9 @@ test('every operation for the screen has a caller, and each form takes inputs it
     // An agent prepares an issue proposal. The owner inspects, edits, dismisses
     // or approves it in the Brief GitHub issue dialog.
     'github_issue_propose',
+    // An authorized named Act agent submits one issue directly for a Brief matter.
+    // The owner creates issues through github_issue_create and reads the link in Brief.
+    'github_issue_submit',
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // An agent suggests a dated step. The person accepts or declines it on
