@@ -12,7 +12,10 @@ import { isAnswer } from '../../../contracts/operation.ts';
 import type { Answer } from '../../../contracts/operation.ts';
 import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { BRIDGE_COMMAND, run as runCli } from '../../cli/src/diligent.ts';
+import { openConnections } from '../../connections/src/connections.ts';
 import { directGitHubIssueAgentIds } from '../../connections/src/github.ts';
+import { noGoogleYet } from '../../connections/src/google.ts';
+import { githubIssueWork } from '../src/github-issues.ts';
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { fictionalGitHubBindings } from '../../host/test/helpers/github-entry.ts';
 import { madeUp, madeUpKey, newFolder, REPOSITORY, sendHere, startInstall, startInstallOnDisk } from '../../host/test/helpers/local-install.ts';
@@ -156,6 +159,38 @@ test('GITHUB_ISSUE_DIRECT_AGENT_IDS accepts only strict durable 16-hex IDs and f
   );
 });
 
+test('direct submission fails closed when workspace origin is missing or malformed', async () => {
+  const store = { rows: async () => [], land: async () => 'landed', landOne: async () => [] } as never;
+  const matters = { matter: async () => ({ id: '0123456789abcdef' }), stillMatter: () => ({ sql: 'SELECT 1', values: [] }) };
+  let providerCalled = false;
+  const github = {
+    destination: { repository: REPO, id: REPO_ID },
+    canCreate: true,
+    canWrite: true,
+    directAgentIds: new Set(['0123456789abcdef']),
+    repository: async () => { providerCalled = true; return null; },
+  } as never;
+  const caller = { kind: 'agent', id: '0123456789abcdef', name: 'Direct', level: 'act', on: true } as const;
+  const authority = { sql: 'SELECT 1', values: [] };
+  const input = { matter: 'fedcba9876543210', title: 'Valid title', body: 'Summary', confirm: true, request_id: 'req-origin-check' };
+
+  for (const badReturnTo of [null, 'not-a-url', 'javascript:alert(1)', 'file:///tmp/workspace']) {
+    const connections = openConnections({ store, key: null, google: noGoogleYet, returnTo: badReturnTo });
+    assert.equal(connections.origin, null);
+    const work = githubIssueWork(store, matters, github, connections.origin);
+    const outcome = await work.github_issue_submit!({ caller, input, now: new Date(), run: 'run-1', authority });
+    assert.equal(outcome.answer.result, 'not_allowed');
+  }
+  for (const badOrigin of ['https://user:pass@comms.example.test', 'https://comms.example.test/extra', 'ftp://comms.example.test']) {
+    const work = githubIssueWork(store, matters, github, badOrigin);
+    const outcome = await work.github_issue_submit!({ caller, input, now: new Date(), run: 'run-1', authority });
+    assert.equal(outcome.answer.result, 'not_allowed');
+  }
+  assert.equal(providerCalled, false);
+  const validConnections = openConnections({ store, key: null, google: noGoogleYet, returnTo: 'https://comms.example.test/connect/google' });
+  assert.equal(validConnections.origin, 'https://comms.example.test');
+});
+
 test('default safety, scoped durable-ID authorization, cross-agent and destination denials, and revocation', async (t) => {
   const install = await startInstall({ testEntry: GITHUB_ENTRY, vars: fictionalGitHubBindings });
   t.after(() => install.close());
@@ -207,11 +242,16 @@ test('default safety, scoped durable-ID authorization, cross-agent and destinati
   assert.equal((await preparerMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('preparer') })).result, 'not_allowed');
   assert.equal((await peerMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('peer') })).result, 'not_allowed');
 
-  // Crafted destination, recipient, or identity override inputs and missing confirmation are rejected before any work.
+  // Crafted destination, recipient, URL/reference, or identity override inputs and missing confirmation are rejected before any work.
   for (const crafted of [
     { ...validSubmit, repository: 'other-org/other-repo' },
     { ...validSubmit, repository_id: 995 },
     { ...validSubmit, recipient: 'other-org/other-repo' },
+    { ...validSubmit, url: 'https://evil.example.invalid/#/matter/fake' },
+    { ...validSubmit, matter_url: 'https://evil.example.invalid/#/matter/fake' },
+    { ...validSubmit, reference: 'https://evil.example.invalid/#/matter/fake' },
+    { ...validSubmit, origin: 'https://evil.example.invalid' },
+    { ...validSubmit, link: 'https://evil.example.invalid/#/matter/fake' },
     { ...validSubmit, agent: direct.id },
     { ...validSubmit, assignees: ['U_anja'] },
     { ...validSubmit, labels: ['L_prio'] },
@@ -409,19 +449,34 @@ test('authorized named Act agent reads full Brief, submits via CLI and MCP with 
 
   const sharedRaceId = madeUp('cross-matter-race');
   const crossMatterRace = await Promise.all([
-    directMcp.call('github_issue_submit', { matter: permit, title: 'Permit race', body: 'Summary', confirm: true, request_id: sharedRaceId }),
-    directMcp.call('github_issue_submit', { matter: registration, title: 'Registration race', body: 'Summary', confirm: true, request_id: sharedRaceId }),
+    directMcp.call('github_issue_submit', { matter: permit, title: 'Permit race', body: '', confirm: true, request_id: sharedRaceId }),
+    directMcp.call('github_issue_submit', { matter: registration, title: 'Registration race', body: '', confirm: true, request_id: sharedRaceId }),
   ]);
   assert.deepEqual(crossMatterRace.map((r) => r.result).sort(), ['issue_created', 'request_id_reused']);
+  const wonCrossMatter = String(crossMatterRace.find((r) => r.result === 'issue_created')!.matter);
   assert.equal((await observed()).created, 4);
   await mode('normal');
 
-  // 4. Privacy: private notes, source snippets, and tokens never left Comms or entered tables/logs/activity.
+  // 4. Exact public payload with trusted Comms matter reference and privacy:
+  // private notes, source snippets, and tokens never left Comms or entered tables/logs/activity.
   const finalObserved = await observed();
   const createCalls = finalObserved.requests.filter(({ operation }) => operation === 'Create');
   assert.equal(createCalls.length, 4);
-  assert.deepEqual(createCalls[0]?.variables.input, { repositoryId: 'R_synthetic', title: cliTitle, body: cliBody });
-  assert.deepEqual(createCalls[1]?.variables.input, { repositoryId: 'R_synthetic', title: mcpTitle, body: mcpBody });
+  const lumberRef = `Comms matter: ${install.origin}/#/matter/${lumber}`;
+  const waterRef = `Comms matter: ${install.origin}/#/matter/${water}`;
+  const depositRef = `Comms matter: ${install.origin}/#/matter/${deposit}`;
+  assert.deepEqual(createCalls[0]?.variables.input, {
+    repositoryId: 'R_synthetic',
+    title: cliTitle,
+    body: `${cliBody}\n\n${lumberRef}`,
+  });
+  assert.deepEqual(createCalls[1]?.variables.input, {
+    repositoryId: 'R_synthetic',
+    title: mcpTitle,
+    body: `${mcpBody}\n\n${waterRef}`,
+  });
+  assert.ok(String(createCalls[2]?.variables.input?.body).endsWith(`\n\n${depositRef}`));
+  assert.equal(createCalls[3]?.variables.input?.body, `Comms matter: ${install.origin}/#/matter/${wonCrossMatter}`);
   assert.doesNotMatch(JSON.stringify(finalObserved), new RegExp(`${privateNote}|${originalSnippet}`));
   const db = await install.database();
   const issueRows = (await db.prepare('SELECT * FROM effects_github_issues').all()).results;
@@ -432,7 +487,7 @@ test('authorized named Act agent reads full Brief, submits via CLI and MCP with 
   assert.doesNotMatch(install.logs(), new RegExp(`${privateNote}|${originalSnippet}|${cliTitle}|synthetic-provider-secret`));
 
   // 5. Handle Brief items (agent marks lumber Done via matter_done; owner marks water Waiting via matter_set_state).
-  // Verify linked issues remain available via CLI, MCP, owner status, and the mounted Brief UI.
+  // Verify linked issues remain available via CLI, MCP, owner status, and the mounted Brief UI (including ordinary detail after Done at desktop & phone widths).
   const lumberLatest = (await bridge.call('matter_get', { matter: lumber })).matter as Matter;
   assert.equal((await bridge.call('matter_done', {
     matter: lumber, version: lumberLatest.version, request_id: madeUp('done-lumber'),
@@ -449,7 +504,7 @@ test('authorized named Act agent reads full Brief, submits via CLI and MCP with 
   assert.equal(waterLinkAfterWaiting.matter, water);
   assert.equal(waterLinkAfterWaiting.url, `https://github.com/${REPO}/issues/2`);
 
-  // Mount the real Brief UI and verify exact linked readback on History (Done item) and Waiting!
+  // Mount the real Brief UI at desktop (1440px): verify History badge, ordinary handled detail, Done transition from detail, and Waiting badge.
   const page = await mountScreen(install, owner, 1440);
   try {
     page.go('#/?show=history');
@@ -467,7 +522,29 @@ test('authorized named Act agent reads full Brief, submits via CLI and MCP with 
     );
     assert.equal(page.document.querySelector('[id="github-issue-heading"]')?.textContent, 'GitHub issue');
     assert.ok(page.document.querySelector('[data-github-sync]')?.textContent.includes(cliTitle));
+    assert.ok(page.document.querySelector('[data-github-sync]')?.textContent.includes(lumberRef));
     await page.document.querySelector('[data-github-close]')!.fire('click');
+
+    // Open handled lumber directly in ordinary Brief detail at 1440px: saved issue button stays visible beside Reopen without reopening.
+    const lumberDoneBefore = (await owner.call('matter_get', { matter: lumber })).matter as Matter;
+    page.go(`#/matter/${lumber}`);
+    await page.until(
+      () => page.document.querySelector('[data-panel-matter]')?.getAttribute('data-shows') === lumber &&
+        page.document.querySelector('[data-panel-matter] [data-matter-issue]') !== null,
+      'desktop handled ordinary detail shows saved GitHub issue #1 beside Reopen',
+    );
+    const desktopIssueBtn = page.document.querySelector('[data-panel-matter] [data-matter-issue]')!;
+    assert.equal(desktopIssueBtn.textContent, 'GitHub issue #1');
+    await desktopIssueBtn.fire('click');
+    await page.until(
+      () => page.document.querySelector('[data-github-status] a')?.getAttribute('href') === `https://github.com/${REPO}/issues/1` &&
+        Boolean(page.document.querySelector('[data-github-sync]')?.textContent.includes(lumberRef)),
+      'desktop handled detail issue button opens verified issue #1 with Comms matter reference',
+    );
+    await page.document.querySelector('[data-github-close]')!.fire('click');
+    const lumberDoneAfter = (await owner.call('matter_get', { matter: lumber })).matter as Matter;
+    assert.equal(lumberDoneAfter.state, 'done');
+    assert.equal(lumberDoneAfter.version, lumberDoneBefore.version);
 
     page.go('#/?show=waiting');
     await page.until(
@@ -483,11 +560,48 @@ test('authorized named Act agent reads full Brief, submits via CLI and MCP with 
       'Brief issue dialog reads back exact linked issue #2 in Waiting',
     );
     assert.ok(page.document.querySelector('[data-github-sync]')?.textContent.includes(mcpTitle));
+    assert.ok(page.document.querySelector('[data-github-sync]')?.textContent.includes(waterRef));
     await page.document.querySelector('[data-github-close]')!.fire('click');
     await page.idle();
     assert.deepEqual(page.failures, []);
   } finally {
     await page.close();
+  }
+
+  // Mount the real Brief UI at phone width (390px): mark deposit Done from ordinary detail and verify saved issue #3 stays visible and actionable without reopening.
+  const phone = await mountScreen(install, owner, 390);
+  try {
+    phone.go(`#/matter/${deposit}`);
+    await phone.until(
+      () => phone.document.querySelector('[data-matter]')?.getAttribute('data-shows') === deposit &&
+        phone.document.querySelector('[data-matter] .state-row .brief-done') !== null,
+      'phone open deposit detail',
+    );
+    await phone.document.querySelector('[data-matter] .state-row .brief-done')!.fire('click');
+    await phone.until(
+      () => phone.document.querySelector('[data-matter] [data-reopen]') !== null &&
+        phone.document.querySelector('[data-matter] [data-matter-issue]') !== null,
+      'phone handled deposit detail shows Reopen and GitHub issue #3 after Done transition',
+    );
+    const phoneDoneBefore = (await owner.call('matter_get', { matter: deposit })).matter as Matter;
+    assert.equal(phoneDoneBefore.state, 'done');
+    const phoneIssueBtn = phone.document.querySelector('[data-matter] [data-matter-issue]')!;
+    assert.equal(phoneIssueBtn.textContent, 'GitHub issue #3');
+    assert.equal(phone.document.querySelector('[data-matter-back]')?.getAttribute('href'), '#/');
+    await phoneIssueBtn.fire('click');
+    await phone.until(
+      () => phone.document.querySelector('[data-github-status] a')?.getAttribute('href') === `https://github.com/${REPO}/issues/3` &&
+        Boolean(phone.document.querySelector('[data-github-sync]')?.textContent.includes(depositRef)),
+      'phone handled detail issue button opens verified issue #3 with Comms matter reference',
+    );
+    await phone.document.querySelector('[data-github-close]')!.fire('click');
+    const phoneDoneAfter = (await owner.call('matter_get', { matter: deposit })).matter as Matter;
+    assert.equal(phoneDoneAfter.state, 'done');
+    assert.equal(phoneDoneAfter.version, phoneDoneBefore.version);
+    await phone.idle();
+    assert.deepEqual(phone.failures, []);
+  } finally {
+    await phone.close();
   }
 });
 
@@ -625,5 +739,11 @@ test('lost provider response during direct agent submission survives real on-dis
 
   const finalObserved = await observed();
   assert.equal(finalObserved.created, 1);
-  assert.equal(finalObserved.requests.filter(({ operation }) => operation === 'Create').length, 2); // 1 refused + 1 created
+  const restartCreates = finalObserved.requests.filter(({ operation }) => operation === 'Create');
+  assert.equal(restartCreates.length, 2); // 1 refused + 1 created
+  assert.deepEqual(restartCreates[1]?.variables.input, {
+    repositoryId: 'R_synthetic',
+    title: submitInput.title,
+    body: `${submitInput.body}\n\nComms matter: ${boot2.origin}/#/matter/${matter}`,
+  });
 });

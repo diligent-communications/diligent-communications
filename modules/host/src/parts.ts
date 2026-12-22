@@ -130,6 +130,6 @@ export function partsWork(
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),
-    ...githubIssueWork(store, matters, github),
+    ...githubIssueWork(store, matters, github, connections.origin),
   };
 }

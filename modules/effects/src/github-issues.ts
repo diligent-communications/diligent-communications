@@ -615,7 +615,32 @@ function directSubmitDenied(): Outcome {
   return { answer: { result: 'not_allowed', description: 'Direct GitHub issue submission is not enabled for this caller.' } };
 }
 
-export function githubIssueWork(store: Store, matters: Matters, github: GitHubIssues | null): Readonly<Record<string, Work>> {
+function trustedWorkspaceOrigin(value: string | null): string | null {
+  if (value === null) return null;
+  try {
+    const parsed = new URL(value);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin === 'null') return null;
+    if (parsed.origin !== value || parsed.username !== '' || parsed.password !== '') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function directIssueBody(summary: string, origin: string | null, matterId: string): string | null {
+  const trusted = trustedWorkspaceOrigin(origin);
+  if (trusted === null || !isId(matterId)) return null;
+  const reference = `Comms matter: ${trusted}/#/matter/${matterId}`;
+  const trimmed = summary.trimEnd();
+  return trimmed === '' ? reference : `${trimmed}\n\n${reference}`;
+}
+
+export function githubIssueWork(
+  store: Store,
+  matters: Matters,
+  github: GitHubIssues | null,
+  workspaceOrigin: string | null = null,
+): Readonly<Record<string, Work>> {
   async function find(id: string) {
     const [row] = await store.rows<IssueRow>('SELECT * FROM effects_github_issues WHERE matter = ?', id);
     return row;
@@ -1234,6 +1259,8 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       if (run === undefined) throw new Error('GitHub issue creation needs a door run.');
       const requestId = String(input.request_id);
       const body = String(input.body);
+      const outboundBody = directIssueBody(body, workspaceOrigin, id);
+      if (outboundBody === null) return directSubmitDenied();
       const fingerprint = await fingerprintOf(['agent_submit', whoOf(caller), id, title, body]);
       const priorRequest = await requestRecord(requestId);
       if (priorRequest !== undefined && priorRequest.fingerprint !== fingerprint) return reused;
@@ -1264,7 +1291,7 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       if (pinned === null) return says('issue_destination_unverified', {}, id);
 
       return claimAndCreate({
-        id, requestId, fingerprint, run, now, repository, repositoryId, pinned, title, body,
+        id, requestId, fingerprint, run, now, repository, repositoryId, pinned, title, body: outboundBody,
         extraClaimWrites: [authority],
         async onClash() {
           if (await reusedRequest(requestId, fingerprint)) return reused;
