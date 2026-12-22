@@ -34,6 +34,7 @@ export type GitHubIssues = {
   destination: Destination;
   canCreate: boolean;
   canWrite: boolean;
+  directAgentIds: ReadonlySet<string>;
   repository(): Promise<GitHubRepository | null>;
   create(repository: GitHubRepository, title: string, body: string): Promise<Creation>;
   issue(repository: GitHubRepository, number: number): Promise<GitHubIssue | null>;
@@ -58,10 +59,25 @@ export type GitHubIssues = {
 
 export type GitHubIssueBindings = {
   GITHUB_ISSUE_CREATION_ENABLED?: string;
+  GITHUB_ISSUE_DIRECT_AGENT_IDS?: string;
   GITHUB_ISSUE_REPOSITORY?: string;
   GITHUB_ISSUE_REPOSITORY_ID?: string;
   GITHUB_ISSUE_TOKEN?: string;
 };
+
+const AGENT_ID = /^[0-9a-f]{16}$/;
+
+// Parses the owner-controlled private deployment binding naming durable agent
+// IDs permitted to submit one Brief matter directly as a GitHub issue. Fails
+// closed to an empty set if omitted, blank, or containing any malformed entry.
+export function directGitHubIssueAgentIds(raw: unknown): ReadonlySet<string> {
+  if (typeof raw !== 'string') return new Set();
+  const trimmed = raw.trim();
+  if (trimmed === '') return new Set();
+  const entries = trimmed.split(',').map((entry) => entry.trim());
+  if (entries.some((entry) => !AGENT_ID.test(entry))) return new Set();
+  return new Set(entries);
+}
 
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 const DEFINITE_REFUSALS = [400, 401, 403, 404, 410, 422, 429];
@@ -226,6 +242,7 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
   if (!isRepositoryName(repository) || repositoryId !== String(id) || !Number.isSafeInteger(id) || id < 1 ||
       typeof token !== 'string' || !/^[!-~]+$/.test(token)) return null;
   const allowCreate = bindings.GITHUB_ISSUE_CREATION_ENABLED === 'true';
+  const directAgentIds = directGitHubIssueAgentIds(bindings.GITHUB_ISSUE_DIRECT_AGENT_IDS);
   const [owner, name] = repository.split('/');
 
   function sendGraphQL(query: string, variables: Record<string, unknown>) {
@@ -310,6 +327,7 @@ export function githubIssues(bindings: GitHubIssueBindings, send: (request: Requ
     // The same deployment opt-in covers every write to the issue repository
     // in this slice. Reads need none.
     canWrite: allowCreate,
+    directAgentIds,
     async repository() {
       try {
         const found = (await dataOf(await sendGraphQL(REPOSITORY_QUERY, { owner, name })))?.repository;

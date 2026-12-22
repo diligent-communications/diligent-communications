@@ -94,6 +94,6 @@ test('the catalog matches the closed lists of operations at You, none and Act', 
       'view_save',
     ],
     none: ['account_connect_finish', 'capture_pair_finish', 'password_set', 'sign_in'],
-    act: ['event_edit', 'github_issue_link_status', 'github_issue_proposal_edit', 'github_issue_proposal_get', 'github_issue_proposal_list', 'github_issue_propose', 'mail_send', 'matter_done', 'matter_undo_done', 'person_add', 'person_reach_add'],
+    act: ['event_edit', 'github_issue_link_status', 'github_issue_proposal_edit', 'github_issue_proposal_get', 'github_issue_proposal_list', 'github_issue_propose', 'github_issue_submit', 'mail_send', 'matter_done', 'matter_undo_done', 'person_add', 'person_reach_add'],
   });
 });

@@ -365,6 +365,24 @@ export const githubIssueOperations: readonly Operation[] = [
     },
     not_kept: ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused'],
   },
+  {
+    name: 'github_issue_submit', part: 'effects', level: 'act', changes: true, request_id: true,
+    meaning: 'After explicit confirmation from an authorized named Act agent, create one issue for one Brief matter in the configured private destination.',
+    input: {
+      matter: { ...matter, required: true },
+      title: { ...proposalTitle, required: true },
+      body: { ...proposalBody, required: true },
+      confirm: { kind: 'yes_no', required: true, meaning: 'Explicit confirmation to create one issue for this matter in the configured private destination.' },
+    },
+    results: {
+      issue_created: results.issue_created, issue_unknown: results.issue_unknown, issue_unconfigured: results.issue_unconfigured,
+      issue_destination_unverified: results.issue_destination_unverified, issue_refused: results.issue_refused,
+      issue_creation_held: results.issue_creation_held, unknown_matter: results.unknown_matter,
+      issue_already_attached: results.issue_already_attached,
+      request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
+    },
+    not_kept: ['issue_unknown', 'issue_unconfigured', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused'],
+  },
 ];
 
 type ProposalRow = {
@@ -593,7 +611,18 @@ export async function classifyGitHubIssueLinks(store: Pick<Store, 'rows'>, inven
   };
 }
 
-export function githubIssueWork(store: Store, matters: Matters, github: GitHubIssues | null): Readonly<Record<string, Work>> {
+const EMPTY_AGENT_IDS: ReadonlySet<string> = new Set();
+
+function directSubmitDenied(): Outcome {
+  return { answer: { result: 'not_allowed', description: 'Direct GitHub issue submission is not enabled for this caller.' } };
+}
+
+export function githubIssueWork(
+  store: Store,
+  matters: Matters,
+  github: GitHubIssues | null,
+  directAgentIds: ReadonlySet<string> = github?.directAgentIds ?? EMPTY_AGENT_IDS,
+): Readonly<Record<string, Work>> {
   async function find(id: string) {
     const [row] = await store.rows<IssueRow>('SELECT * FROM effects_github_issues WHERE matter = ?', id);
     return row;
@@ -637,9 +666,19 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
   }
 
   const reused = { answer: { result: 'request_id_reused', description: ANY_OPERATION_RESULTS.request_id_reused } };
-  async function reusedRequest(requestId: string, fingerprint: string) {
+  async function requestRecord(requestId: string) {
     const [found] = await store.rows<{ fingerprint: string }>('SELECT fingerprint FROM effects_github_requests WHERE request_id = ?', requestId);
+    return found;
+  }
+
+  async function reusedRequest(requestId: string, fingerprint: string) {
+    const found = await requestRecord(requestId);
     return found !== undefined && found.fingerprint !== fingerprint;
+  }
+
+  async function matchedRequest(requestId: string, fingerprint: string) {
+    const found = await requestRecord(requestId);
+    return found !== undefined && found.fingerprint === fingerprint;
   }
 
   async function fingerprintOf(values: unknown[]): Promise<string> {
@@ -1188,6 +1227,60 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
         refusalFields: (kind) => kind === 'refused'
           ? { proposal: proposal.id, version: proposal.version, refused_version: proposal.version }
           : { proposal: proposal.id },
+      });
+    },
+    async github_issue_submit({ caller, input, now, run, authority }) {
+      if (caller.kind !== 'agent' || !caller.on || caller.level !== 'act' || !directAgentIds.has(caller.id) || authority === undefined) {
+        return directSubmitDenied();
+      }
+      const id = String(input.matter);
+      const title = String(input.title);
+      if (!isId(id) || input.confirm !== true || !validTitle(title)) {
+        return { answer: { result: 'invalid_input', description: 'Choose one matter, enter a single-line title, and confirm creation.' } };
+      }
+      if (run === undefined) throw new Error('GitHub issue creation needs a door run.');
+      const requestId = String(input.request_id);
+      const body = String(input.body);
+      const fingerprint = await fingerprintOf(['agent_submit', whoOf(caller), id, title, body]);
+      const priorRequest = await requestRecord(requestId);
+      if (priorRequest !== undefined && priorRequest.fingerprint !== fingerprint) return reused;
+      if (github === null) return says('issue_unconfigured', {}, id);
+      const { repository, id: repositoryId } = github.destination;
+
+      const directRowResult = (row: IssueRow, sameRequest: boolean): Outcome => {
+        const sameDestination = row.repository_id === repositoryId && row.repository.toLowerCase() === repository.toLowerCase();
+        if (row.number === null) {
+          return says('issue_unknown', sameDestination
+            ? issueOf(row, now)
+            : { matter: row.matter, number: null, recoverable: canRecover(row, now) }, row.matter);
+        }
+        const verifiedReceipt = sameDestination && row.issue_node !== null && row.repository_node !== null;
+        const fields = verifiedReceipt
+          ? { ...issueOf(row, now), issue_id: row.issue_node, url: issueUrl(row) }
+          : { matter: row.matter };
+        if (sameRequest && row.linked_existing === 0 && verifiedReceipt) {
+          return says('issue_created', fields, row.matter);
+        }
+        return says('issue_already_attached', fields, row.matter);
+      };
+
+      const existing = await find(id);
+      if (existing !== undefined) return directRowResult(existing, priorRequest !== undefined);
+      if (!github.canCreate) return says('issue_creation_held', {}, id);
+      if (await matters.matter(id) === undefined) return says('unknown_matter', {}, id);
+      const pinned = await github.repository();
+      if (pinned === null) return says('issue_destination_unverified', {}, id);
+
+      return claimAndCreate({
+        id, requestId, fingerprint, run, now, repository, repositoryId, pinned, title, body,
+        extraClaimWrites: [authority],
+        async onClash() {
+          if (await reusedRequest(requestId, fingerprint)) return reused;
+          const won = await find(id);
+          if (won !== undefined) return directRowResult(won, await matchedRequest(requestId, fingerprint));
+          return { answer: { result: 'unavailable', description: 'The issue status changed. Check it again.' }, on: `matter:${id}` };
+        },
+        formatRow: (row) => directRowResult(row, true),
       });
     },
     async github_issue_read({ input }) {

@@ -2,7 +2,7 @@ import { openAccess } from '../../access/src/access.ts';
 import { googleCalendar, googleCalendarClient } from '../../connections/src/calendar.ts';
 import { openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
-import { githubIssues } from '../../connections/src/github.ts';
+import { directGitHubIssueAgentIds, githubIssues } from '../../connections/src/github.ts';
 import type { GitHubIssueBindings, GitHubIssues } from '../../connections/src/github.ts';
 import { googleContacts, noContactsPage } from '../../connections/src/google-contacts.ts';
 import type { ContactsPage } from '../../connections/src/google-contacts.ts';
@@ -210,6 +210,10 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     onDisconnect: eraseRecoveryForMailbox, sessionStanding: access.sessionStanding, contactsReturn });
   const sms = THIS_PC.includes(url.hostname) ? await smsFor(store) : undefined;
   const viewSession = request.headers.get(VIEW_SESSION_HEADER);
+  const resolvedGitHub = githubFor(env);
+  const directGitHubAgents = env.GITHUB_ISSUE_DIRECT_AGENT_IDS !== undefined
+    ? directGitHubIssueAgentIds(env.GITHUB_ISSUE_DIRECT_AGENT_IDS)
+    : resolvedGitHub?.directAgentIds;
   const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write, ownerBrowser = false) => openDoor({
     store,
     ...(ownerBrowser || sms !== undefined || added !== undefined ? {
@@ -220,7 +224,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       ],
     } : {}),
     work: {
-      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key)),
+      ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), resolvedGitHub, automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key), directGitHubAgents),
       ...(added === undefined ? {} : added.work(store, connections, env)),
       ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
       ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),

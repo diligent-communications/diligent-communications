@@ -241,11 +241,14 @@ export async function startInstall(
 // later wrangler drops the older call, this helper starts the local runtime
 // as a child process with its data folder set, and stops it the same way.
 export async function startInstallOnDisk(folder: string, setupCode: string, testEntry?: string,
-  signInKey?: string): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
+  signInKey?: string, vars: Readonly<Record<string, string>> = {}): Promise<Pick<Install, 'origin' | 'setupCode' | 'fetch' | 'close'>> {
   if (!path.resolve(folder).startsWith(testFolder + path.sep)) {
     throw new Error('The database file must be kept inside the test folder.');
   }
   const { unstable_startWorker } = await import('wrangler');
+  const plainBindings = Object.fromEntries(
+    Object.entries(vars).map(([name, value]) => [name, { type: 'plain_text' as const, value }]),
+  );
   const worker = await unstable_startWorker({
     config: path.join(REPOSITORY, 'wrangler.jsonc'),
     ...(testEntry === undefined ? {} : { entrypoint: path.join(REPOSITORY, testEntry) }),
@@ -253,7 +256,9 @@ export async function startInstallOnDisk(folder: string, setupCode: string, test
     // one file in the test folder that does not exist, so the checkout's own
     // secrets file is not read.
     envFiles: [path.join(newFolder('no-secrets'), '.env')],
-    bindings: { SETUP_CODE: { type: 'secret_text', value: setupCode },
+    bindings: {
+      ...plainBindings,
+      SETUP_CODE: { type: 'secret_text', value: setupCode },
       ...(signInKey === undefined ? {} : { SIGN_IN_KEY: { type: 'secret_text', value: signInKey } }),
     },
     dev: { persist: folder, server: { hostname: '127.0.0.1', port: 0 }, logLevel: 'none', watch: false, inspector: false },

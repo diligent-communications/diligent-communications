@@ -96,6 +96,7 @@ export function partsWork(
   sms?: LocalSms,
   recoveryClock?: string,
   contacts: ContactsPage = noContactsPage,
+  directGitHubAgents?: ReadonlySet<string>,
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
@@ -130,6 +131,6 @@ export function partsWork(
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),
-    ...githubIssueWork(store, matters, github),
+    ...githubIssueWork(store, matters, github, directGitHubAgents),
   };
 }
