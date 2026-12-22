@@ -1148,6 +1148,39 @@ test('Resume verifies the exact late replacement while keeping newer edits and R
   });
 });
 
+
+test('a confirmed Brief mail reply offers a follow-up on its exact matter without changing Waiting', async (t) => {
+  const host = await startInstall({ pretendGoogle: true });
+  t.after(() => host.close());
+  const owner = screen(host);
+  assert.equal((await owner.call('password_set', { code: host.setupCode, password })).result, 'set');
+  await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('followup-test')) }, PRETEND_ACCOUNTS.work);
+  const mailbox = ((await owner.call('account_list')).accounts as { id: string }[])[0]!.id;
+  const { thread } = await (await host.fetch('/__test/seed-reply-originals', { method: 'POST' })).json() as { thread: string };
+  const messages = (await owner.call('thread_get', { account: mailbox, thread })).messages as { id: string; from: string }[];
+  const target = await linkReply(host, owner, mailbox, thread, messages.find(({ id }) => id === 'pw-exact-newer')!);
+  const offer = `[data-mail-send-notices] a[href="#/matter/${target.selected.matter}"]`;
+  await withMail(target.hash, { wide: true, ...replyTabs(), on: { install: host, person: owner } }, async ({ page }) => {
+    const clock = composeClock();
+    try {
+      await page.until(() => page.document.querySelector(target.replySelector) !== null, 'the selected Brief Reply');
+      await q(page, target.replySelector).fire('click');
+      await page.until(() => page.document.querySelector('[data-mail-write-inline] textarea') !== null, 'the exact reply editor');
+      await composeEdit(page, 'text', 'A fictional check-back reply.');
+      clock.fire(3000);
+      await page.until(() => composeStatus(page) === 'Saved', 'the reply draft');
+      await composeSend(page).fire('click');
+      assert.equal(page.document.querySelector(offer), null, 'no follow-up before a confirmed send');
+      expireUndo(page, clock);
+      await page.until(() => page.document.querySelector(offer) !== null, 'the follow-up on the exact sent reply');
+      assert.equal(q(page, offer).textContent, 'Follow up in Brief');
+      const read = await owner.call('matter_get', { matter: target.selected.matter });
+      assert.equal((read.matter as Matter).state, 'open');
+      assert.equal(read.waiting_followup, undefined);
+    } finally { clock.restore(); }
+  });
+});
+
 test('owner-only Brief Reply recovery uses the mounted reply and expires before the existing cleanup succeeds', async (t) => {
   const host = await startInstall({ pretendGoogle: true, vars: { TEST_REPLY_RECOVERY_CLOCK: 'scripted' } });
   t.after(() => host.close());
