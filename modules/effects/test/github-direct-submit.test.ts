@@ -244,10 +244,12 @@ test('default safety, scoped durable-ID authorization, cross-agent and destinati
   assert.equal((await peerMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('disabled-peer') })).result, 'not_allowed');
   assert.deepEqual(await observed(), { created: 0, requests: [] });
 
-  // Unconfigured destination reports issue_unconfigured to the authorized agent and not_allowed to peer Act agents.
+  // Missing or invalid GitHub destination configuration fails closed with not_allowed for every agent, even when the allowlist names direct.id.
   await install.changeVars({ GITHUB_ISSUE_DIRECT_AGENT_IDS: direct.id });
-  assert.equal((await directMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('unconf-direct') })).result, 'issue_unconfigured');
+  assert.equal((await directMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('unconf-direct') })).result, 'not_allowed');
   assert.equal((await peerMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('unconf-peer') })).result, 'not_allowed');
+  await install.changeVars({ ...fictionalGitHubBindings, GITHUB_ISSUE_REPOSITORY_ID: 'not-a-number', GITHUB_ISSUE_DIRECT_AGENT_IDS: direct.id });
+  assert.equal((await directMcp.call('github_issue_submit', { ...validSubmit, request_id: madeUp('invalid-dest-direct') })).result, 'not_allowed');
   assert.deepEqual(await observed(), { created: 0, requests: [] });
 
   // Restore full enabled configuration and check destination-tampering refusals.

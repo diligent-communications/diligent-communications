@@ -390,7 +390,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     github_issue_proposal_edit: ['act', true, 'edited not_pending unknown_proposal'],
     github_issue_proposal_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
     github_issue_proposal_approve: ['you', true, 'issue_already_attached issue_created issue_creation_held issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter unknown_proposal'],
-    github_issue_submit: ['act', true, 'issue_already_attached issue_created issue_creation_held issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter'],
+    github_issue_submit: ['act', true, 'issue_already_attached issue_created issue_creation_held issue_destination_unverified issue_refused issue_unknown request_id_reused unknown_matter'],
     event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
@@ -1176,7 +1176,7 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['github_issue_comment', ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
       ['github_issue_propose', ['issue_unconfigured', 'issue_in_progress']],
       ['github_issue_proposal_approve', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
-      ['github_issue_submit', ['issue_unknown', 'issue_unconfigured', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
+      ['github_issue_submit', ['issue_unknown', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
     ],
   );
   const store = standIn();

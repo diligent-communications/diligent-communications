@@ -375,13 +375,13 @@ export const githubIssueOperations: readonly Operation[] = [
       confirm: { kind: 'yes_no', required: true, meaning: 'Explicit confirmation to create one issue for this matter in the configured private destination.' },
     },
     results: {
-      issue_created: results.issue_created, issue_unknown: results.issue_unknown, issue_unconfigured: results.issue_unconfigured,
+      issue_created: results.issue_created, issue_unknown: results.issue_unknown,
       issue_destination_unverified: results.issue_destination_unverified, issue_refused: results.issue_refused,
       issue_creation_held: results.issue_creation_held, unknown_matter: results.unknown_matter,
       issue_already_attached: results.issue_already_attached,
       request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
     },
-    not_kept: ['issue_unknown', 'issue_unconfigured', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused'],
+    not_kept: ['issue_unknown', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused'],
   },
 ];
 
@@ -611,18 +611,11 @@ export async function classifyGitHubIssueLinks(store: Pick<Store, 'rows'>, inven
   };
 }
 
-const EMPTY_AGENT_IDS: ReadonlySet<string> = new Set();
-
 function directSubmitDenied(): Outcome {
   return { answer: { result: 'not_allowed', description: 'Direct GitHub issue submission is not enabled for this caller.' } };
 }
 
-export function githubIssueWork(
-  store: Store,
-  matters: Matters,
-  github: GitHubIssues | null,
-  directAgentIds: ReadonlySet<string> = github?.directAgentIds ?? EMPTY_AGENT_IDS,
-): Readonly<Record<string, Work>> {
+export function githubIssueWork(store: Store, matters: Matters, github: GitHubIssues | null): Readonly<Record<string, Work>> {
   async function find(id: string) {
     const [row] = await store.rows<IssueRow>('SELECT * FROM effects_github_issues WHERE matter = ?', id);
     return row;
@@ -1230,7 +1223,7 @@ export function githubIssueWork(
       });
     },
     async github_issue_submit({ caller, input, now, run, authority }) {
-      if (caller.kind !== 'agent' || !caller.on || caller.level !== 'act' || !directAgentIds.has(caller.id) || authority === undefined) {
+      if (caller.kind !== 'agent' || !caller.on || caller.level !== 'act' || github === null || !github.directAgentIds.has(caller.id) || authority === undefined) {
         return directSubmitDenied();
       }
       const id = String(input.matter);
@@ -1244,7 +1237,6 @@ export function githubIssueWork(
       const fingerprint = await fingerprintOf(['agent_submit', whoOf(caller), id, title, body]);
       const priorRequest = await requestRecord(requestId);
       if (priorRequest !== undefined && priorRequest.fingerprint !== fingerprint) return reused;
-      if (github === null) return says('issue_unconfigured', {}, id);
       const { repository, id: repositoryId } = github.destination;
 
       const directRowResult = (row: IssueRow, sameRequest: boolean): Outcome => {
