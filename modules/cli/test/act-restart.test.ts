@@ -166,6 +166,7 @@ function briefSnapshot(file: string, matter: string) {
     return {
       ledger,
       doneTable: sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'brief_done_changes'").get() !== undefined,
+      followupTable: sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'brief_waiting_followups'").get() !== undefined,
       matter: sqlite.prepare('SELECT * FROM brief_matters WHERE id = ?').get(matter),
     };
   } finally {
@@ -200,6 +201,7 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
     const snapshot = briefSnapshot(file, id);
     assert.deepEqual(snapshot.ledger.map(({ step }) => step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.equal(snapshot.doneTable, false);
+    assert.equal(snapshot.followupTable, false);
     assert.ok(snapshot.matter);
     released = { file, id, snapshot };
   }
@@ -235,9 +237,10 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
     assert.equal(file, released.file);
     matter = released.id;
     upgraded = briefSnapshot(file, matter);
-    assert.deepEqual(upgraded.ledger.slice(0, -1), released.snapshot.ledger);
-    assert.equal(upgraded.ledger.at(-1)?.step, 11);
+    assert.deepEqual(upgraded.ledger.slice(0, 10), released.snapshot.ledger);
+    assert.deepEqual(upgraded.ledger.slice(10).map(({ step }) => step), [11, 12]);
     assert.equal(upgraded.doneTable, true);
+    assert.equal(upgraded.followupTable, true);
     assert.deepEqual(upgraded.matter, released.snapshot.matter);
   } else {
     // The fresh store gets its own matter in the file the stopped runtime left.
@@ -406,5 +409,5 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
 
 test('a named Act grant keeps exact Done and Undo across a real restart from a fresh store',
   (t) => verifyActRestart(t, false));
-test('a released Brief store applies step 11 once and keeps exact Act Done and Undo across a real restart',
+test('a released Brief store applies steps 11 and 12 once and keeps exact Act Done and Undo across a real restart',
   (t) => verifyActRestart(t, true));
