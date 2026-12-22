@@ -389,6 +389,49 @@ for (const [label, setUp] of [
   });
 }
 
+
+test('Waiting follow-up picks the exact same-name contact and marks the check-back due at both widths', async () => {
+  const on = await startBriefInstall();
+  try {
+    const id = on.brief.matters.registration!;
+    const first = await on.onScreen.call('person_add', { name: 'Rowan Test' });
+    const second = await on.onScreen.call('person_add', { name: 'Rowan Test' });
+    const one = (first.person as { id: string }).id;
+    const two = (second.person as { id: string }).id;
+    await on.onScreen.call('person_reach_add', { person: one, value: 'rowan-one@example.test' });
+    await on.onScreen.call('person_reach_add', { person: two, value: 'rowan-two@example.test' });
+    while ((await on.onScreen.call('person_directory_prepare')).result === 'more') {}
+    for (const wide of [true, false]) {
+      await withPage(`#/matter/${id}`, { wide, on, grid: stubGrid(WORKS) }, async (page) => {
+        await page.until(() => page.document.querySelector('[data-set-check-back]') !== null, 'the follow-up action');
+        await q(page, '[data-set-check-back]').fire('click');
+        const dialog = q(page, '[data-waiting-followup-editor]');
+        dialog.querySelector('[aria-label="Search saved contacts"]')!.value = 'Rowan Test';
+        await dialog.querySelector('button[type="button"]')!.fire('click');
+        const picker = dialog.querySelector('select')!;
+        await page.until(() => picker.querySelectorAll('option').length === 3, 'the matching saved contacts');
+        const desired = picker.querySelectorAll('option').find((option) => option.textContent.includes('rowan-two@example.test'));
+        assert.equal(desired?.getAttribute('value'), two);
+        assert.notEqual(one, two);
+        picker.value = two;
+        dialog.querySelector('[aria-label="Check-back date"]')!.value = '2001-03-02';
+        await dialog.querySelector('form')!.fire('submit');
+        await eventually(async () => {
+          const got = await on.onScreen.call('matter_get', { matter: id });
+          const followup = got.waiting_followup as { person?: string; check_back?: string } | undefined;
+          return followup?.person === two && followup.check_back === '2001-03-02';
+        }, 'the exact saved follow-up');
+        await page.until(() => page.document.querySelector('[data-waiting-followup-editor]') === null, 'the finished follow-up form');
+        page.go('#/?show=waiting');
+        await page.until(() => page.document.querySelectorAll('.stub-row .row-narrow').some((row) => row.textContent.includes('Check-back due')),
+          'the due follow-up in Waiting');
+        const detail = await on.onScreen.call('matter_get', { matter: id });
+        assert.equal((detail.matter as Matter).state, 'waiting');
+      });
+    }
+  } finally { await on.close(); }
+});
+
 test('Brief history opens from Settings and a stale compact Restore protects a newer decision', async () => {
   const id = it.brief.matters.registration!;
   const detailRoute = `#/matter/${id}?show=history`;

@@ -125,6 +125,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
       if (entry.reopen) controls.push(button('Open draft', () => reopen(entry.id), { disabled: entry.busy }));
       if (entry.copy) controls.push(button('Make a new draft from this', () => { if (entry.copy && !entry.busy) copy(entry, entry.words); }, { disabled: entry.busy, 'data-mail-send-copy': '' }));
       if (entry.signIn) controls.push(el('a', { href: '#/accounts', class: 'button button-quiet', text: 'Sign in again' }));
+      if (entry.sent && entry.matter) controls.push(el('a', { href: `#/matter/${encodeURIComponent(entry.matter)}`, class: 'button button-quiet', text: 'Follow up in Brief' }));
       if (!entry.check && !entry.busy) controls.push(button('Dismiss', () => { entry.dismissed = true; draw(); }));
       rows.push(el('article', { class: 'mail-send-row', 'data-mail-send-claim': entry.id },
         el('div', { class: 'mail-send-description', role: 'status' },
@@ -167,6 +168,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     const ticket = {
       area: draft.area, id: draft.id, context: replyContext(draft), words: { ...draft.values }, restore, release,
       recoveryKey: recovery === undefined ? undefined : draft.sharedReply.key,
+      matter: draft.sharedReply?.exact ? draft.sharedReply.matter : undefined,
       input: { account: draft.area.account, draft: draft.id, version: draft.version, request_id: crypto.randomUUID(),
         ...(draft.sharedReply?.bound ? { reply_attempt: draft.sharedReply.attempt, ...recovery } : {}) },
       ...now(), page,
@@ -221,7 +223,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     Object.assign(entry, { busy: true, blocked: true, dismissed: false, quiet: false, locallyCancelled: false, check: false, withdraw: false, reopen: false, copy: false, signIn: false,
       line: 'Sending…', detail: '', words: ticket.words, name: { subject, to, cc }, raw: null,
       localAttempt: true, recovering: false, replaying: false, replayStopped: '', claimKnown: false, noClaim: false,
-      releaseReply: ticket.release });
+      releaseReply: ticket.release, matter: ticket.matter, sent: false });
     const current = () => live(entry) && ticket.page === page;
     draw();
     // Finish the device write before the network call. A reload can Check,
@@ -291,6 +293,7 @@ export function mailSender({ el, call, host, reopen, copy, updated, changed, clo
     if (Object.hasOwn(CLAIM_WORDS, result)) {
       entry.claimKnown = true;
       entry.settled = true;
+      entry.sent = result === 'sent';
       stopReplays(entry);
       entry.line = CLAIM_WORDS[result];
       if (entry.draftKept) entry.detail = GMAIL_DRAFT_KEPT;

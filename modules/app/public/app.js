@@ -106,6 +106,7 @@ export function inputOf(fields) {
 export const CHANGES = [
   'matter_edit',
   'matter_set_state',
+  'matter_waiting_followup',
   'matter_field_set',
   'link_move_message',
   'link_accept_person',
@@ -162,6 +163,11 @@ export function laneOf(typed) {
 function dayName(date) {
   const [year, month, day] = date.split('-').map(Number);
   return new Date(year, month - 1, day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function checkBackWords(followup, now = new Date()) {
+  const today = `${String(now.getFullYear()).padStart(4, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return `Check-back${followup.check_back <= today ? ' due' : ''} ${dayName(followup.check_back)} · ${followup.name || 'Saved person unavailable'}`;
 }
 
 // How long a matter has waited, from the time the Brief orders it by: the
@@ -235,10 +241,13 @@ export function rowWords(matter, line = null, seen = {}) {
   const wait = since === '' ? '' : waitWords(since, now);
   const origin = line?.from ?? null;
   const from = fromWords(origin, seen.labels);
+  const followup = matter.state === 'waiting' && seen.waitingFollowups?.[matter.id]
+    ? checkBackWords(seen.waitingFollowups[matter.id], now) : '';
   return {
     id: matter.id,
     title: matter.title,
     next: matter.next_action,
+    ...(followup ? { followup } : {}),
     person: withWho,
     personName: name,
     proposed: person !== null && person.state === 'proposed',
@@ -249,7 +258,7 @@ export function rowWords(matter, line = null, seen = {}) {
     timing,
     owes,
     lane,
-    narrow: [wait, withWho, lane, fromWords(origin, seen.labels, lane)].filter((part) => part !== '').join(' · '),
+    narrow: [followup, wait, withWho, lane, fromWords(origin, seen.labels, lane)].filter((part) => part !== '').join(' · '),
     main: Object.hasOwn(MAIN_ACTION_NAMES, matter.main_action) ? matter.main_action : null,
     // The event proposal waiting on this matter, when an agent made one.
     ...(seen.calendar?.has(matter.id) ? { calendar: seen.calendar.get(matter.id) } : {}),
@@ -3141,7 +3150,8 @@ export function briefRows(answer, seen = {}) {
   const lines = answer.lines !== null && typeof answer.lines === 'object' ? answer.lines : {};
   for (const group of answer.groups) {
     if (KIND_ORDER.includes(group.kind)) {
-      rows[group.kind] = group.matters.map((matter) => rowWords(matter, Object.hasOwn(lines, matter.id) ? lines[matter.id] : null, seen));
+      rows[group.kind] = group.matters.map((matter) => rowWords(matter, Object.hasOwn(lines, matter.id) ? lines[matter.id] : null,
+        { ...seen, waitingFollowups: answer.waiting_followups }));
     }
   }
   return rows;
@@ -3155,7 +3165,7 @@ export function filterRows(rows, words) {
   if (wanted === '') {
     return rows;
   }
-  return rows.filter((row) => [row.title, row.next, row.timing, row.owes, row.lane].some((text) => text.toLowerCase().includes(wanted)));
+  return rows.filter((row) => [row.title, row.next, row.timing, row.owes, row.lane, row.followup ?? ''].some((text) => text.toLowerCase().includes(wanted)));
 }
 
 // What the line beside the filter says: how many of the matters it shows,
@@ -3890,6 +3900,7 @@ function rowNodes(words, sourceInMatter) {
   const record = view.matters.get(words.id);
   const list = fromList;
   const page = list(`#/matter/${words.id}`);
+  const followupAndAction = [words.followup, words.next].filter(Boolean).join(' · ');
   const cell = (cls, ...children) => el('div', { class: `cell ${cls}`, 'data-row': words.id }, ...children);
   let source = null;
   if (controls.source !== null) {
@@ -3900,7 +3911,7 @@ function rowNodes(words, sourceInMatter) {
   const matter = cell(
     sourceInMatter && source !== null ? 'cell-matter cell-matter-source' : 'cell-matter',
     withGitHubIssue(el('a', { class: 'row-title', href: page, 'data-tracker-control': 'matter-title', 'data-tracker-control-qid': words.id, text: words.title }), words.github, record),
-    words.next === '' ? null : el('span', { class: 'row-next', text: words.next }),
+    followupAndAction === '' ? null : el('span', { class: 'row-next', title: followupAndAction, text: followupAndAction }),
     words.narrow === '' ? null : el('span', { class: 'row-narrow', text: words.narrow }),
     sourceInMatter ? source : null,
   );
@@ -4067,6 +4078,7 @@ function fallbackList(rows) {
       'li',
       { class: 'fallback-row' },
       withGitHubIssue(el('a', { class: 'row-title', href: fromList(`#/matter/${words.id}`), text: words.title }), words.github, record),
+      words.followup ? el('span', { class: 'row-next', 'data-waiting-followup': '', text: words.followup }) : null,
       view.show === 'history' ? el('span', { text: STATE_NAMES[record.state] }) : doneButton(record, rowControls(words).done.label, true),
     );
   });
@@ -5434,6 +5446,11 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     title,
     later === undefined ? null : el('p', { class: 'later muted', text: later }),
     stateRow,
+    shown.main === 'reopen' ? null : el('div', { class: 'part', 'data-matter-followup': '' },
+      got.waiting_followup ? el('p', { text: checkBackWords(got.waiting_followup) }) : null,
+      el('button', { type: 'button', class: 'button button-quiet', 'data-set-check-back': '',
+        text: got.waiting_followup ? 'Edit check-back' : 'Set check-back',
+        onclick: () => openWaitingFollowup(matter, got.waiting_followup) })),
     el('section', { class: 'part', 'aria-labelledby': 'summary' }, el('h2', { id: 'summary', text: 'Summary' }), el('p', { text: matter.summary || 'No summary yet.' }), matter.latest_update === '' ? null : el('p', { class: 'latest' }, el('span', { class: 'field-label', text: 'Latest ' }), el('span', { text: matter.latest_update }))),
     calendarBox,
     el('section', { class: 'part fields', 'aria-label': 'Details' }, kind, lane, due, notes, projectBox, ...own),
@@ -5509,6 +5526,118 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
 function dateControl(value) {
   const day = el('input', { type: 'date', value });
   return day.value === value ? day : el('input', { type: 'text', value, maxlength: 10, autocomplete: 'off' });
+}
+
+// Save a follow-up separately from a due date or the action that sent a reply.
+function openWaitingFollowup(matter, previous) {
+  if (document.querySelector('[data-waiting-followup-editor]') || staleMatterControl(matter)) return;
+  const session = drawn.session;
+  const route = location.hash;
+  const opener = document.activeElement;
+  const search = el('input', { type: 'search', maxlength: 100, 'aria-label': 'Search saved contacts', autocomplete: 'off' });
+  const contacts = el('select', { required: true, 'aria-label': 'Waiting for' },
+    el('option', { value: '', text: 'Choose a saved contact' }));
+  if (previous) contacts.append(el('option', { value: previous.person, text: previous.name || 'Saved person unavailable', selected: true }));
+  const day = dateControl(previous?.check_back ?? '');
+  day.required = true;
+  day.setAttribute('aria-label', 'Check-back date');
+  const status = el('p', { class: 'mail-write-state', role: 'status' });
+  const find = el('button', { class: 'button', type: 'button', text: 'Find contacts' });
+  const save = el('button', { class: 'button button-main', type: 'submit', text: 'Save Waiting follow-up' });
+  const cancel = el('button', { class: 'button button-quiet', type: 'button', text: 'Cancel' });
+  const form = el('form', {},
+    el('div', { class: 'mail-write-field' }, el('span', { text: 'Find a saved contact by name' }), search, find),
+    el('label', { class: 'mail-write-field' }, el('span', { text: 'Waiting for' }), contacts),
+    el('label', { class: 'mail-write-field' }, el('span', { text: 'Check-back date' }), day),
+    status, save, cancel);
+  const dialog = el('dialog', { class: 'mail-write-discard-dialog', 'data-waiting-followup-editor': '',
+    'aria-labelledby': 'waiting-followup-title' }, el('h2', { id: 'waiting-followup-title', text: 'Waiting follow-up' }),
+    el('p', { class: 'mail-message-from', text: matter.title }), form);
+  const here = () => dialog.open && drawn.session === session && location.hash === route;
+  let busy = false;
+  let pending = null;
+
+  function removeDialog() {
+    if (!dialog.isConnected) return;
+    window.removeEventListener('hashchange', leave);
+    dialog.remove();
+    if (location.hash === route && visibleControl(opener)) opener.focus({ preventScroll: true });
+  }
+  function closeDialog() {
+    if (dialog.open) dialog.close();
+    removeDialog();
+  }
+  const leave = () => { if (!here()) closeDialog(); };
+  cancel.addEventListener('click', closeDialog);
+  dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
+  dialog.addEventListener('close', removeDialog, { once: true });
+  window.addEventListener('hashchange', leave);
+
+  async function findContacts() {
+    if (!here() || busy || pending) return;
+    busy = true;
+    find.disabled = save.disabled = true;
+    status.textContent = 'Finding saved contacts…';
+    try {
+      const listed = await call('person_list', { search: search.value.trim(), size: 12 });
+      if (!here()) return;
+      if (listed.result !== 'listed') {
+        status.textContent = listed.description;
+        return;
+      }
+      const people = listed.people;
+      const options = await Promise.all(people.map(async (person) => {
+        const sharedName = people.some((other) => other.id !== person.id && other.name.toLowerCase() === person.name.toLowerCase());
+        const methods = sharedName ? await call('person_reach_list', { person: person.id }) : null;
+        const address = methods?.reach?.[0]?.shown;
+        return el('option', { value: person.id, text: sharedName ? `${person.name} · ${address ?? 'No saved contact method'} · ${person.id.slice(-6)}` : person.name });
+      }));
+      if (!here()) return;
+      contacts.replaceChildren(el('option', { value: '', text: 'Choose a saved contact' }), ...options);
+      status.textContent = people.length === 0 ? 'No saved contacts matched.' : listed.next ? 'Refine the name to see other matches.' : '';
+      contacts.focus();
+    } finally {
+      busy = false;
+      find.disabled = save.disabled = false;
+    }
+  }
+
+  find.addEventListener('click', () => void findContacts());
+  search.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void findContacts(); }
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!here() || busy) return;
+    pending ??= { matter: matter.id, version: matter.version, person: contacts.value, check_back: day.value, request_id: crypto.randomUUID() };
+    busy = true;
+    for (const input of [find, contacts, day, save, cancel]) input.disabled = true;
+    const answer = await send('matter_waiting_followup', pending, AbortSignal.timeout(MATTER_REPLY_TIMEOUT));
+    busy = false;
+    if (!here()) { closeDialog(); return; }
+    cancel.disabled = false;
+    if (answer.result === 'changed' || answer.result === 'already_so') {
+      rememberMatterRead(answer.matter);
+      rebaseDrafts(view.drafts, matter.id, matter.version, answer.matter.version);
+      closeDialog();
+      showNotice(answer.description);
+      await rerender();
+    } else if (answer.result === 'unavailable') {
+      status.textContent = 'Save was not confirmed. Retry checks the same request.';
+      save.textContent = 'Retry save';
+      save.disabled = false;
+    } else if (answer.result === 'changed_since') {
+      status.textContent = 'The matter changed. Close and reopen this form before choosing again.';
+    } else {
+      pending = null;
+      status.textContent = answer.description;
+      save.textContent = 'Save Waiting follow-up';
+      for (const input of [find, contacts, day, save]) input.disabled = false;
+    }
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  search.focus();
 }
 
 // The control for a value of one of the person's fields: words, a number, a
@@ -5606,6 +5735,13 @@ function smsReplyControl(input) {
           if (destination === location.hash) button.focus();
           else location.hash = destination;
         },
+        followUp: input.matter === undefined ? undefined : async () => {
+          if (!live()) return;
+          const answer = await call('matter_get', { matter: input.matter });
+          if (!live() || answer.result !== 'matter' || answer.matter.id !== input.matter) return;
+          rememberMatterRead(answer.matter);
+          openWaitingFollowup(answer.matter, answer.waiting_followup);
+        },
         onClose() {
           if (smsMount === opened) smsMount = null;
           opened.restore(true);
@@ -5649,7 +5785,8 @@ function mailReplyButton(message, matter) {
         const copy = await call('brief_reply_recovery', key);
         return { key, copy, deadline: started + copy.remaining_ms };
       } : undefined;
-      briefMailLaunch = { route, back, session, link: message.link, account: parent.account, thread: parent.thread, message: parent.parent, verifySent };
+      briefMailLaunch = { route, back, session, matter: matter.id, link: message.link,
+        account: parent.account, thread: parent.thread, message: parent.parent, verifySent };
       location.hash = route;
     } finally {
       button.disabled = false;
@@ -8131,7 +8268,8 @@ const writer = mailWriter({ el, icon, call, notice: showNotice, scope: writeMail
     const back = previous?.session === session && previous.account === account && previous.thread === thread &&
       previous.message === message ? previous.back : null;
     const route = mailHref({ account, place: 'primary' }, thread);
-    briefMailLaunch = { route, back, session, account, thread, message, adoption };
+    briefMailLaunch = { route, back, session, account, thread, message, adoption,
+      matter: back !== null ? previous.matter : undefined };
     location.hash = route;
   } });
 
@@ -8806,7 +8944,7 @@ async function renderMail(path, params) {
           return;
         }
         if (threadFence.account !== launch.account) return;
-        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption, launch.verifySent);
+        return writer.beginBriefReply(launch.thread, launch.message, back, launch.adoption, launch.verifySent, launch.matter);
       });
     }
   }

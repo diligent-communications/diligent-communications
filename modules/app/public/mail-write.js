@@ -396,7 +396,8 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       const show = (openThread) => {
         const slot = openThread !== null && openThread === thread ? 'inline' : 'dock';
         if (draft.sharedReply !== undefined) {
-          if (slot === 'inline') void beginSharedReply(thread, draft.sharedReply.message, draft.origin, draft.sharedReply.exact);
+          if (slot === 'inline') void beginSharedReply(thread, draft.sharedReply.message, draft.origin,
+            draft.sharedReply.exact, undefined, undefined, draft.sharedReply.matter);
           else void openDraftRow(draft.id, draft.sharedReply.thread, null);
           return;
         }
@@ -1490,7 +1491,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
     } finally { if (opening === token) opening = null; }
   }
 
-  async function beginSharedReply(thread, message, origin, exact = false, adoption, verifySent) {
+  async function beginSharedReply(thread, message, origin, exact = false, adoption, verifySent, matter) {
     const area = canWrite();
     if (area === null || !area.sendHere(thread)) return;
     const inline = editors.get('inline');
@@ -1539,7 +1540,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       }
       let release;
       const closed = new Promise((resolve) => { release = resolve; });
-      const sharedReply = { key, thread, message, exact, release, verifySent, attempt: marker?.data.attempt, bound: marker?.data.bound,
+      const sharedReply = { key, thread, message, exact, release, verifySent, matter, attempt: marker?.data.attempt, bound: marker?.data.bound,
         unresolved: marker !== null && !marker.data.discarded,
         discarded: marker?.data.discarded ? marker.data.attempt : undefined, adopted: marker?.data.adopted === true,
         keptWords: marker?.data.adopted && kept !== null ? kept.data.values : undefined };
@@ -1772,7 +1773,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   }
 
   return {
-    begin, beginBriefReply: (thread, message, origin, adoption, verifySent) => beginSharedReply(thread, message, origin, true, adoption, verifySent),
+    begin, beginBriefReply: (thread, message, origin, adoption, verifySent, matter) => beginSharedReply(thread, message, origin, true, adoption, verifySent, matter),
     openDraftRow, threadActions, leave, forget, initDropNotice,
     recoveryDeadline: () => Math.min(...[...editors.values()].map((draft) => draft.recoveryCopy?.deadline ?? Infinity)),
     expireRecovery() {

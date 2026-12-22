@@ -313,7 +313,7 @@ function consumedDraft(active) {
   return { text: active.input.text, version: decision ? decision.version : active.draftVersion ?? null };
 }
 
-export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal }) {
+export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal, followUp }) {
   const key = scope.key;
   const origin = originInput(scope.origin);
   const lookup = { key, origin: { ...scope.origin }, ...(id(scope.sourceLine) && { sourceLine: scope.sourceLine }) };
@@ -1051,7 +1051,10 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         if (successor) {
           actions.append(button('Edit earlier draft', act(editPendingDraft, () => body.querySelector('textarea') ?? title)));
         }
-        if (statusRead && completed(status)) actions.append(button('Write another text', act(finish), true));
+        if (statusRead && completed(status)) {
+          if (followUp) actions.append(button('Set check-back', act(followUp)));
+          actions.append(button('Write another text', act(finish), true));
+        }
         if (statusRead && displayedIntent && openOriginal) actions.append(button('Open original', act(returnToOriginal)));
       }
     } else {
