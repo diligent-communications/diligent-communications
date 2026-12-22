@@ -127,6 +127,13 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'matter_undo_done',
     // An agent reads the saved receipt. The owner screen can refresh the issue.
     'github_issue_link_status',
+    // Agent issue proposals are wired into the Brief approval screen in Home's integration step.
+    'github_issue_propose',
+    'github_issue_proposal_list',
+    'github_issue_proposal_get',
+    'github_issue_proposal_edit',
+    'github_issue_proposal_dismiss',
+    'github_issue_proposal_approve',
     // An agent proposes a reply. The screen can read and discard it.
     'action_prepare',
     // An agent suggests a dated step. The person accepts or declines it on

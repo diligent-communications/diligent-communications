@@ -2026,6 +2026,28 @@ const PROBES: readonly Probe[] = [
   { operation: 'github_issue_change_member', input: ({ fence }) => ({ matter: fence, issue_id: 'I_synthetic',
     collection: 'assignees', action: 'add', node: 'U_anja', name: 'anja-sample', confirm: true }), result: 'issue_member_unavailable', changes: false },
   { operation: 'github_issue_comment', input: ({ fence }) => ({ matter: fence, body: 'Synthetic comment', confirm: true }), result: 'issue_unverified', changes: false },
+  { operation: 'github_issue_propose', input: ({ stone }) => ({ matter: stone, title: 'Proposed issue title', body: 'Short shared summary.' }), result: 'proposed', changes: false },
+  { operation: 'github_issue_proposal_list', input: ({ stone }) => ({ matter: stone }), result: 'listed', changes: false },
+  {
+    operation: 'github_issue_proposal_get',
+    input: async ({ setup, stone, made }) => {
+      const [proposal] = (await run(setup.door, you, 'github_issue_proposal_list', { matter: stone })).proposals as string[];
+      assert.ok(proposal);
+      return { proposal: (made.issueProposal = proposal) };
+    },
+    result: 'proposal', changes: false,
+  },
+  { operation: 'github_issue_proposal_edit', input: ({ made }) => ({ proposal: made.issueProposal, version: 1, title: 'Updated issue title' }), result: 'edited', changes: false },
+  { operation: 'github_issue_proposal_dismiss', input: ({ made }) => ({ proposal: made.issueProposal }), result: 'dismissed', changes: false },
+  {
+    operation: 'github_issue_proposal_approve',
+    input: async ({ setup, stone }) => {
+      const proposed = await run(setup.door, you, 'github_issue_propose', { matter: stone, title: 'Approved issue title', body: 'Shared text.' });
+      assert.equal(proposed.result, 'proposed');
+      return { proposal: proposed.proposal, version: 1, repository: githubDestination.repository, repository_id: githubDestination.id, confirm: true };
+    },
+    result: 'issue_created', changes: false,
+  },
   {
     operation: 'event_dismiss',
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
