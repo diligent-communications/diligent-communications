@@ -188,9 +188,6 @@ type MailboxForChange = MailboxOpened | { kind: 'needs_wider_permission'; querie
 
 export type Connections = {
   work: Readonly<Record<string, Work>>;
-  // The trusted current workspace origin derived from `returnTo`, or null when
-  // opened without a request address.
-  origin: string | null;
   // The owner's calendar grants, for the calendar adapter in calendar.ts
   // alone: an account with none, a Gmail-only one included, is not listed and
   // has no sign-in. See the contract, step 7.
@@ -321,18 +318,6 @@ function renewedBearer(fields: Record<string, unknown>): string | null {
 
 function invalid(about: string): Outcome {
   return answer('invalid_input', `The input is not what this operation takes. For \`account_connect_start\`, ${about}.`);
-}
-
-function originOf(returnTo: string | null): string | null {
-  if (returnTo === null) return null;
-  try {
-    const parsed = new URL(returnTo);
-    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin !== 'null'
-      ? parsed.origin
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 export function openConnections(options: {
@@ -1063,5 +1048,5 @@ export function openConnections(options: {
     ],
   });
 
-  return { work, origin: originOf(returnTo), signIn, openMailbox, accountStates, readOnly, draftAccounts, calendarGrants, contactsSignIn };
+  return { work, signIn, openMailbox, accountStates, readOnly, draftAccounts, calendarGrants, contactsSignIn };
 }

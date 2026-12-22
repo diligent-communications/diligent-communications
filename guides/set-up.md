@@ -182,6 +182,7 @@ Issue creation is off by default. To allow it on an authorized deployment, set a
 | --- | --- |
 | `GITHUB_ISSUE_CREATION_ENABLED` | The string `true` enables creation. Omit it or use the string `false` to disable creation. |
 | `GITHUB_ISSUE_DIRECT_AGENT_IDS` | Optional. Comma-separated durable 16-hex agent IDs (from `agent_list` or `whoami`, never display names) permitted to call `github_issue_submit` while switched on at Act. Omit or leave empty to keep direct agent submission off. Any malformed entry disables direct agent submission for all agents. |
+| `GITHUB_ISSUE_WORKSPACE_ORIGIN` | Optional (required for `github_issue_submit`). The server-owned canonical workspace origin used to construct outbound Comms matter permalinks (for example `https://comms.example.com`; `http://` is permitted only for loopback hosts `127.0.0.1`, `localhost`, or `[::1]`). Must have no path, query, fragment, trailing slash, or credentials. |
 | `GITHUB_ISSUE_REPOSITORY` | One private repository written as `OWNER/REPO`, with Issues enabled |
 | `GITHUB_ISSUE_REPOSITORY_ID` | The same repository's numeric GitHub ID, set as a decimal string |
 | `GITHUB_ISSUE_TOKEN` | A server-side secret with a fine-grained personal access token restricted to the selected repository. Grant Issues read and write, and Metadata read. Complete resource-owner approval if required. |

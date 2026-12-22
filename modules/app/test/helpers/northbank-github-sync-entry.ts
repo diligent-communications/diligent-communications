@@ -18,6 +18,7 @@ export default {
       app = program(gmailReader, pretendGoogle({ gmail }), undefined, (currentEnv) => githubIssues({
         ...fictionalGitHubBindings,
         ...(currentEnv.GITHUB_ISSUE_DIRECT_AGENT_IDS === undefined ? {} : { GITHUB_ISSUE_DIRECT_AGENT_IDS: currentEnv.GITHUB_ISSUE_DIRECT_AGENT_IDS }),
+        ...(currentEnv.GITHUB_ISSUE_WORKSPACE_ORIGIN === undefined ? {} : { GITHUB_ISSUE_WORKSPACE_ORIGIN: currentEnv.GITHUB_ISSUE_WORKSPACE_ORIGIN }),
       }, (outbound) => sendHere(new Request(provider, outbound))));
       return new Response(null, { status: 204 });
     }

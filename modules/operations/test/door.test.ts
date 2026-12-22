@@ -1176,7 +1176,7 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['github_issue_comment', ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
       ['github_issue_propose', ['issue_unconfigured', 'issue_in_progress']],
       ['github_issue_proposal_approve', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
-      ['github_issue_submit', ['issue_unknown', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
+      ['github_issue_submit', ['issue_unknown', 'issue_destination_unverified', 'issue_creation_held', 'request_id_reused']],
     ],
   );
   const store = standIn();
