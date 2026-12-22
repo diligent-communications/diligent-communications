@@ -2766,6 +2766,7 @@ test('an install made before this slice gains the table when its database is nex
     'effects_calendar_proposals',
     'effects_github_comment_attempts',
     'effects_github_comments',
+    'effects_github_issue_proposals',
     'effects_github_issues',
     'effects_github_requests',
     'effects_prepared_replies',

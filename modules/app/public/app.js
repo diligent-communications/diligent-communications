@@ -135,6 +135,9 @@ export const CHANGES = [
   'github_issue_edit_details',
   'github_issue_change_member',
   'github_issue_comment',
+  'github_issue_proposal_edit',
+  'github_issue_proposal_dismiss',
+  'github_issue_proposal_approve',
 ];
 
 export const KIND_NAMES = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -2578,20 +2581,37 @@ async function chooseMore(choice) {
 
 let githubIssueView = 0;
 let githubIssueRoute = null;
+let githubProposalInput = null;
 
 function closeGitHubIssue() {
   githubIssueView += 1;
   githubIssueRoute = null;
+  githubProposalInput = null;
   const dialog = document.getElementById('github-issue');
   if (dialog === null) return;
   if (dialog.open) dialog.close();
   const form = dialog.querySelector('form');
-  dialog.querySelector('[data-github-confirm]').onclick = null;
-  dialog.querySelector('[data-github-link-existing]').onclick = null;
+  const fields = form.querySelector('fieldset');
+  const confirm = dialog.querySelector('[data-github-confirm]');
+  const linkExisting = dialog.querySelector('[data-github-link-existing]');
+  const proposalSave = dialog.querySelector('[data-github-proposal-save]');
+  const proposalDismiss = dialog.querySelector('[data-github-proposal-dismiss]');
+  confirm.onclick = null;
+  linkExisting.onclick = null;
+  proposalSave.onclick = null;
+  proposalDismiss.onclick = null;
+  confirm.hidden = linkExisting.hidden = proposalSave.hidden = proposalDismiss.hidden = true;
+  fields.disabled = confirm.disabled = linkExisting.disabled = proposalSave.disabled = proposalDismiss.disabled = false;
   const recovery = dialog.querySelector('[data-github-recovery]');
-  recovery.querySelector('button').onclick = null;
+  recovery.hidden = true;
+  recovery.disabled = false;
+  recovery.querySelector('[data-github-review]').onclick = null;
+  recovery.querySelector('[data-github-check-unlinked]').onclick = null;
   recovery.querySelector('input').oninput = null;
   recovery.querySelector('input').value = '';
+  recovery.querySelector('[data-github-inventory-status]').textContent = '';
+  recovery.querySelector('[data-github-unlinked]').replaceChildren();
+  recovery.querySelector('[data-github-unlinked]').hidden = true;
   form.reset();
   dialog.querySelector('[data-github-status]').replaceChildren();
   dialog.querySelector('[data-github-sync]').replaceChildren();
@@ -2829,6 +2849,8 @@ async function openGitHubIssue(matter) {
   const unlinked = inventoryPanel.querySelector('[data-github-unlinked]');
   const submit = form.querySelector('[data-github-confirm]');
   const linkChoice = form.querySelector('[data-github-link-existing]');
+  const proposalSave = form.querySelector('[data-github-proposal-save]');
+  const proposalDismiss = form.querySelector('[data-github-proposal-dismiss]');
   const close = form.querySelector('[data-github-close]');
   const status = form.querySelector('[data-github-status]');
   const sync = form.querySelector('[data-github-sync]');
@@ -2838,6 +2860,12 @@ async function openGitHubIssue(matter) {
   const route = githubIssueRoute = location.hash;
   const current = () => opened === githubIssueView && dialog.open && location.hash === route;
   let choiceVersion = 0;
+  const clearProposalControls = () => {
+    githubProposalInput = null;
+    proposalSave.onclick = proposalDismiss.onclick = null;
+    proposalSave.hidden = proposalDismiss.hidden = true;
+    proposalSave.disabled = proposalDismiss.disabled = false;
+  };
   const showFields = (show) => {
     fields.hidden = submit.hidden = !show;
     close.textContent = show ? 'Cancel' : 'Close';
@@ -2845,6 +2873,8 @@ async function openGitHubIssue(matter) {
 
   async function showReceipt(feedback = '') {
     ++choiceVersion;
+    clearProposalControls();
+    showFields(false);
     recovery.hidden = linkChoice.hidden = true;
     heading.textContent = 'GitHub issue';
     const notice = feedback === '' ? null : el('p', { text: feedback, role: 'status', tabindex: '-1' });
@@ -2909,9 +2939,12 @@ async function openGitHubIssue(matter) {
     if (issue.can_sync === true) sync.append(githubIssueActions(issue, current, showReceipt));
   }
 
-  function showExisting(issue, recovering, back) {
+  function showExisting(issue, recovering, back, backLabel = 'Back to create issue') {
     ++choiceVersion;
+    clearProposalControls();
+    sync.replaceChildren();
     showFields(false);
+    submit.disabled = linkChoice.disabled = recovery.disabled = review.disabled = false;
     heading.textContent = recovering ? 'GitHub issue status' : 'Link existing GitHub issue';
     destination.textContent = `${recovering ? 'Original destination' : 'Private destination'} · ${issue.repository}`;
     status.textContent = recovering
@@ -2919,7 +2952,7 @@ async function openGitHubIssue(matter) {
         : 'Creation may still be in progress. Reopen the GitHub action to check its outcome.'
       : '';
     linkChoice.hidden = back === undefined;
-    linkChoice.textContent = 'Back to create issue';
+    linkChoice.textContent = backLabel;
     linkChoice.onclick = back ?? null;
     if (recovering && !issue.recoverable) return;
     recovery.hidden = false;
@@ -3015,8 +3048,452 @@ async function openGitHubIssue(matter) {
     };
   }
 
+  function showCreate(targetDestination, feedback = '') {
+    ++choiceVersion;
+    clearProposalControls();
+    sync.replaceChildren();
+    recovery.hidden = true;
+    destination.textContent = `Private destination · ${targetDestination.repository}`;
+    linkChoice.hidden = false;
+    linkChoice.disabled = false;
+    linkChoice.textContent = 'Link existing issue';
+    linkChoice.onclick = () => showExisting(targetDestination, false, () => showCreate(targetDestination));
+    submit.textContent = 'Create GitHub issue';
+    submit.disabled = false;
+    fields.disabled = false;
+    heading.textContent = 'Create GitHub issue';
+    status.textContent = feedback;
+    showFields(true);
+    title.focus();
+    submit.onclick = () => void createIssue(targetDestination);
+  }
+
+  async function createIssue(targetDestination) {
+    if (!current() || submit.disabled || submit.hidden || (typeof form.reportValidity === 'function' && !form.reportValidity())) return;
+    if (!title.value.trim()) {
+      status.textContent = 'Enter an issue title.';
+      title.focus();
+      return;
+    }
+    const input = { matter: matter.id, repository: targetDestination.repository, repository_id: targetDestination.id,
+      title: title.value, body: body.value, confirm: true };
+    linkChoice.disabled = fields.disabled = submit.disabled = true;
+    close.textContent = 'Close';
+    status.textContent = 'Creating GitHub issue…';
+    const answer = await call('github_issue_create', input);
+    if (endedAnswer(answer)) return;
+    const created = answer.result === 'issue_created' || answer.result === 'issue_already_attached';
+    if (current()) {
+      showFields(!created && !['issue_unknown', 'unavailable', 'issue_destination_changed', 'issue_creation_held'].includes(answer.result));
+      const message = answer.result === 'unavailable'
+        ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
+        : answer.description;
+      status.textContent = message;
+      linkChoice.disabled = fields.disabled = submit.disabled = false;
+      linkChoice.hidden = submit.hidden;
+      if (submit.hidden) close.focus();
+      if (created) await showReceipt(answer.result === 'issue_already_attached' ? answer.description : '');
+      else if (answer.result === 'issue_unknown') showExisting(answer, true);
+    }
+    if (created || answer.result === 'issue_unknown') await rerender();
+  }
+
+  function showProposal(initialProposal, currentStatus) {
+    let active = { ...initialProposal };
+    let conflict = null;
+    let busy = false;
+
+    const isDirty = () => title.value !== active.title || body.value !== active.body;
+    const isRefused = () => active.refused_version === active.version;
+    const canApprove = () => active.state === 'pending' && active.configured === true &&
+      active.destination_current === true && active.can_create === true;
+    const destinationLine = () => {
+      const prefix = active.configured && active.destination_current ? 'Private destination' : 'Proposal destination';
+      return `${prefix} · ${active.repository} (ID ${active.repository_id}) · Version ${active.version}`;
+    };
+
+    function renderProposalMeta() {
+      const parts = [];
+      if (active.state === 'pending' && conflict?.kind !== 'settled') {
+        if (!active.configured) {
+          parts.push(el('p', { text: 'GitHub issue creation is not configured for this installation. You can inspect, edit or dismiss this local draft.' }));
+        } else if (!active.destination_current) {
+          const nowRepo = currentStatus?.destination ? ` (${currentStatus.destination.repository}, ID ${currentStatus.destination.id})` : '';
+          parts.push(el('p', { text: `The configured GitHub destination changed${nowRepo}. Creation is unavailable for this proposal; you can inspect, edit or dismiss the local draft.` }));
+        } else if (!active.can_create) {
+          parts.push(el('p', { text: 'GitHub issue creation is disabled for this installation. You can inspect, edit or dismiss this local draft.' }));
+        } else if (isDirty() && conflict === null) {
+          parts.push(el('p', { text: 'Save draft edits privately before creating the GitHub issue.' }));
+        } else if (isRefused() && conflict === null) {
+          parts.push(el('p', { text: `Version ${active.version} was refused. Edit and save a new draft version, or dismiss this proposal.` }));
+        }
+      }
+      if (conflict !== null) {
+        const panel = el('div', { 'data-github-proposal-conflict': true });
+        if (conflict.kind === 'changed') {
+          if (conflict.latest !== null) {
+            panel.append(
+              el('p', { text: `Proposal changed to version ${conflict.latest.version} on the server. Your text stays in the form until you choose how to reconcile it.` }),
+              el('dl', {},
+                el('dt', { text: 'Saved version' }), el('dd', { text: `Version ${conflict.latest.version}` }),
+                el('dt', { text: 'Saved title' }), el('dd', { text: conflict.latest.title }),
+                el('dt', { text: 'Saved body' }), el('dd', { text: conflict.latest.body || '(empty)' })),
+            );
+            const loadLatest = el('button', {
+              type: 'button', class: 'button', 'data-github-proposal-load-latest': true,
+              text: `Load saved version ${conflict.latest.version}`, disabled: busy,
+            });
+            loadLatest.onclick = () => {
+              if (!current() || busy) return;
+              active = { ...conflict.latest };
+              conflict = null;
+              title.value = active.title;
+              body.value = active.body;
+              status.textContent = isRefused()
+                ? `Loaded saved version ${active.version}. Version ${active.version} was refused; edit and save a new draft version before creating.`
+                : `Loaded saved version ${active.version}. Review before creating.`;
+              updateProposalControls();
+              title.focus();
+            };
+            const saveOver = el('button', {
+              type: 'button', class: 'button', 'data-github-proposal-save-over': true,
+              text: `Save my edits as version ${conflict.latest.version + 1}`, disabled: busy,
+            });
+            saveOver.onclick = () => void saveDraft(conflict.latest.version);
+            panel.append(el('div', { class: 'agent-dialog-actions' }, loadLatest, saveOver));
+          } else {
+            panel.append(el('p', { text: `Proposal changed to version ${conflict.serverVersion}. Reload the latest draft before saving or creating.` }));
+            const reloadBtn = el('button', {
+              type: 'button', class: 'button', 'data-github-proposal-reload': true,
+              text: 'Reload latest draft', disabled: busy,
+            });
+            reloadBtn.onclick = () => void reconcileStale(conflict.serverVersion);
+            panel.append(el('div', { class: 'agent-dialog-actions' }, reloadBtn));
+          }
+        } else if (conflict.kind === 'settled') {
+          panel.append(el('p', { text: conflict.message }));
+          if (conflict.followLabel && conflict.follow) {
+            const followBtn = el('button', {
+              type: 'button', class: 'button', 'data-github-proposal-follow': true,
+              text: conflict.followLabel, disabled: busy,
+            });
+            followBtn.onclick = () => void conflict.follow();
+            panel.append(el('div', { class: 'agent-dialog-actions' }, followBtn));
+          }
+        }
+        parts.push(panel);
+      }
+      sync.replaceChildren(...parts);
+    }
+
+    function updateProposalControls() {
+      const pending = active.state === 'pending' && conflict?.kind !== 'settled';
+      const approvable = pending && canApprove();
+      heading.textContent = 'GitHub issue proposal';
+      destination.textContent = destinationLine();
+      fields.hidden = !pending && conflict === null;
+      fields.disabled = busy || !pending;
+      close.textContent = pending ? 'Cancel' : 'Close';
+
+      proposalSave.hidden = !pending || conflict !== null;
+      proposalSave.disabled = busy || !isDirty();
+      proposalSave.textContent = 'Save draft';
+
+      proposalDismiss.hidden = !pending;
+      proposalDismiss.disabled = busy;
+      proposalDismiss.textContent = 'Dismiss proposal';
+
+      const canLink = currentStatus?.destination !== null && currentStatus?.destination !== undefined;
+      linkChoice.hidden = !canLink || !pending;
+      linkChoice.disabled = busy;
+      linkChoice.textContent = 'Link existing issue';
+
+      submit.hidden = !approvable;
+      submit.disabled = busy || conflict !== null || isDirty() || isRefused();
+      submit.textContent = 'Create GitHub issue';
+
+      renderProposalMeta();
+    }
+
+    async function reconcileStale(serverVersion) {
+      busy = true;
+      updateProposalControls();
+      const latest = await call('github_issue_proposal_get', { proposal: active.proposal });
+      if (!current() || endedAnswer(latest)) return;
+      busy = false;
+      if (latest.result === 'proposal' && latest.matter === matter.id) {
+        if (latest.existing_link !== undefined) {
+          conflict = {
+            kind: 'settled',
+            message: latest.existing_link.number === null
+              ? 'An issue creation is already in progress for this matter. Your unsaved text is still in the form.'
+              : `This matter is already linked to GitHub issue #${latest.existing_link.number}. Your unsaved text is still in the form.`,
+            followLabel: latest.existing_link.number === null ? 'Check issue recovery' : 'Open linked issue',
+            follow: async () => {
+              clearProposalControls();
+              destination.textContent = `Original destination · ${latest.existing_link.repository}`;
+              if (latest.existing_link.number === null) showExisting(latest.existing_link, true);
+              else await showReceipt();
+            },
+          };
+        } else if (latest.state === 'created' && latest.issue) {
+          conflict = {
+            kind: 'settled',
+            message: `This proposal was already created as GitHub issue #${latest.issue.number}. Your text stays visible until you switch.`,
+            followLabel: 'Open linked issue',
+            follow: async () => {
+              clearProposalControls();
+              destination.textContent = `Original destination · ${latest.issue.repository}`;
+              await showReceipt();
+            },
+          };
+        } else if (latest.state === 'claimed' && latest.unresolved) {
+          conflict = {
+            kind: 'settled',
+            message: 'This proposal already has an issue creation in progress. Your text stays visible until you switch.',
+            followLabel: 'Check issue recovery',
+            follow: () => {
+              clearProposalControls();
+              destination.textContent = `Original destination · ${latest.unresolved.repository}`;
+              showExisting(latest.unresolved, true);
+            },
+          };
+        } else if (latest.state === 'pending') {
+          conflict = { kind: 'changed', latest, serverVersion: latest.version };
+        } else {
+          conflict = { kind: 'settled', message: 'This proposal is no longer waiting. Your text stays in the form until you close this dialog.' };
+        }
+      } else if (latest.result === 'unknown_proposal') {
+        conflict = { kind: 'settled', message: 'This proposal was dismissed or is no longer available. Your text stays in the form until you close this dialog.' };
+      } else {
+        conflict = { kind: 'changed', latest: null, serverVersion };
+      }
+      updateProposalControls();
+      sync.querySelector('button')?.focus();
+    }
+
+    async function saveDraft(baseVersion = active.version) {
+      if (!current() || busy) return;
+      if (typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+      const nextTitle = title.value;
+      const nextBody = body.value;
+      if (!nextTitle.trim() || /[\n\r\t]/.test(nextTitle)) {
+        status.textContent = 'Enter a single-line issue title.';
+        title.focus();
+        return;
+      }
+      const baseline = conflict?.kind === 'changed' && conflict.latest !== null ? conflict.latest : active;
+      if (conflict === null && nextTitle === active.title && nextBody === active.body) {
+        status.textContent = 'No draft changes to save.';
+        return;
+      }
+      if (conflict?.kind === 'changed' && conflict.latest !== null && nextTitle === baseline.title && nextBody === baseline.body) {
+        active = { ...baseline };
+        conflict = null;
+        status.textContent = isRefused()
+          ? `Loaded saved version ${active.version}. Version ${active.version} was refused; edit and save a new draft version before creating.`
+          : `Loaded saved version ${active.version}. Review before creating.`;
+        updateProposalControls();
+        return;
+      }
+      busy = true;
+      status.textContent = 'Saving draft privately…';
+      updateProposalControls();
+      const answer = await call('github_issue_proposal_edit', {
+        proposal: active.proposal,
+        version: baseVersion,
+        title: nextTitle,
+        body: nextBody,
+      });
+      if (!current() || endedAnswer(answer)) return;
+      busy = false;
+      if (answer.result === 'edited') {
+        active = { ...baseline, title: nextTitle, body: nextBody, version: answer.version, state: 'pending', refused_version: null };
+        conflict = null;
+        status.textContent = `Draft saved privately as version ${answer.version}. Nothing was sent to GitHub.`;
+        updateProposalControls();
+        (submit.hidden || submit.disabled ? close : submit).focus();
+        return;
+      }
+      if (answer.result === 'changed_since') {
+        status.textContent = 'This proposal changed while you were editing. Your edits are still here.';
+        await reconcileStale(answer.version);
+        return;
+      }
+      if (answer.result === 'not_pending' || answer.result === 'unknown_proposal') {
+        status.textContent = answer.description;
+        await reconcileStale(active.version);
+        return;
+      }
+      status.textContent = answer.description ?? 'Diligent could not save the draft.';
+      updateProposalControls();
+      title.focus();
+    }
+
+    async function dismissProposal() {
+      if (!current() || busy) return;
+      busy = true;
+      status.textContent = 'Dismissing proposal…';
+      updateProposalControls();
+      const answer = await call('github_issue_proposal_dismiss', { proposal: active.proposal });
+      if (!current() || endedAnswer(answer)) return;
+      busy = false;
+      if (answer.result === 'dismissed') {
+        clearProposalControls();
+        form.reset();
+        sync.replaceChildren();
+        const refreshed = await call('github_issue_status', { matter: matter.id });
+        if (!current() || endedAnswer(refreshed)) return;
+        if (refreshed.result === 'issue_status') {
+          const existing = refreshed.issues[0];
+          if (existing !== undefined) {
+            destination.textContent = `Original destination · ${existing.repository}`;
+            if (existing.number === null) showExisting(existing, true);
+            else await showReceipt(answer.description);
+            return;
+          }
+          if (refreshed.destination === null) {
+            heading.textContent = 'GitHub issue';
+            destination.textContent = '';
+            showFields(false);
+            status.textContent = `${answer.description} GitHub issue creation is not configured for this installation.`;
+            close.focus();
+            return;
+          }
+          destination.textContent = `Private destination · ${refreshed.destination.repository}`;
+          if (!refreshed.can_create) {
+            showExisting(refreshed.destination, false);
+            status.textContent = answer.description;
+            return;
+          }
+          title.value = matter.title;
+          body.value = '';
+          showCreate(refreshed.destination, answer.description);
+          return;
+        }
+        heading.textContent = 'GitHub issue';
+        showFields(false);
+        status.textContent = answer.description;
+        close.focus();
+        return;
+      }
+      if (answer.result === 'not_pending' || answer.result === 'unknown_proposal') {
+        status.textContent = answer.description;
+        await reconcileStale(active.version);
+        return;
+      }
+      status.textContent = answer.description ?? 'Diligent could not dismiss the proposal.';
+      updateProposalControls();
+    }
+
+    async function approveProposal() {
+      if (!current() || busy || submit.disabled || submit.hidden || conflict !== null || !canApprove()) return;
+      if (isDirty()) {
+        status.textContent = 'Save draft edits privately before creating the GitHub issue.';
+        updateProposalControls();
+        proposalSave.focus();
+        return;
+      }
+      if (isRefused()) {
+        status.textContent = `Version ${active.version} was refused. Edit and save a new draft version, or dismiss this proposal.`;
+        updateProposalControls();
+        return;
+      }
+      const input = {
+        proposal: active.proposal,
+        version: active.version,
+        repository: active.repository,
+        repository_id: active.repository_id,
+        confirm: true,
+      };
+      busy = true;
+      close.textContent = 'Close';
+      status.textContent = 'Creating GitHub issue…';
+      updateProposalControls();
+      const answer = await call('github_issue_proposal_approve', input);
+      if (endedAnswer(answer)) return;
+      const created = answer.result === 'issue_created' || answer.result === 'issue_already_attached';
+      if (current()) {
+        busy = false;
+        if (created) {
+          clearProposalControls();
+          showFields(false);
+          await showReceipt(answer.result === 'issue_already_attached' ? answer.description : '');
+        } else if (answer.result === 'issue_unknown') {
+          clearProposalControls();
+          showExisting(answer, true);
+        } else if (answer.result === 'changed_since') {
+          status.textContent = 'This proposal changed before approval. Review the current saved version before creating.';
+          await reconcileStale(answer.version);
+        } else if (answer.result === 'issue_destination_changed') {
+          active = { ...active, destination_current: false };
+          status.textContent = answer.description;
+          updateProposalControls();
+          close.focus();
+        } else if (answer.result === 'issue_creation_held') {
+          active = { ...active, can_create: false };
+          status.textContent = answer.description;
+          updateProposalControls();
+          close.focus();
+        } else if (answer.result === 'issue_unconfigured') {
+          active = { ...active, configured: false, can_create: false, destination_current: false };
+          status.textContent = answer.description;
+          updateProposalControls();
+          close.focus();
+        } else if (answer.result === 'issue_refused') {
+          active = { ...active, refused_version: answer.refused_version ?? active.version };
+          status.textContent = answer.description;
+          updateProposalControls();
+          title.focus();
+        } else if (answer.result === 'issue_destination_unverified') {
+          status.textContent = answer.description;
+          updateProposalControls();
+          close.focus();
+        } else if (answer.result === 'unavailable') {
+          clearProposalControls();
+          showFields(false);
+          linkChoice.hidden = true;
+          sync.replaceChildren();
+          status.textContent = 'Diligent did not get an answer. Close and reopen this action to check the issue status.';
+          close.focus();
+        } else if (answer.result === 'unknown_proposal') {
+          status.textContent = answer.description;
+          await reconcileStale(active.version);
+        } else {
+          status.textContent = answer.description ?? 'Diligent could not create the GitHub issue.';
+          updateProposalControls();
+          close.focus();
+        }
+      }
+      if (created || answer.result === 'issue_unknown') await rerender();
+    }
+
+    function renderProposal(feedback = '') {
+      ++choiceVersion;
+      recovery.hidden = true;
+      status.textContent = feedback;
+      githubProposalInput = () => {
+        if (!current() || busy) return;
+        updateProposalControls();
+      };
+      proposalSave.onclick = () => void saveDraft(active.version);
+      proposalDismiss.onclick = () => void dismissProposal();
+      submit.onclick = () => void approveProposal();
+      linkChoice.onclick = currentStatus?.destination
+        ? () => showExisting(currentStatus.destination, false, () => renderProposal(), 'Back to proposal')
+        : null;
+      updateProposalControls();
+      title.focus();
+    }
+
+    title.value = active.title;
+    body.value = active.body;
+    renderProposal();
+  }
+
   form.reset();
   submit.onclick = null;
+  clearProposalControls();
   sync.replaceChildren();
   recovery.hidden = linkChoice.hidden = true;
   fields.disabled = submit.disabled = recovery.disabled = review.disabled = linkChoice.disabled = false;
@@ -3040,6 +3517,44 @@ async function openGitHubIssue(matter) {
     else await showReceipt();
     return;
   }
+  const listed = await call('github_issue_proposal_list', { matter: matter.id });
+  if (!current() || endedAnswer(listed)) return;
+  if (listed.result !== 'listed') {
+    status.textContent = listed.description ?? 'Diligent could not load GitHub issue proposals.';
+    return;
+  }
+  const waiting = Array.isArray(listed.waiting)
+    ? listed.waiting.find((one) => one.matter === matter.id && (one.state === 'pending' || one.state === 'claimed'))
+    : undefined;
+  if (waiting !== undefined) {
+    const proposal = await call('github_issue_proposal_get', { proposal: waiting.proposal });
+    if (!current() || endedAnswer(proposal)) return;
+    if (proposal.result === 'proposal' && proposal.matter === matter.id) {
+      if (proposal.existing_link !== undefined) {
+        destination.textContent = `Original destination · ${proposal.existing_link.repository}`;
+        if (proposal.existing_link.number === null) showExisting(proposal.existing_link, true);
+        else await showReceipt();
+        return;
+      }
+      if (proposal.state === 'created' && proposal.issue) {
+        destination.textContent = `Original destination · ${proposal.issue.repository}`;
+        await showReceipt();
+        return;
+      }
+      if (proposal.state === 'claimed' && proposal.unresolved) {
+        destination.textContent = `Original destination · ${proposal.unresolved.repository}`;
+        showExisting(proposal.unresolved, true);
+        return;
+      }
+      if (proposal.state === 'pending') {
+        showProposal(proposal, found);
+        return;
+      }
+    } else if (proposal.result !== 'unknown_proposal') {
+      status.textContent = proposal.description ?? 'Diligent could not load the GitHub issue proposal.';
+      return;
+    }
+  }
   if (found.destination === null) {
     status.textContent = 'GitHub issue creation is not configured for this installation.';
     return;
@@ -3050,49 +3565,8 @@ async function openGitHubIssue(matter) {
     return;
   }
   title.value = matter.title;
-  function showCreate() {
-    ++choiceVersion;
-    recovery.hidden = true;
-    linkChoice.hidden = false;
-    linkChoice.textContent = 'Link existing issue';
-    linkChoice.onclick = () => showExisting(found.destination, false, showCreate);
-    submit.textContent = 'Create GitHub issue';
-    heading.textContent = 'Create GitHub issue';
-    status.textContent = '';
-    showFields(true);
-    title.focus();
-    submit.onclick = createIssue;
-  }
-  async function createIssue() {
-    if (!current() || submit.disabled || submit.hidden || !form.reportValidity()) return;
-    if (!title.value.trim()) {
-      status.textContent = 'Enter an issue title.';
-      title.focus();
-      return;
-    }
-    const input = { matter: matter.id, repository: found.destination.repository, repository_id: found.destination.id,
-      title: title.value, body: body.value, confirm: true };
-    linkChoice.disabled = fields.disabled = submit.disabled = true;
-    close.textContent = 'Close';
-    status.textContent = 'Creating GitHub issue…';
-    const answer = await call('github_issue_create', input);
-    if (endedAnswer(answer)) return;
-    const created = answer.result === 'issue_created' || answer.result === 'issue_already_attached';
-    if (current()) {
-      showFields(!created && !['issue_unknown', 'unavailable', 'issue_destination_changed', 'issue_creation_held'].includes(answer.result));
-      const message = answer.result === 'unavailable'
-        ? 'Diligent did not get an answer. Close and reopen this action to check the issue status.'
-        : answer.description;
-      status.textContent = message;
-      linkChoice.disabled = fields.disabled = submit.disabled = false;
-      linkChoice.hidden = submit.hidden;
-      if (submit.hidden) close.focus();
-      if (created) await showReceipt(answer.result === 'issue_already_attached' ? answer.description : '');
-      else if (answer.result === 'issue_unknown') showExisting(answer, true);
-    }
-    if (created || answer.result === 'issue_unknown') await rerender();
-  }
-  showCreate();
+  body.value = '';
+  showCreate(found.destination);
 }
 
 function drawBriefIssue(container, receipt, matter) {
@@ -12123,6 +12597,9 @@ if (typeof document !== 'undefined') {
   document.querySelector('[data-more-day]').addEventListener('input', () => clearMoreDayError(document.getElementById('more')));
   const github = document.getElementById('github-issue');
   github?.querySelector('form').addEventListener('submit', (event) => event.preventDefault());
+  const onGitHubProposalInput = () => githubProposalInput?.();
+  github?.querySelector('[name="title"]').addEventListener('input', onGitHubProposalInput);
+  github?.querySelector('[name="body"]').addEventListener('input', onGitHubProposalInput);
   github?.querySelector('[data-github-close]').addEventListener('click', closeGitHubIssue);
   github?.addEventListener('cancel', (event) => {
     event.preventDefault();

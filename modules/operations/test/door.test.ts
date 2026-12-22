@@ -119,6 +119,12 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.github_issue_link_status',
     'effects.github_issue_lookup',
     'effects.github_issue_member_choices',
+    'effects.github_issue_proposal_approve',
+    'effects.github_issue_proposal_dismiss',
+    'effects.github_issue_proposal_edit',
+    'effects.github_issue_proposal_get',
+    'effects.github_issue_proposal_list',
+    'effects.github_issue_propose',
     'effects.github_issue_read',
     'effects.github_issue_status',
     'effects.github_issue_update',
@@ -377,6 +383,12 @@ test('the levels, request IDs and named results are the ones the operations tabl
     github_issue_member_choices: ['you', false, 'issue_in_progress issue_member_choices issue_member_unavailable issue_no_claim issue_sync_held issue_unconfigured issue_unverified'],
     github_issue_change_member: ['you', true, 'issue_in_progress issue_member_unavailable issue_member_unchanged issue_member_unknown issue_no_claim issue_refused issue_sync_held issue_unconfigured issue_unverified issue_updated'],
     github_issue_comment: ['you', true, 'comment_added comment_ambiguous comment_refused comment_unknown issue_in_progress issue_no_claim issue_stale issue_sync_held issue_unconfigured issue_unverified request_id_reused'],
+    github_issue_propose: ['act', true, 'already_proposed issue_already_attached issue_in_progress issue_unconfigured proposed unknown_matter'],
+    github_issue_proposal_list: ['act', false, 'listed'],
+    github_issue_proposal_get: ['act', false, 'proposal unknown_proposal'],
+    github_issue_proposal_edit: ['act', true, 'edited not_pending unknown_proposal'],
+    github_issue_proposal_dismiss: ['you', true, 'dismissed not_pending unknown_proposal'],
+    github_issue_proposal_approve: ['you', true, 'issue_already_attached issue_created issue_creation_held issue_destination_changed issue_destination_unverified issue_refused issue_unconfigured issue_unknown request_id_reused unknown_matter unknown_proposal'],
     event_status: ['you', false, 'add_unknown added conflict pending unknown_proposal'],
     // The one operation that makes mail leave: the person's alone, with a
     // request ID. What came of a send is a read that may write the claim's
@@ -1160,6 +1172,8 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['github_issue_edit_details', ['issue_details_unknown', 'issue_conflict', 'issue_refused', 'issue_stale', 'issue_sync_held', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured']],
       ['github_issue_change_member', ['issue_member_unknown', 'issue_member_unavailable', 'issue_refused', 'issue_sync_held', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured']],
       ['github_issue_comment', ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused']],
+      ['github_issue_propose', ['issue_unconfigured', 'issue_in_progress']],
+      ['github_issue_proposal_approve', ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused']],
     ],
   );
   const store = standIn();

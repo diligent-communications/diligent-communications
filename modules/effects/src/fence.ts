@@ -18,7 +18,7 @@ import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX }
 import { preparedStep } from './prepared.ts';
 import { calendarStep } from './calendar.ts';
 import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
-import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
+import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueProposalRefusalStep, githubIssueProposalStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
 import { agentMailStep } from './agent-mail.ts';
 import { replyRecoveryRollbackStep, replyRecoveryStep } from './reply-recovery.ts';
 
@@ -143,6 +143,12 @@ export const effectsTables: Tables = {
       WHEN OLD.transport = 'copy' AND NEW.withdrawing_at IS NOT NULL
       BEGIN SELECT RAISE(IGNORE); END`,
     replyRecoveryRollbackStep,
+    // The Host assembly in `modules/host/src/parts.ts` inserts the Host-only
+    // `replyRecoveryPrivacyStep` immediately after `replyRecoveryRollbackStep`
+    // at `effects:28`. Steps appended below land at `effects:29+` on the Host
+    // while standalone `effectsTables` stays free of Access/Connections tables.
+    githubIssueProposalStep,
+    githubIssueProposalRefusalStep,
   ],
 };
 

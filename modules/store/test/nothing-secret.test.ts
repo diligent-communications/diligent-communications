@@ -225,6 +225,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_calendar_proposals',
     'effects_github_comment_attempts',
     'effects_github_comments',
+    'effects_github_issue_proposals',
     'effects_github_issues',
     'effects_github_requests',
     'effects_prepared_replies',

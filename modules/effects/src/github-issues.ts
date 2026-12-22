@@ -1,6 +1,6 @@
 import { ANY_OPERATION_RESULTS } from '../../../contracts/operation.ts';
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
-import { isId } from '../../../contracts/who.ts';
+import { isId, whoOf } from '../../../contracts/who.ts';
 import { assembleComments, compareIssue, confirmComments, confirmIssue, isGitHubRepository, issueCommentRequest, issueWrite, readIssue } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssueComment, GitHubIssueSnapshot, GitHubIssueStateValue, GitHubRepositoryIdentity, GitHubStateReason } from '../../../contracts/github-issue-sync.ts';
 import type { GitHubIssue, GitHubIssueIdentity, GitHubIssueMembers, GitHubIssues, GitHubRepository } from '../../connections/src/github.ts';
@@ -70,6 +70,36 @@ export const githubCommentRecoveryStep = [
 ];
 export const githubExistingLinkStep = 'ALTER TABLE effects_github_issues ADD COLUMN linked_existing INTEGER NOT NULL DEFAULT 0 CHECK (linked_existing IN (0, 1))';
 
+// Private agent-prepared issue proposals bound to one Brief matter, fixed
+// destination identity and version. Claim and receipt authority remains in
+// `effects_github_issues`; `claim_attempt` ties a proposal to its own claim.
+export const githubIssueProposalStep = [
+  `CREATE TABLE effects_github_issue_proposals (
+    id TEXT PRIMARY KEY CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+    matter TEXT NOT NULL CHECK (length(matter) BETWEEN 1 AND 64 AND matter NOT GLOB '*[^a-z0-9]*'),
+    who TEXT NOT NULL,
+    repository TEXT NOT NULL CHECK (length(repository) BETWEEN 1 AND 140),
+    repository_id INTEGER NOT NULL CHECK (repository_id > 0),
+    title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+    body TEXT NOT NULL CHECK (length(body) <= 10000),
+    version INTEGER NOT NULL CHECK (version >= 1),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'created')),
+    claim_attempt TEXT CHECK ((state = 'pending') = (claim_attempt IS NULL)),
+    made_at TEXT NOT NULL CHECK (length(made_at) = 24),
+    changed_at TEXT NOT NULL CHECK (length(changed_at) = 24)
+  ) STRICT`,
+  "CREATE UNIQUE INDEX effects_github_issue_proposals_one_waiting ON effects_github_issue_proposals (matter) WHERE state IN ('pending', 'claimed')",
+  'CREATE INDEX effects_github_issue_proposals_who ON effects_github_issue_proposals (who, made_at, id)',
+] as const;
+
+// Records the exact proposal version definitively refused by GitHub so Web,
+// CLI and MCP refuse repeat approval of that unchanged version across reopens,
+// sessions and restarts until a changed version is saved.
+export const githubIssueProposalRefusalStep =
+  'ALTER TABLE effects_github_issue_proposals ADD COLUMN refused_version INTEGER CHECK (refused_version IS NULL OR refused_version >= 1)';
+
+const PROPOSAL_ID = /^[0-9a-f]{32}$/;
+
 const results = {
   issue_status: 'The configured destination and any issue claims or receipts.',
   issue_inventory: 'The verified private issue list with link status.',
@@ -106,9 +136,21 @@ const results = {
   comment_refused: 'GitHub refused the comment. Nothing was added.',
   comment_unknown: 'Diligent cannot confirm whether GitHub added the comment. Read the issue before trying again.',
   comment_ambiguous: 'More than one GitHub comment matches this post’s recovery ID. Open GitHub to inspect the comments.',
+  proposed: 'A GitHub issue proposal is waiting for the owner. Nothing was sent to GitHub.',
+  already_proposed: 'This matter already has a GitHub issue proposal waiting.',
+  listed: 'The GitHub issue proposals visible to the caller, oldest first.',
+  proposal: 'A GitHub issue proposal and its current state.',
+  unknown_proposal: 'No GitHub issue proposal has that ID.',
+  edited: 'The issue proposal was updated to a new version. Nothing was sent to GitHub.',
+  dismissed: 'The issue proposal was dismissed. Nothing was sent to GitHub.',
+  not_pending: 'This issue proposal is no longer waiting and cannot be changed or dismissed.',
 } as const;
 
 const matter = { kind: 'text', max: 64, meaning: 'The matter ID from the Brief.' } as const;
+const proposalId = { kind: 'text', required: true, max: 32, meaning: 'The GitHub issue proposal ID.' } as const;
+const proposalVersion = { kind: 'count', required: true, min: 1, max: 1_000_000, meaning: 'The exact proposal version reviewed.' } as const;
+const proposalTitle = { kind: 'text', max: 200, lines: 'many', keep_space: true, meaning: 'The single-line issue title.' } as const;
+const proposalBody = { kind: 'text', min: 0, max: 10_000, lines: 'many', keep_space: true, meaning: 'The short shared issue description. Leave private notes and original messages in Diligent.' } as const;
 const number = { kind: 'count', min: 1, max: 2_147_483_647, meaning: 'The GitHub issue number in the pinned repository.' } as const;
 const linkRepository = { kind: 'count', required: false, min: 1, max: Number.MAX_SAFE_INTEGER,
   meaning: 'The configured private repository ID shown when linking an existing issue to a matter with no issue yet.' } as const;
@@ -260,7 +302,76 @@ export const githubIssueOperations: readonly Operation[] = [
     },
     not_kept: ['comment_refused', 'comment_unknown', 'comment_ambiguous', 'issue_sync_held', 'issue_stale', 'issue_unverified', 'issue_no_claim', 'issue_in_progress', 'issue_unconfigured', 'request_id_reused'],
   },
+  {
+    name: 'github_issue_propose', part: 'effects', level: 'act', changes: true, request_id: true,
+    meaning: 'Prepare a GitHub issue proposal for one Brief matter using the configured private destination. Nothing is sent to GitHub.',
+    input: {
+      matter: { ...matter, required: true },
+      title: { ...proposalTitle, required: true },
+      body: { ...proposalBody, required: true },
+    },
+    results: {
+      proposed: results.proposed, already_proposed: results.already_proposed, unknown_matter: results.unknown_matter,
+      issue_unconfigured: results.issue_unconfigured, issue_already_attached: results.issue_already_attached,
+      issue_in_progress: results.issue_in_progress,
+    },
+    not_kept: ['issue_unconfigured', 'issue_in_progress'],
+  },
+  {
+    name: 'github_issue_proposal_list', part: 'effects', level: 'act', changes: false, request_id: false,
+    meaning: 'List GitHub issue proposals, optionally for one matter. Agents see only their own proposals.',
+    input: { matter: { ...matter, required: false } },
+    results: { listed: results.listed },
+  },
+  {
+    name: 'github_issue_proposal_get', part: 'effects', level: 'act', changes: false, request_id: false,
+    meaning: 'Read one GitHub issue proposal, its version, destination and status. Agents can read only their own proposals.',
+    input: { proposal: proposalId },
+    results: { proposal: results.proposal, unknown_proposal: results.unknown_proposal },
+  },
+  {
+    name: 'github_issue_proposal_edit', part: 'effects', level: 'act', changes: true, request_id: true,
+    meaning: 'Edit a pending GitHub issue proposal at the exact version seen. Nothing is sent to GitHub.',
+    input: {
+      proposal: proposalId,
+      version: proposalVersion,
+      title: { ...proposalTitle, required: false },
+      body: { ...proposalBody, required: false },
+    },
+    results: { edited: results.edited, unknown_proposal: results.unknown_proposal, not_pending: results.not_pending },
+  },
+  {
+    name: 'github_issue_proposal_dismiss', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'Dismiss a pending GitHub issue proposal without contacting GitHub.',
+    input: { proposal: proposalId },
+    results: { dismissed: results.dismissed, unknown_proposal: results.unknown_proposal, not_pending: results.not_pending },
+  },
+  {
+    name: 'github_issue_proposal_approve', part: 'effects', level: 'you', changes: true, request_id: true,
+    meaning: 'After explicit owner confirmation of the exact proposal version and destination, create one GitHub issue for the matter.',
+    input: {
+      proposal: proposalId,
+      version: proposalVersion,
+      repository: { kind: 'text', required: true, max: 140, meaning: 'The destination shown to the owner.' },
+      repository_id: { kind: 'count', required: true, min: 1, max: Number.MAX_SAFE_INTEGER, meaning: 'The ID of the destination shown to the owner.' },
+      confirm: { kind: 'yes_no', required: true, meaning: 'Explicit approval to create this GitHub issue at the displayed destination.' },
+    },
+    results: {
+      issue_created: results.issue_created, issue_unknown: results.issue_unknown, issue_unconfigured: results.issue_unconfigured,
+      issue_destination_changed: results.issue_destination_changed, issue_destination_unverified: results.issue_destination_unverified,
+      issue_refused: results.issue_refused, issue_creation_held: results.issue_creation_held, unknown_matter: results.unknown_matter,
+      issue_already_attached: results.issue_already_attached, unknown_proposal: results.unknown_proposal,
+      request_id_reused: ANY_OPERATION_RESULTS.request_id_reused,
+    },
+    not_kept: ['issue_unknown', 'issue_unconfigured', 'issue_destination_changed', 'issue_destination_unverified', 'issue_refused', 'issue_creation_held', 'request_id_reused'],
+  },
 ];
+
+type ProposalRow = {
+  id: string; matter: string; who: string; repository: string; repository_id: number;
+  title: string; body: string; version: number; refused_version: number | null; state: 'pending' | 'claimed' | 'created';
+  claim_attempt: string | null; made_at: string; changed_at: string;
+};
 
 type IssueRow = {
   matter: string; repository: string; repository_id: number; repository_node: string | null; attempt: string;
@@ -300,6 +411,45 @@ function says(result: keyof typeof results, fields: Record<string, unknown> = {}
 function issueOf(row: IssueRow, now: Date) {
   const { matter, repository, repository_id, number } = row;
   return { matter, repository, repository_id, number, ...(number === null ? { recoverable: canRecover(row, now) } : {}) };
+}
+
+function issueUrl(row: Pick<IssueRow, 'repository' | 'number'>): string {
+  return `https://github.com/${row.repository}/issues/${row.number}`;
+}
+
+function validTitle(title: string): boolean {
+  return title.trim() !== '' && !/[\n\r\t]/.test(title);
+}
+
+function proposalDenied(): Outcome {
+  return { answer: { result: 'not_allowed', description: 'This GitHub issue proposal is not available to the caller.' } };
+}
+
+function proposalChangedSince(row: Pick<ProposalRow, 'id' | 'matter' | 'version'>): Outcome {
+  return {
+    answer: { result: 'changed_since', description: ANY_OPERATION_RESULTS.changed_since, proposal: row.id, version: row.version },
+    on: `matter:${row.matter}`,
+  };
+}
+
+function proposalIssueResult(proposal: Pick<ProposalRow, 'id' | 'version'>, row: IssueRow, now: Date): Outcome {
+  if (row.number === null) {
+    return says('issue_unknown', { proposal: proposal.id, version: proposal.version, ...issueOf(row, now) }, row.matter);
+  }
+  return says('issue_created', {
+    proposal: proposal.id, version: proposal.version, ...issueOf(row, now),
+    issue_id: row.issue_node, url: issueUrl(row),
+  }, row.matter);
+}
+
+function proposalConflictResult(proposal: Pick<ProposalRow, 'id' | 'version'>, row: IssueRow, now: Date): Outcome {
+  if (row.number === null) {
+    return says('issue_unknown', { proposal: proposal.id, version: proposal.version, ...issueOf(row, now) }, row.matter);
+  }
+  return says('issue_already_attached', {
+    proposal: proposal.id, version: proposal.version, ...issueOf(row, now),
+    url: issueUrl(row),
+  }, row.matter);
 }
 
 function resultOf(row: IssueRow, now: Date): Outcome {
@@ -446,6 +596,12 @@ export async function classifyGitHubIssueLinks(store: Pick<Store, 'rows'>, inven
 export function githubIssueWork(store: Store, matters: Matters, github: GitHubIssues | null): Readonly<Record<string, Work>> {
   async function find(id: string) {
     const [row] = await store.rows<IssueRow>('SELECT * FROM effects_github_issues WHERE matter = ?', id);
+    return row;
+  }
+
+  async function findProposal(id: string) {
+    if (!PROPOSAL_ID.test(id)) return undefined;
+    const [row] = await store.rows<ProposalRow>('SELECT * FROM effects_github_issue_proposals WHERE id = ?', id);
     return row;
   }
 
@@ -632,6 +788,55 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
     return assembly.coverage === 'complete' && (assembly.pages.length <= 1 || assembly.confirmed !== undefined);
   }
 
+  type ReleaseKind = 'refused' | 'unverified' | 'held';
+
+  // Authoritative claim-and-create path shared by direct owner creation and
+  // exact owner approval of an agent proposal. Commits the matter claim and
+  // request-ID reservation before issuing the single provider mutation.
+  async function claimAndCreate(options: {
+    id: string; requestId: string; fingerprint: string; run: string; now: Date;
+    repository: string; repositoryId: number; pinned: GitHubRepository;
+    title: string; body: string;
+    extraClaimWrites?: readonly Write[];
+    extraReleaseWrites?: (kind: ReleaseKind) => readonly Write[];
+    extraCreatedWrites?: (at: string) => readonly Write[];
+    onClash: () => Promise<Outcome>;
+    formatRow: (row: IssueRow) => Outcome;
+    refusalFields?: Record<string, unknown> | ((kind: ReleaseKind) => Record<string, unknown>);
+  }): Promise<Outcome> {
+    const {
+      id, requestId, fingerprint, run, now, repository, repositoryId, pinned, title, body,
+      extraClaimWrites = [], extraReleaseWrites, extraCreatedWrites, onClash, formatRow, refusalFields = {},
+    } = options;
+    const claimed = await store.land([
+      matters.stillMatter(id),
+      { sql: 'INSERT INTO effects_github_requests (request_id, fingerprint) VALUES (?, ?) ON CONFLICT(request_id) DO NOTHING', values: [requestId, fingerprint] },
+      stillTrue('SELECT 1 FROM effects_github_requests WHERE request_id = ? AND fingerprint = ?', [requestId, fingerprint]),
+      { sql: 'INSERT INTO effects_github_issues (matter, repository, repository_id, repository_node, attempt, claimed_at) VALUES (?, ?, ?, ?, ?, ?)',
+        values: [id, repository, repositoryId, pinned.node, run, now.toISOString()] },
+      ...extraClaimWrites,
+    ]);
+    if (claimed === 'clash') return onClash();
+
+    const answer = await github!.create(pinned, title, body);
+    if (answer.kind === 'refused' || answer.kind === 'unverified' || answer.kind === 'held') {
+      await store.land([
+        { sql: 'DELETE FROM effects_github_issues WHERE matter = ? AND attempt = ? AND number IS NULL', values: [id, run] },
+        ...(extraReleaseWrites?.(answer.kind) ?? []),
+      ]);
+      const fields = typeof refusalFields === 'function' ? refusalFields(answer.kind) : refusalFields;
+      return says(answer.kind === 'unverified' ? 'issue_destination_unverified' : answer.kind === 'held' ? 'issue_creation_held' : 'issue_refused', fields, id);
+    }
+    const row = (await find(id))!;
+    const at = new Date().toISOString();
+    const write = answer.kind === 'created' ? receiptWrite(row, answer.issue, at) : {
+      sql: 'UPDATE effects_github_issues SET uncertain_at = ? WHERE matter = ? AND attempt = ? AND number IS NULL',
+      values: [at, id, run],
+    };
+    await store.land([write, ...(answer.kind === 'created' ? (extraCreatedWrites?.(at) ?? []) : [])]);
+    return formatRow((await find(id))!);
+  }
+
   return {
     async github_issue_link_status({ input }) {
       const id = String(input.matter);
@@ -720,25 +925,27 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       if (!canRecover(row, now)) return says('issue_in_progress', {}, id);
       const found = await verified(row, Number(input.number));
       if (found === null || input.issue_id !== found.id) return says('issue_unverified', {}, id);
+      const at = new Date().toISOString();
       return {
         ...says('issue_attached', { number: found.number }, id),
         writes: [
           stillTrue('SELECT 1 FROM effects_github_issues WHERE matter = ? AND attempt = ? AND number IS NULL', [id, row.attempt]),
-          receiptWrite(row, found, new Date().toISOString()),
+          receiptWrite(row, found, at),
+          { sql: "UPDATE effects_github_issue_proposals SET state = 'created', refused_version = NULL, changed_at = ? WHERE matter = ? AND claim_attempt = ? AND state = 'claimed'",
+            values: [at, id, row.attempt] },
         ],
       };
     },
     async github_issue_create({ input, now, run }) {
       const id = String(input.matter);
       const title = String(input.title);
-      if (!isId(id) || input.confirm !== true || !title.trim() || /[\n\r\t]/.test(title)) {
+      if (!isId(id) || input.confirm !== true || !validTitle(title)) {
         return { answer: { result: 'invalid_input', description: 'Choose one matter, enter a single-line title, and confirm creation.' } };
       }
       if (run === undefined) throw new Error('GitHub issue creation needs a door run.');
       const requestId = String(input.request_id);
       const body = String(input.body);
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([id, input.repository, input.repository_id, title, body])));
-      const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const fingerprint = await fingerprintOf([id, input.repository, input.repository_id, title, body]);
       if (await reusedRequest(requestId, fingerprint)) return reused;
       const existing = await find(id);
       if (existing !== undefined) return resultOf(existing, now);
@@ -750,34 +957,238 @@ export function githubIssueWork(store: Store, matters: Matters, github: GitHubIs
       const pinned = await github.repository();
       if (pinned === null) return says('issue_destination_unverified', {}, id);
 
-      // The primary key is one effect per matter, across request IDs and
-      // configurations. Commit the reservation before sending any issue text.
-      const claimed = await store.land([
-        matters.stillMatter(id),
-        { sql: 'INSERT INTO effects_github_requests (request_id, fingerprint) VALUES (?, ?) ON CONFLICT(request_id) DO NOTHING', values: [requestId, fingerprint] },
-        stillTrue('SELECT 1 FROM effects_github_requests WHERE request_id = ? AND fingerprint = ?', [requestId, fingerprint]),
-        { sql: 'INSERT INTO effects_github_issues (matter, repository, repository_id, repository_node, attempt, claimed_at) VALUES (?, ?, ?, ?, ?, ?)',
-          values: [id, repository, repositoryId, pinned.node, run, now.toISOString()] },
-      ]);
-      if (claimed === 'clash') {
-        if (await reusedRequest(requestId, fingerprint)) return reused;
-        const won = await find(id);
-        return won === undefined ? { answer: { result: 'unavailable', description: 'The issue status changed. Check it again.' }, on: `matter:${id}` } : resultOf(won, now);
+      return claimAndCreate({
+        id, requestId, fingerprint, run, now, repository, repositoryId, pinned, title, body,
+        async onClash() {
+          if (await reusedRequest(requestId, fingerprint)) return reused;
+          const won = await find(id);
+          return won === undefined ? { answer: { result: 'unavailable', description: 'The issue status changed. Check it again.' }, on: `matter:${id}` } : resultOf(won, now);
+        },
+        formatRow: (row) => resultOf(row, now),
+      });
+    },
+    async github_issue_propose({ caller, input, now }) {
+      const id = String(input.matter);
+      const title = String(input.title);
+      const body = String(input.body);
+      if (!isId(id) || !validTitle(title)) {
+        return { answer: { result: 'invalid_input', description: 'Choose one matter and enter a single-line issue title.' } };
       }
-
-      const answer = await github.create(pinned, title, body);
-      if (answer.kind === 'refused' || answer.kind === 'unverified' || answer.kind === 'held') {
-        await store.land([{ sql: 'DELETE FROM effects_github_issues WHERE matter = ? AND attempt = ? AND number IS NULL', values: [id, run] }]);
-        return says(answer.kind === 'unverified' ? 'issue_destination_unverified' : answer.kind === 'held' ? 'issue_creation_held' : 'issue_refused', {}, id);
+      if (await matters.matter(id) === undefined) return says('unknown_matter');
+      if (github === null) return says('issue_unconfigured', {}, id);
+      const existing = await find(id);
+      if (existing !== undefined) {
+        return existing.number === null
+          ? says('issue_in_progress', {}, id)
+          : says('issue_already_attached', {}, id);
       }
-      const row = (await find(id))!;
-      const at = new Date().toISOString();
-      const write = answer.kind === 'created' ? receiptWrite(row, answer.issue, at) : {
-        sql: 'UPDATE effects_github_issues SET uncertain_at = ? WHERE matter = ? AND attempt = ? AND number IS NULL',
-        values: [at, id, run],
+      const waiting = await store.rows<{ id: string }>(
+        "SELECT id FROM effects_github_issue_proposals WHERE matter = ? AND state IN ('pending', 'claimed')", id,
+      );
+      if (waiting.length > 0) return says('already_proposed', {}, id);
+      const { repository, id: repositoryId } = github.destination;
+      const proposal = crypto.randomUUID().replaceAll('-', '');
+      const at = now.toISOString();
+      return {
+        ...says('proposed', { proposal, matter: id, repository, repository_id: repositoryId, version: 1 }, id),
+        writes: [
+          matters.stillMatter(id),
+          stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM effects_github_issues WHERE matter = ?)', [id]),
+          {
+            sql: `INSERT INTO effects_github_issue_proposals
+              (id, matter, who, repository, repository_id, title, body, version, state, made_at, changed_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)`,
+            values: [proposal, id, whoOf(caller)!, repository, repositoryId, title, body, at, at],
+          },
+        ],
       };
-      await store.land([write]);
-      return resultOf((await find(id))!, now);
+    },
+    async github_issue_proposal_list({ caller, input }) {
+      const id = input.matter === undefined ? null : String(input.matter);
+      if (id !== null && !isId(id)) return { answer: { result: 'invalid_input', description: 'Give a matter ID from the Brief.' } };
+      const scopedWho = caller.kind === 'agent' ? whoOf(caller) : null;
+      const rows = await store.rows<Pick<ProposalRow, 'id' | 'matter' | 'who' | 'repository' | 'repository_id' | 'version' | 'refused_version' | 'state'>>(
+        `SELECT id, matter, who, repository, repository_id, version, refused_version, state FROM effects_github_issue_proposals
+         WHERE (matter = ? OR ? IS NULL) AND (who = ? OR ? IS NULL) ORDER BY made_at, id`,
+        id, id, scopedWho, scopedWho,
+      );
+      const waiting = rows
+        .filter((row) => row.state === 'pending' || row.state === 'claimed')
+        .map((row) => ({
+          proposal: row.id, matter: row.matter, repository: row.repository, repository_id: row.repository_id,
+          version: row.version, state: row.state, by: row.who,
+          ...(row.state === 'pending' && row.refused_version === row.version ? { refused_version: row.refused_version } : {}),
+        }));
+      return says('listed', { proposals: rows.map((row) => row.id), waiting });
+    },
+    async github_issue_proposal_get({ caller, input, now }) {
+      const row = await findProposal(String(input.proposal));
+      if (row === undefined) return says('unknown_proposal');
+      if (caller.kind === 'agent' && row.who !== whoOf(caller)) return proposalDenied();
+      const existing = await find(row.matter);
+      const ownClaim = row.claim_attempt !== null && existing?.attempt === row.claim_attempt;
+      const effectiveState = ownClaim ? (existing!.number === null ? 'claimed' : 'created') : row.state;
+      const refusedVersion = effectiveState === 'pending' && row.refused_version === row.version ? row.refused_version : null;
+      const issue = ownClaim && existing!.number !== null ? {
+        matter: existing!.matter, repository: existing!.repository, repository_id: existing!.repository_id,
+        number: existing!.number, issue_id: existing!.issue_node, url: issueUrl(existing!),
+      } : undefined;
+      const unresolved = ownClaim && existing!.number === null ? {
+        ...issueOf(existing!, now),
+      } : undefined;
+      const canSeeOtherLink = existing !== undefined && !ownClaim && (
+        caller.kind === 'you' || (
+          existing.number !== null && existing.issue_node !== null && existing.repository_node !== null &&
+          github !== null && existing.repository_id === github.destination.id &&
+          existing.repository.toLowerCase() === github.destination.repository.toLowerCase()
+        )
+      );
+      const existingLink = canSeeOtherLink ? {
+        ...issueOf(existing!, now),
+        ...(existing!.number === null ? {} : { url: issueUrl(existing!) }),
+      } : undefined;
+      return says('proposal', {
+        proposal: row.id, matter: row.matter, repository: row.repository, repository_id: row.repository_id,
+        title: row.title, body: row.body, version: row.version, refused_version: refusedVersion, state: effectiveState,
+        by: row.who, proposed_at: row.made_at, changed_at: row.changed_at,
+        configured: github !== null,
+        can_create: github?.canCreate ?? false,
+        destination_current: github !== null && github.destination.repository === row.repository && github.destination.id === row.repository_id,
+        ...(issue === undefined ? {} : { issue }),
+        ...(unresolved === undefined ? {} : { unresolved }),
+        ...(existingLink === undefined ? {} : { existing_link: existingLink }),
+      });
+    },
+    async github_issue_proposal_edit({ caller, input, now }) {
+      const row = await findProposal(String(input.proposal));
+      if (row === undefined) return says('unknown_proposal');
+      if (caller.kind === 'agent' && row.who !== whoOf(caller)) return proposalDenied();
+      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: row.state }, row.matter);
+      if (Number(input.version) !== row.version) return proposalChangedSince(row);
+      if (input.title === undefined && input.body === undefined) {
+        return { answer: { result: 'invalid_input', description: 'Give a title or description to change.' } };
+      }
+      const title = input.title === undefined ? row.title : String(input.title);
+      const body = input.body === undefined ? row.body : String(input.body);
+      if (!validTitle(title)) {
+        return { answer: { result: 'invalid_input', description: 'Enter a single-line issue title.' } };
+      }
+      if (row.refused_version === row.version && title === row.title && body === row.body) {
+        return { answer: { result: 'invalid_input', description: 'Change the title or description before saving a new version of a refused proposal.' } };
+      }
+      return {
+        ...says('edited', { proposal: row.id, matter: row.matter, version: row.version + 1 }, row.matter),
+        writes: [
+          stillTrue("SELECT 1 FROM effects_github_issue_proposals WHERE id = ? AND state = 'pending' AND version = ?", [row.id, row.version]),
+          {
+            sql: 'UPDATE effects_github_issue_proposals SET title = ?, body = ?, version = version + 1, refused_version = NULL, changed_at = ? WHERE id = ?',
+            values: [title, body, now.toISOString(), row.id],
+          },
+        ],
+      };
+    },
+    async github_issue_proposal_dismiss({ input }) {
+      const row = await findProposal(String(input.proposal));
+      if (row === undefined) return says('unknown_proposal');
+      if (row.state !== 'pending') return says('not_pending', { proposal: row.id, state: row.state }, row.matter);
+      return {
+        ...says('dismissed', { proposal: row.id, matter: row.matter }, row.matter),
+        writes: [
+          stillTrue("SELECT 1 FROM effects_github_issue_proposals WHERE id = ? AND state = 'pending'", [row.id]),
+          { sql: 'DELETE FROM effects_github_issue_proposals WHERE id = ?', values: [row.id] },
+        ],
+      };
+    },
+    async github_issue_proposal_approve({ input, now, run }) {
+      if (input.confirm !== true) {
+        return { answer: { result: 'invalid_input', description: 'Confirm the exact proposal version and destination before creating an issue.' } };
+      }
+      if (run === undefined) throw new Error('GitHub issue proposal approval needs a door run.');
+      const proposal = await findProposal(String(input.proposal));
+      if (proposal === undefined) return says('unknown_proposal');
+      const requestId = String(input.request_id);
+      const version = Number(input.version);
+      const fingerprint = await fingerprintOf([
+        'proposal_approve', proposal.id, version, input.repository, input.repository_id, proposal.matter, proposal.title, proposal.body,
+      ]);
+      if (await reusedRequest(requestId, fingerprint)) return reused;
+      if (version !== proposal.version) return proposalChangedSince(proposal);
+      if (input.repository !== proposal.repository || input.repository_id !== proposal.repository_id) {
+        return says('issue_destination_changed', { proposal: proposal.id, version: proposal.version }, proposal.matter);
+      }
+      const existing = await find(proposal.matter);
+      if (existing !== undefined) {
+        return proposal.claim_attempt !== null && existing.attempt === proposal.claim_attempt
+          ? proposalIssueResult(proposal, existing, now)
+          : proposalConflictResult(proposal, existing, now);
+      }
+      if (proposal.state !== 'pending') {
+        return says('issue_unknown', {
+          proposal: proposal.id, version: proposal.version, matter: proposal.matter,
+          repository: proposal.repository, repository_id: proposal.repository_id, number: null, recoverable: false,
+        }, proposal.matter);
+      }
+      if (github === null) return says('issue_unconfigured', { proposal: proposal.id }, proposal.matter);
+      const { repository, id: repositoryId } = github.destination;
+      if (proposal.repository !== repository || proposal.repository_id !== repositoryId) {
+        return says('issue_destination_changed', { proposal: proposal.id, version: proposal.version }, proposal.matter);
+      }
+      if (!github.canCreate) return says('issue_creation_held', { proposal: proposal.id }, proposal.matter);
+      if (await matters.matter(proposal.matter) === undefined) return says('unknown_matter', { proposal: proposal.id }, proposal.matter);
+      if (proposal.refused_version === proposal.version) {
+        return says('issue_refused', {
+          proposal: proposal.id, version: proposal.version, refused_version: proposal.refused_version,
+        }, proposal.matter);
+      }
+      const pinned = await github.repository();
+      if (pinned === null) return says('issue_destination_unverified', { proposal: proposal.id }, proposal.matter);
+
+      return claimAndCreate({
+        id: proposal.matter, requestId, fingerprint, run, now, repository, repositoryId, pinned,
+        title: proposal.title, body: proposal.body,
+        extraClaimWrites: [
+          stillTrue(
+            "SELECT 1 FROM effects_github_issue_proposals WHERE id = ? AND state = 'pending' AND version = ? AND repository = ? AND repository_id = ? AND (refused_version IS NULL OR refused_version <> version)",
+            [proposal.id, proposal.version, proposal.repository, proposal.repository_id],
+          ),
+          {
+            sql: "UPDATE effects_github_issue_proposals SET state = 'claimed', claim_attempt = ?, changed_at = ? WHERE id = ? AND state = 'pending' AND version = ? AND (refused_version IS NULL OR refused_version <> version)",
+            values: [run, now.toISOString(), proposal.id, proposal.version],
+          },
+        ],
+        extraReleaseWrites: (kind) => [{
+          sql: kind === 'refused'
+            ? "UPDATE effects_github_issue_proposals SET state = 'pending', claim_attempt = NULL, refused_version = version, changed_at = ? WHERE id = ? AND state = 'claimed' AND claim_attempt = ?"
+            : "UPDATE effects_github_issue_proposals SET state = 'pending', claim_attempt = NULL, changed_at = ? WHERE id = ? AND state = 'claimed' AND claim_attempt = ?",
+          values: [new Date().toISOString(), proposal.id, run],
+        }],
+        extraCreatedWrites: (at) => [{
+          sql: "UPDATE effects_github_issue_proposals SET state = 'created', refused_version = NULL, changed_at = ? WHERE id = ? AND claim_attempt = ?",
+          values: [at, proposal.id, run],
+        }],
+        async onClash() {
+          if (await reusedRequest(requestId, fingerprint)) return reused;
+          const fresh = await findProposal(proposal.id);
+          if (fresh === undefined) return says('unknown_proposal');
+          if (fresh.version !== version) return proposalChangedSince(fresh);
+          const won = await find(proposal.matter);
+          if (won !== undefined) {
+            return fresh.claim_attempt !== null && won.attempt === fresh.claim_attempt
+              ? proposalIssueResult(fresh, won, now)
+              : proposalConflictResult(fresh, won, now);
+          }
+          if (fresh.refused_version === fresh.version) {
+            return says('issue_refused', {
+              proposal: fresh.id, version: fresh.version, refused_version: fresh.refused_version,
+            }, fresh.matter);
+          }
+          return { answer: { result: 'unavailable', description: 'The issue status changed. Check it again.' }, on: `matter:${proposal.matter}` };
+        },
+        formatRow: (row) => proposalIssueResult(proposal, row, now),
+        refusalFields: (kind) => kind === 'refused'
+          ? { proposal: proposal.id, version: proposal.version, refused_version: proposal.version }
+          : { proposal: proposal.id },
+      });
     },
     async github_issue_read({ input }) {
       const id = String(input.matter);
