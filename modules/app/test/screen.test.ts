@@ -147,6 +147,15 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'capture_report',
     'contact_suggest_in',
     'text_add',
+    // The paired phone carries out approved texts through its own device calls.
+    'text_send_pending',
+    'text_send_reserve',
+    'text_send_read',
+    'text_send_ack',
+    'text_send_claim',
+    'text_send_handoff',
+    'text_send_settle',
+    'text_send_disposition',
     'text_send_attempt_status',
   ]);
   for (const operation of operationList) {

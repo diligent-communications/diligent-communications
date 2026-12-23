@@ -4,7 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { URL } from 'node:url';
-import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
+import { SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsReservedJob } from '../../../contracts/sms-send.ts';
+import type { SmsFile, SmsReservedJob } from '../../../contracts/sms-send.ts';
 import { standInIndexedDB } from '../../app/test/helpers/stand-in-indexeddb.ts';
 import { openPage } from '../../app/test/helpers/stand-in-page.ts';
 import { standInWebLocks } from '../../app/test/helpers/stand-in-web-locks.ts';
@@ -891,4 +892,114 @@ test('the paired phone receives two exact PDFs and the receiving fixture recover
   const [savedFiles] = (await reopened.prepare('SELECT COUNT(*) AS n FROM assembly_sms_files WHERE intent = ?')
     .bind(durable.intent).all<{ n: number }>()).results;
   assert.equal(savedFiles!.n, 2);
+});
+
+test('the paired phone carries one approved text through the ordinary door operations', async (t) => {
+  const install = await startInstall({ testEntry: assemblyEntry });
+  t.after(() => install.close());
+  const owner = screen(install);
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
+  const db = await install.database();
+  await db.prepare('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT').run();
+  await db.prepare("INSERT INTO assembly_sms_clock VALUES ('joinedepoch', 0)").run();
+  const started = await owner.call('capture_pair_start', { name: 'Joined phone', kind: 'phone' });
+  assert.equal(started.result, 'pair_this');
+  const { answer: paired } = await post(install, 'capture_pair_finish', { code: started.code });
+  assert.equal(paired.result, 'paired');
+  const line = String(paired.line);
+  const [{ device: phone }] = (await db.prepare('SELECT device FROM sources_lines WHERE id = ?').bind(line).all<{ device: string }>()).results as [{ device: string }];
+  const device = screen(install, String(paired.token));
+  const happened_at = new Date(Date.now() - 1_000).toISOString();
+  assert.equal((await device.call('text_add', {
+    line, provider_id: 'joined-source-01', thread: 'joined-thread', via: 'sms', direction: 'in',
+    happened_at, with: recipient, sender: recipient, words: 'Send the joined plans?', attachments: 0,
+  })).result, 'added');
+  const preview = await owner.call('text_send_preview', { origin: 'conversation', thread: 'joined-thread', line });
+  assert.equal(preview.result, 'eligible');
+  const choices = preview.choices as { revision: string; to: string; line: string }[];
+  const north = testPdf('joined-north.pdf', ['Joined north', 'Sheet 1']);
+  const south = testPdf('joined-south.pdf', ['Joined south', 'Sheet 2']);
+  const asAttachments = (files: { name: string; data: string; digest: string; size: number }[]) => JSON.stringify(files.map(
+    ({ name, data, digest, size }) => ({ name, mime: 'application/pdf', size, digest, data })));
+  const approved = {
+    request_id: 'joined-approval-1', intent: 'joinedintent', line, phone, sender_binding: 'assemblysimulator',
+    origin: 'conversation', thread: 'joined-thread', revision: choices[0]!.revision, to: recipient,
+    text: 'The joined plans are attached.', confirm: true, attachments: asAttachments([north, south]),
+  };
+  assert.equal((await device.call('text_send', approved)).result, 'not_allowed');
+  assert.equal((await owner.call('text_send', approved)).result, 'accepted');
+
+  const pending = await device.call('text_send_pending', {});
+  assert.equal(pending.result, 'listed');
+  const job = (pending.jobs as { intent: string; attempt: string; accepted_at: string }[]).find(({ intent }) => intent === 'joinedintent');
+  assert.ok(job, JSON.stringify(pending));
+  assert.equal(job.accepted_at.length > 0, true);
+
+  // Another paired phone cannot take over this phone's job.
+  const otherStarted = await owner.call('capture_pair_start', { name: 'Other phone', kind: 'phone' });
+  const { answer: otherPaired } = await post(install, 'capture_pair_finish', { code: otherStarted.code });
+  const otherDevice = screen(install, String(otherPaired.token));
+  assert.equal((await otherDevice.call('text_send_reserve', { intent: job.intent, attempt: job.attempt, request_id: 'other-reserve-1' })).result, 'refused');
+
+  const reserved = await device.call('text_send_reserve', { intent: job.intent, attempt: job.attempt, request_id: 'joined-reserve-1' });
+  assert.equal(reserved.result, 'reserved', JSON.stringify(reserved));
+  assert.deepEqual(await device.call('text_send_reserve', { intent: job.intent, attempt: job.attempt, request_id: 'joined-reserve-1' }), reserved);
+  assert.equal((await otherDevice.call('text_send_read', { intent: job.intent, attempt: job.attempt })).result, 'refused');
+
+  const read = await device.call('text_send_read', { intent: job.intent, attempt: job.attempt });
+  assert.equal(read.result, 'read', JSON.stringify(read).slice(0, 200));
+  const saved = read.job as SmsReservedJob;
+  assert.equal(isSmsReservedJob(saved), true);
+  const carried = saved.parts.filter((part) => typeof part !== 'string') as SmsFile[];
+  assert.deepEqual(carried.map(({ name }) => name), [north.name, south.name]);
+  for (const [index, file] of carried.entries()) {
+    const expected = [north, south][index]!;
+    const bytes = Buffer.from(file.data, 'base64url');
+    assert.equal(sha256Hex(bytes), expected.digest);
+    assert.deepEqual(new Uint8Array(bytes), expected.bytes);
+    assert.ok(opensAsPdf(bytes));
+  }
+
+  const ack = await acknowledgeSmsJob(saved);
+  assert.ok(ack);
+  assert.equal((await device.call('text_send_ack', { intent: job.intent, attempt: job.attempt, digest: ack.digest,
+    request_id: 'joined-ack-1' })).result, 'adopted');
+  assert.equal((await device.call('text_send_ack', { intent: job.intent, attempt: job.attempt, digest: 'f'.repeat(64),
+    request_id: 'joined-ack-wrong-1' })).result, 'refused');
+
+  assert.equal((await device.call('text_send_claim', { intent: job.intent, attempt: job.attempt, request_id: 'joined-claim-1' })).result, 'claimed');
+  assert.equal((await device.call('text_send_handoff', { intent: job.intent, attempt: job.attempt, request_id: 'joined-handoff-1' })).result, 'handed_off');
+  // The one handoff is gone: a second ask is refused, so the phone never sends twice.
+  assert.equal((await device.call('text_send_handoff', { intent: job.intent, attempt: job.attempt, request_id: 'joined-handoff-2' })).result, 'refused');
+
+  const receipt = { intent: job.intent, line, attempt: job.attempt, phone,
+    parts: saved.parts.map((_, index) => ({ index, send: 'sent', delivery: false })) };
+  const settled = await device.call('text_send_settle', { intent: job.intent, attempt: job.attempt,
+    evidence: JSON.stringify(receipt), request_id: 'joined-settle-1' });
+  assert.equal(settled.result, 'settled', JSON.stringify(settled));
+  assert.equal(settled.state, 'sent');
+  assert.deepEqual(await device.call('text_send_settle', { intent: job.intent, attempt: job.attempt,
+    evidence: JSON.stringify(receipt), request_id: 'joined-settle-1' }), settled);
+
+  const status = await owner.call('text_send_status', { intent: job.intent });
+  assert.equal((status.status as { state: string }).state, 'sent');
+  const attempt = await owner.call('text_send_attempt_status', { intent: job.intent, attempt: job.attempt });
+  assert.equal(attempt.result, 'found');
+  assert.equal((await device.call('text_send_disposition', { intent: job.intent, attempt: job.attempt })).result, 'retired');
+
+  // A door switched off stops the phone before any outbox work.
+  assert.equal((await owner.call('capture_set', { device: phone, texts: false })).result, 'changed');
+  assert.equal((await device.call('text_send_pending', {})).result, 'door_off');
+
+  // A broken timing proof cannot reserve a fresh approval.
+  assert.equal((await owner.call('capture_set', { device: phone, texts: true })).result, 'changed');
+  const expiring = { ...approved, request_id: 'joined-approval-2', intent: 'joinedintent2' };
+  assert.equal((await owner.call('text_send', expiring)).result, 'accepted');
+  const next = (await device.call('text_send_pending', {})).jobs as { intent: string; attempt: string }[];
+  const expiringJob = next.find(({ intent }) => intent === 'joinedintent2');
+  assert.ok(expiringJob);
+  await db.prepare("UPDATE assembly_sms_clock SET epoch = 'replacedjoinedepoch', elapsed = 0").run();
+  assert.notEqual((await device.call('text_send_reserve', { intent: expiringJob.intent, attempt: expiringJob.attempt,
+    request_id: 'joined-reserve-2' })).result, 'reserved');
 });

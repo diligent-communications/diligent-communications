@@ -19,7 +19,8 @@ import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
-import { smsWork } from '../../effects/src/sms.ts';
+import { smsOutbox, smsWork } from '../../effects/src/sms.ts';
+import { smsDeviceWork } from '../../effects/src/sms-device.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
@@ -126,6 +127,7 @@ export function partsWork(
     ...draftsWork(store, connections, recoveryClock),
     ...sendWork(store, connections, seeSentMessageId, recoveryClock),
     ...smsWork(store, sms),
+    ...smsDeviceWork(smsOutbox(store, sms)),
     text_send_preview: sms?.preview ?? previewSms,
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),

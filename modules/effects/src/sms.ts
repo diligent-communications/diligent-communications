@@ -1474,8 +1474,24 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     return false;
   }
 
-  async function adopt(ack: unknown, authenticatedPhone: string): Promise<Result<SmsPickup>> {
+  // The exact live payload of one saved attempt, for the phone to read back
+  // before it acknowledges. Nothing is returned unless the reservation still
+  // stands for this phone, its sender and its open window.
+  async function activeJob(id: string, key: string, phone: string): Promise<Result<SmsReservedJob>> {
     if (!enabled) return no('unavailable');
+    const a = await attempt(id, key);
+    if (!a?.job) return no('not_found');
+    let job: SmsReservedJob;
+    try {
+      job = read(a.job);
+    } catch {
+      return no('refused');
+    }
+    if (!isSmsReservedJob(job) || job.intent !== id || job.attempt !== key || job.phone !== phone) return no('refused');
+    return await verifyActiveReservation(job, phone) ? ok(job) : no('refused');
+  }
+
+  async function adopt(ack: unknown, authenticatedPhone: string): Promise<Result<SmsPickup>> {    if (!enabled) return no('unavailable');
     if (!isRecord(ack) || !hasFields(ack, ['intent', 'attempt', 'phone', 'digest']) || !isId(ack.intent) ||
         !isId(ack.attempt) || !isId(authenticatedPhone) || ack.phone !== authenticatedPhone ||
         typeof ack.digest !== 'string') return no('refused');
@@ -2167,6 +2183,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     work, onKeptReplay, keptFingerprint, inspectApproval: track(inspectApproval), sendReplacement: track(send),
     pending: track(pending), reserve: track(reserve), verifyActiveReservation: track(verifyActiveReservation),
     verifyReservation: track(verifyReservation), adopt: track(adopt), claim: track(claim), settle: track(settle),
+    handoff: track(beginSubmission), activeJob: track(activeJob),
     sweepExpired: track(sweepExpired), phoneDisposition: track(phoneDisposition),
     cutoffCheckpoint(): SmsCutoffCheckpoint {
       return { entries: [...cutoffState.entries], overflowFloors: cutoffState.overflowFloors.slice() };

@@ -133,9 +133,17 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.send_status',
     'effects.send_withdraw',
     'effects.text_send',
+    'effects.text_send_ack',
     'effects.text_send_attempt_status',
+    'effects.text_send_claim',
+    'effects.text_send_disposition',
+    'effects.text_send_handoff',
     'effects.text_send_origin',
+    'effects.text_send_pending',
     'effects.text_send_preview',
+    'effects.text_send_read',
+    'effects.text_send_reserve',
+    'effects.text_send_settle',
     'effects.text_send_status',
     'links.link_accept_person',
     'links.link_matter_project',
@@ -353,6 +361,14 @@ test('the levels, request IDs and named results are the ones the operations tabl
     draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'draft_attempt_unproven', 'draft_parent_changed', 'reference_level', 'too_long')],
     text_send: ['you', true, 'accepted attachments_refused refused text_too_large unavailable'],
+    text_send_pending: ['you', false, 'door_off listed'],
+    text_send_reserve: ['you', true, 'changed_since door_off not_found refused reserved too_many_parts unavailable'],
+    text_send_read: ['you', false, 'door_off not_found read refused unavailable'],
+    text_send_ack: ['you', true, 'adopted changed_since door_off not_found refused unavailable'],
+    text_send_claim: ['you', true, 'changed_since claimed door_off not_found refused unavailable'],
+    text_send_handoff: ['you', true, 'changed_since door_off handed_off not_found refused unavailable'],
+    text_send_settle: ['you', true, 'changed_since door_off not_found refused settled unavailable'],
+    text_send_disposition: ['you', false, 'changed_since door_off kept not_found refused retired unavailable'],
     text_send_attempt_status: ['you', false, 'found not_found'],
     text_send_origin: ['you', false, 'found not_found'],
     text_send_preview: ['you', false, 'eligible group missing no_line'],
@@ -428,6 +444,8 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
       ['effects', 'text_send_status', false],
+      ['effects', 'text_send_pending', false],
+      ['effects', 'text_send_disposition', false],
       ['effects', 'event_status', false],
       ['effects', 'github_issue_read', false],
     ],
@@ -450,15 +468,16 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const marked = operationList.filter((operation) => operation.bookkeeping === true);
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
-  assert.deepEqual(others.map((operation) => operation.name), ['contacts_preview', 'source_open', 'capture_report', 'draft_get', 'send_status', 'text_send_status', 'event_status', 'github_issue_read']);
-  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  assert.deepEqual(others.map((operation) => operation.name), ['contacts_preview', 'source_open', 'capture_report', 'draft_get',
+    'send_status', 'text_send_status', 'text_send_pending', 'text_send_disposition', 'event_status', 'github_issue_read']);
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_send_status\`, \`text_send_pending\`, \`text_send_disposition\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_send_status\`, \`text_send_pending\`, \`text_send_disposition\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
@@ -552,7 +571,9 @@ function standingAs(again: Caller = device): Standing {
 
 test('a device may call only an operation that carries the device mark: unmarked operations refuse it, whatever their level, and nothing runs', async () => {
   assert.deepEqual(operationList.filter((operation) => operation.device === true).map((operation) => [operation.name, operation.door]),
-    [['contact_suggest_in', 'contacts_in'], ['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts']]);
+    [['contact_suggest_in', 'contacts_in'], ['call_add', 'calls'], ['call_words_add', 'calls'], ['capture_report', 'none'], ['text_add', 'texts'],
+      ['text_send_pending', 'texts'], ['text_send_reserve', 'texts'], ['text_send_read', 'texts'], ['text_send_ack', 'texts'],
+      ['text_send_claim', 'texts'], ['text_send_handoff', 'texts'], ['text_send_settle', 'texts'], ['text_send_disposition', 'texts']]);
   const closed = operationList.filter((operation) => !operation.device);
   // Every work fails the test if it runs.
   const never: Record<string, Work> = {};
@@ -1163,6 +1184,11 @@ test('a result an operation names as not kept leaves its line and no kept answer
       ['attachment_allow', ['needs_sign_in', 'not_reachable', 'rate_limited']],
     ['text_add', ['unknown_line', 'dated_ahead', 'limit_reached']], ['draft_save', saveUnkept], ['draft_discard', draftUnkept], ['mail_send', sendUnkept],
       ['text_send', ['unavailable']],
+      ['text_send_reserve', ['unavailable', 'changed_since']],
+      ['text_send_ack', ['unavailable', 'changed_since']],
+      ['text_send_claim', ['unavailable', 'changed_since']],
+      ['text_send_handoff', ['unavailable', 'changed_since']],
+      ['text_send_settle', ['unavailable', 'changed_since']],
       ['agent_mail_set', ['mail_policy_changed', 'mail_account_unavailable']],
       ['agent_mail_approval', ['mail_policy_changed', 'mail_account_unavailable', 'mail_approval_unavailable', 'mail_draft_changed']],
       ['event_add', ['add_unknown', 'calendar_unavailable']],
@@ -1518,6 +1544,11 @@ test("a kept refusal whose room is taken while it lands is landed again without 
       ['mail_send', ['reference_level', 'agent_mail_disabled', 'agent_mail_approval_required', 'agent_mail_signature_required',
         'agent_mail_draft_unusable', 'agent_mail_changed']],
       ['text_send', ['refused', 'text_too_large', 'attachments_refused']],
+      ['text_send_reserve', ['refused']],
+      ['text_send_ack', ['refused']],
+      ['text_send_claim', ['refused']],
+      ['text_send_handoff', ['refused']],
+      ['text_send_settle', ['refused']],
     ],
   );
   // The day's count reads one below the bound, and then, after another
