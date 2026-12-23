@@ -26,6 +26,8 @@ One approved text may carry up to two PDFs, in order, each with its exact bytes,
 
 The paired phone carries that work through eight device operations on the same door: `text_send_pending`, `text_send_reserve`, `text_send_read`, `text_send_ack`, `text_send_claim`, `text_send_handoff`, `text_send_settle` and `text_send_disposition`. Each is authenticated by the phone's paired token and comes through its texts door. Reserve answers only the identity, read returns the exact payload with no kept answer, and the handoff is one irreversible landing. Another phone, a switched-off device or an unproven clock cannot take over a job. The ordinary host has no outbound adapter, so there they answer `unavailable`.
 
+A named agent can propose one exact text with `text_action_prepare`: the install resolves one verified pair, or refuses an ambiguous one, and keeps the payload privately with a digest for 15 minutes. `text_action_list` and `text_action_get` read what waits, and an agent reads only its own. Only the person decides, with `text_action_decide` naming the displayed digest: approval runs the same shared outbox under one intent and request ID derived from the proposal, so a repeated decision can never send twice, and a denial sends nothing. A changed payload is not approved by habit.
+
 ## Mail slice 3: unsent drafts (complete)
 
 ### Inputs

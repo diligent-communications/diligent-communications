@@ -245,6 +245,53 @@ function textProblem(value) {
 
 const reviewable = (value) => value.trim() && !textProblem(value);
 
+// Words alone need words; a picture text may have none beside its files.
+const sendable = (value, held) => reviewable(value) || (held.length > 0 && value === '');
+
+// A PDF attached to an approved text: the exact bytes and their identity.
+// The limits are the install's, and the same in the companion.
+export const PDF_MIME = 'application/pdf';
+export const MAX_PDF_FILES = 2;
+export const MAX_PDF_BYTES = 16_384;
+export const MAX_PDFS_BYTES = 32_768;
+
+// What is wrong with one chosen file, before its bytes are read.
+export function pdfChoiceProblem(file, held) {
+  if (!file || typeof file !== 'object') return 'Choose a PDF file.';
+  if (file.type !== PDF_MIME) return 'Only a PDF can be attached.';
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_PDF_BYTES) {
+    return `Each PDF must be ${MAX_PDF_BYTES.toLocaleString('en-US')} bytes or fewer.`;
+  }
+  if (held.length >= MAX_PDF_FILES) return `At most ${MAX_PDF_FILES} PDFs travel with one text.`;
+  if (held.reduce((total, one) => total + one.size, 0) + file.size > MAX_PDFS_BYTES) {
+    return `The PDFs together must be ${MAX_PDFS_BYTES.toLocaleString('en-US')} bytes or fewer.`;
+  }
+  return null;
+}
+
+// The exact held file from the chosen bytes, or a sentence saying why not.
+export async function readPdfChoice(file, held) {
+  const problem = pdfChoiceProblem(file, held);
+  if (problem) return { problem };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length !== file.size) return { problem: 'The file changed while it was read.' };
+  const head = new TextDecoder().decode(bytes.subarray(0, 5));
+  const tail = new TextDecoder().decode(bytes.subarray(Math.max(0, bytes.length - 64)));
+  if (head !== '%PDF-' || !tail.includes('%%EOF')) return { problem: 'That file does not read as a PDF.' };
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return {
+    file: {
+      name: file.name.slice(0, 120) || 'attachment.pdf',
+      mime: PDF_MIME,
+      size: bytes.length,
+      digest: [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+      data: btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, ''),
+    },
+  };
+}
+
 function checkedChoices(result, key, origin) {
   if (result?.result !== 'eligible') return { note: Object.hasOwn(SOURCE_NOTE, result?.result) ? result.result : 'unavailable' };
   if (result.key !== key || !same(originInput(result.origin), origin)) return { note: 'changed' };
@@ -363,6 +410,10 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   let save = Promise.resolve();
   const edits = new Map();
   const baselines = new Map();
+  // The exact PDFs chosen for one draft slot, held for this editor session.
+  // They are part of the approval, never of the saved words.
+  const attachments = new Map();
+  const filesFor = (slot) => attachments.get(slot) ?? [];
   let render = 0;
   let notice = 'Checking the original and sending choices…';
 
@@ -655,9 +706,43 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     input.disabled = busy;
     field.append(input);
     body.append(field);
+    const held = filesFor(slot);
+    if (held.length) {
+      const list = el('ul', '', { class: 'sms-attachments', 'aria-label': 'Attached PDFs' });
+      held.forEach((file, index) => {
+        const item = el('li', `${file.name} · application/pdf · ${file.size} bytes · ${file.digest.slice(0, 12)}…`);
+        item.append(button('Remove', () => {
+          held.splice(index, 1);
+          attachments.set(slot, held);
+          redrawDraft();
+        }));
+        list.append(item);
+      });
+      body.append(list);
+    }
+    const attachField = el('label', 'Attach PDF');
+    const attach = el('input', '', { type: 'file', accept: PDF_MIME, 'aria-label': 'Attach PDF' });
+    attach.disabled = busy;
+    attach.addEventListener('change', async (event) => {
+      if (stamp !== render || busy || !live()) return;
+      const chosen = event?.target?.files?.[0];
+      if (!chosen) return;
+      const read = await readPdfChoice(chosen, filesFor(slot));
+      if (!live() || stamp !== render) return;
+      if (read.problem) {
+        notice = read.problem;
+        say(notice);
+        return;
+      }
+      attachments.set(slot, [...filesFor(slot), read.file]);
+      notice = '';
+      redrawDraft();
+    });
+    attachField.append(attach);
+    body.append(attachField, el('p', 'PDF only: up to 2 files, 16,384 bytes each and 32,768 together.', { class: 'sms-attachment-limits' }));
     const check = canReview ? button('Review text', act(reviewDraft), true) : null;
     function enableReview() {
-      if (check) check.disabled = busy || !reviewable(words) || competingEdits(slot).length > 0 || failedFor(slot).length > 0;
+      if (check) check.disabled = busy || !sendable(words, filesFor(slot)) || competingEdits(slot).length > 0 || failedFor(slot).length > 0;
     }
     enableReview();
     input.addEventListener('focus', () => refreshCleanDraft(input, stamp, choice, slot));
@@ -923,8 +1008,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       notice = 'The saved draft changed. Check the current words before reviewing.';
       return;
     }
-    if (reviewable(text)) {
-      review = { choice, source: verified.source, text, origin, version: draft.version,
+    if (sendable(text, filesFor(slot))) {
+      review = { choice, source: verified.source, text, origin, version: draft.version, attachments: filesFor(slot),
         predecessor: replacement ? status : null, replacementSource: replacement ? familySource : null };
       notice = '';
     }
@@ -1007,6 +1092,13 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       drawSavedDraft(actions);
     } else if (review) {
       body.append(detail(review.choice, review.source), el('p', review.text, { class: 'sms-composer-words' }));
+      const reviewed = review.attachments ?? (() => {
+        try { return review.request?.attachments ? JSON.parse(review.request.attachments) : []; } catch { return []; }
+      })();
+      for (const file of reviewed) {
+        body.append(el('p', `${file.name} · ${file.mime} · ${file.size} bytes · ${file.digest}`,
+          { class: 'sms-attachment-reviewed' }));
+      }
       const send = review.request ? 'Send same request' : 'Send';
       const back = review.request ? 'Back to status' : 'Edit';
       const backAction = review.request ? act(backToStatus, () => body.querySelector('textarea') ?? title) : () => {
@@ -1445,6 +1537,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const input = {
       ...snapshot.origin, line, phone, sender_binding, to, revision, text: snapshot.text, confirm: true,
       intent: crypto.randomUUID().replaceAll('-', ''), request_id: crypto.randomUUID(),
+      ...(snapshot.attachments?.length ? { attachments: JSON.stringify(snapshot.attachments) } : {}),
       ...(replacement ? { replaces: replacement } : {}),
     };
     const active = { choice: match, source: snapshot.source, origin, input, draftVersion: snapshot.version, draftFor,

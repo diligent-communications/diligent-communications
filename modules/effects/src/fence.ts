@@ -16,6 +16,7 @@ import { stillTrue } from '../../store/src/store.ts';
 import type { Write } from '../../../contracts/operation.ts';
 import { GMAIL_MESSAGE_ID_LOCAL, GMAIL_MESSAGE_ID_MAX, GMAIL_MESSAGE_ID_SUFFIX } from '../../connections/src/google.ts';
 import { preparedStep } from './prepared.ts';
+import { textActionStep } from './text-actions.ts';
 import { calendarStep } from './calendar.ts';
 import { smsClosureStep, smsContinuityStep, smsElapsedStep, smsRecoveryStep, smsStep } from './sms.ts';
 import { githubCommentRecoveryStep, githubExistingLinkStep, githubIssueProposalRefusalStep, githubIssueProposalStep, githubIssueStep, githubRecoveryStep, githubSyncStep } from './github-issues.ts';
@@ -149,6 +150,9 @@ export const effectsTables: Tables = {
     // while standalone `effectsTables` stays free of Access/Connections tables.
     githubIssueProposalStep,
     githubIssueProposalRefusalStep,
+    // An agent proposes one exact text and the owner decides on its digest.
+    // One new table; no row of another changes.
+    textActionStep,
   ],
 };
 

@@ -12,6 +12,7 @@ import { standInWebLocks } from '../../app/test/helpers/stand-in-web-locks.ts';
 import { madeUp, newFolder, startInstall, startInstallOnDisk } from './helpers/local-install.ts';
 import { opensAsPdf, sha256Hex, testPdf } from './helpers/pdf.ts';
 import { post, screen } from './helpers/ways.ts';
+import { agentConnection } from './helpers/ways.ts';
 
 const recipient = '+13605550131';
 const assemblyEntry = 'modules/host/test/helpers/assembly-sms-entry.ts';
@@ -1002,4 +1003,99 @@ test('the paired phone carries one approved text through the ordinary door opera
   await db.prepare("UPDATE assembly_sms_clock SET epoch = 'replacedjoinedepoch', elapsed = 0").run();
   assert.notEqual((await device.call('text_send_reserve', { intent: expiringJob.intent, attempt: expiringJob.attempt,
     request_id: 'joined-reserve-2' })).result, 'reserved');
+});
+
+test('a named agent proposes one exact text and only the owner decides it', async (t) => {
+  const install = await startInstall({ testEntry: assemblyEntry });
+  t.after(() => install.close());
+  const owner = screen(install);
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
+  const db = await install.database();
+  await db.prepare('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT').run();
+  await db.prepare("INSERT INTO assembly_sms_clock VALUES ('actionepoch', 0)").run();
+  const started = await owner.call('capture_pair_start', { name: 'Action phone', kind: 'phone' });
+  assert.equal(started.result, 'pair_this');
+  const { answer: paired } = await post(install, 'capture_pair_finish', { code: started.code });
+  assert.equal(paired.result, 'paired');
+  const line = String(paired.line);
+  const device = screen(install, String(paired.token));
+  const [{ device: phone }] = (await db.prepare('SELECT device FROM sources_lines WHERE id = ?').bind(line).all<{ device: string }>()).results as [{ device: string }];
+  const happened_at = new Date(Date.now() - 1_000).toISOString();
+  assert.equal((await device.call('text_add', {
+    line, provider_id: 'action-source-01', thread: 'action-thread', via: 'sms', direction: 'in',
+    happened_at, with: recipient, sender: recipient, words: 'Any update?', attachments: 0,
+  })).result, 'added');
+
+  const created = await owner.call('agent_create', { name: 'Fictional text preparer', level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const agentToken = String(created.token);
+  const agentId = String((created.agent as { id: string }).id);
+  const agent = screen(install, agentToken);
+  const mcp = await agentConnection(install, agentToken);
+
+  // The agent proposes exactly; nothing is sent and no outbox row exists yet.
+  const prepared = await mcp.call('text_action_prepare', { origin: 'conversation', line, thread: 'action-thread', text: 'On my way.' });
+  assert.equal(prepared.result, 'prepared', JSON.stringify(prepared));
+  const action = String(prepared.action);
+  const digest = String(prepared.digest);
+  assert.deepEqual((await db.prepare('SELECT COUNT(*) AS n FROM effects_sms_outbox').all()).results, [{ n: 0 }]);
+  // An agent can neither decide nor see another agent's proposal.
+  assert.equal((await agent.call('text_action_decide', { action, digest, decision: 'approve' })).result, 'not_allowed');
+  assert.equal((await agent.call('text_action_get', { action })).result, 'action');
+  const other = await owner.call('agent_create', { name: 'Other text preparer', level: 'prepare' });
+  const otherWay = screen(install, String(other.token));
+  assert.equal((await otherWay.call('text_action_get', { action })).result, 'unknown_action');
+
+  // The owner reads the exact proposal and decides on the shown digest only.
+  const shown = await owner.call('text_action_get', { action });
+  assert.equal(shown.result, 'action');
+  assert.equal(shown.text, 'On my way.');
+  assert.equal(shown.to, recipient);
+  assert.equal(shown.line, line);
+  assert.equal(shown.by, 'Fictional text preparer');
+  assert.equal(((await owner.call('text_action_list', {})).actions as unknown[]).length, 1);
+  assert.equal((await owner.call('text_action_decide', { action, digest: 'f'.repeat(64), decision: 'approve' })).result, 'changed_since');
+  const decided = await owner.call('text_action_decide', { action, digest, decision: 'approve', request_id: 'decide-once-1' });
+  assert.equal(decided.result, 'accepted', JSON.stringify(decided));
+  const status = decided.status as { intent: string; state: string };
+  assert.equal(status.state, 'queued');
+  // A second decision neither changes the first nor queues a second text.
+  assert.equal((await owner.call('text_action_decide', { action, digest, decision: 'approve', request_id: 'decide-twice-1' })).result, 'already_decided');
+  assert.deepEqual(await owner.call('text_action_decide', { action, digest, decision: 'approve', request_id: 'decide-once-1' }), decided);
+  assert.deepEqual((await db.prepare('SELECT COUNT(*) AS n FROM effects_sms_outbox').all()).results, [{ n: 1 }]);
+  assert.deepEqual((await db.prepare('SELECT submitted_intent FROM effects_text_actions WHERE id = ?').bind(action).all()).results,
+    [{ submitted_intent: status.intent }]);
+  // The phone carries the decided text.
+  const pending = await device.call('text_send_pending', {});
+  assert.ok((pending.jobs as { intent: string }[]).some(({ intent }) => intent === status.intent));
+
+  // A proposal made from a call keeps that exact origin.
+  assert.equal((await owner.call('capture_set', { device: phone, calls: true })).result, 'changed');
+  const addedCall = await device.call('call_add', { line, provider_id: 'action-call-01', happened_at,
+    direction: 'in', with: recipient, number: recipient });
+  assert.equal(addedCall.result, 'added', JSON.stringify(addedCall));
+  const afterCall = await mcp.call('text_action_prepare', { origin: 'call', call: String(addedCall.message), text: 'After the call.' });
+  assert.equal(afterCall.result, 'prepared', JSON.stringify(afterCall));
+  const callShown = await owner.call('text_action_get', { action: String(afterCall.action) });
+  assert.equal(callShown.origin, 'call');
+  assert.equal((await owner.call('text_action_decide', { action: String(afterCall.action), digest: String(afterCall.digest), decision: 'deny' })).result, 'denied');
+
+  // A denial is recorded on the exact proposal and sends nothing.
+  const second = await mcp.call('text_action_prepare', { origin: 'conversation', line, thread: 'action-thread', text: 'A different idea.' });
+  assert.equal(second.result, 'prepared');
+  assert.equal((await owner.call('text_action_decide', { action: String(second.action), digest: String(second.digest), decision: 'deny' })).result, 'denied');
+  assert.deepEqual((await db.prepare('SELECT COUNT(*) AS n FROM effects_sms_outbox').all()).results, [{ n: 1 }]);
+
+  // The owner may propose too, and an expired proposal cannot be decided.
+  const own = await owner.call('text_action_prepare', { origin: 'conversation', line, thread: 'action-thread', text: 'From the owner.' });
+  assert.equal(own.result, 'prepared');
+  await db.prepare("UPDATE effects_text_actions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(String(own.action)).run();
+  assert.equal((await owner.call('text_action_decide', { action: String(own.action), digest: String(own.digest), decision: 'approve' })).result, 'unknown_action');
+  // It survives a restart as a record, and the decided first action is still decided.
+  await install.changeSetupCode(madeUp('action-changed-code'));
+  const reopened = await install.database();
+  assert.deepEqual((await reopened.prepare('SELECT decision FROM effects_text_actions WHERE id = ?').bind(action).all()).results,
+    [{ decision: 'approved' }]);
+  assert.equal((await owner.call('text_action_decide', { action, digest, decision: 'approve', request_id: 'decide-restart-1' })).result, 'already_decided');
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { PageNode } from './helpers/stand-in-page.ts';
@@ -5264,4 +5265,40 @@ test('real simulated operations expire, replace, recover a timely pickup and han
   assert.equal(screen.input().value, newerWords);
   assert.equal(screen.host.querySelector('select[aria-label="Draft"]'), null);
   assert.equal(r.sent().length, 4);
+});
+
+test('an attached PDF is shown exactly, bound into the reviewed approval, and can be removed', async () => {
+  const r = rig();
+  const screen = await r.open('Rows');
+  await screen.type('The plans are attached.');
+  const bytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const chooser = () => screen.host.querySelector('input[type="file"]')!;
+  assert.ok(chooser(), 'the editor offers an attach control');
+  const pdf = new File([bytes], 'plans.pdf', { type: 'application/pdf' });
+  await chooser().fire('change', { target: { files: [pdf] } });
+  assert.match(screen.host.textContent, /plans\.pdf · application\/pdf/);
+
+  await chooser().fire('change', { target: { files: [new File([bytes], 'plans.png', { type: 'image/png' })] } });
+  assert.match(screen.notice(), /Only a PDF can be attached/);
+  await chooser().fire('change', { target: { files: [new File([new Uint8Array(16_385)], 'huge.pdf', { type: 'application/pdf' })] } });
+  assert.match(screen.notice(), /16,384 bytes or fewer/);
+
+  await screen.press('Review text');
+  assert.match(screen.host.textContent, new RegExp(`plans\\.pdf · application/pdf · ${bytes.length} bytes · ${digest}`));
+  const approved = screen.button('Send');
+  await approved.fire('click');
+  const sent = r.sent()[0];
+  assert.ok(sent.attachments);
+  const carried = JSON.parse(String(sent.attachments)) as { name: string; mime: string; size: number; digest: string; data: string }[];
+  assert.deepEqual(carried.map(({ name, mime, size, digest: saved }) => [name, mime, size, saved]),
+    [['plans.pdf', 'application/pdf', bytes.length, digest]]);
+  assert.deepEqual(Buffer.from(carried[0].data, 'base64url'), Buffer.from(bytes));
+
+  const r2 = rig();
+  const second = await r2.open('Bubbles');
+  await second.type('One more?');
+  await second.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdf] } });
+  await second.button('Remove').fire('click');
+  assert.equal(second.host.textContent.includes('plans.pdf'), false);
 });

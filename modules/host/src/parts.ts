@@ -21,6 +21,7 @@ import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effec
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
 import { smsOutbox, smsWork } from '../../effects/src/sms.ts';
 import { smsDeviceWork } from '../../effects/src/sms-device.ts';
+import { textActionWork } from '../../effects/src/text-actions.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
@@ -100,6 +101,7 @@ export function partsWork(
 ): Readonly<Record<string, Work>> {
   const passOf = typeof reader === 'function' ? () => reader : () => reader.pass();
   const matters = briefMatterEnds(store);
+  const outbox = smsOutbox(store, sms);
   const sorting = Object.fromEntries(
     Object.keys(sortingWork(store, passOf())).map((name): [string, Work] => [name, (call) => sortingWork(store, passOf())[name]!(call)]),
   );
@@ -127,7 +129,8 @@ export function partsWork(
     ...draftsWork(store, connections, recoveryClock),
     ...sendWork(store, connections, seeSentMessageId, recoveryClock),
     ...smsWork(store, sms),
-    ...smsDeviceWork(smsOutbox(store, sms)),
+    ...smsDeviceWork(outbox),
+    ...textActionWork(store, outbox, sms),
     text_send_preview: sms?.preview ?? previewSms,
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),

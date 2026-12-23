@@ -156,6 +156,12 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'text_send_handoff',
     'text_send_settle',
     'text_send_disposition',
+    // An agent proposes a text and the owner decides it; no screen draws the
+    // waiting proposal yet.
+    'text_action_prepare',
+    'text_action_get',
+    'text_action_list',
+    'text_action_decide',
     'text_send_attempt_status',
   ]);
   for (const operation of operationList) {
