@@ -66,6 +66,7 @@ class CheckInJobService : JobService() {
             // Texts first, so the check-in reports what is still waiting.
             val texts = app.texts.sync()
             if (keepsWatching(texts, app.texts.canRead())) app.textWatch.watch()
+            app.outbound.sync()
             val outcome = app.coordinator.checkIn(CheckInTrigger.SCHEDULED)
             val needsReschedule = outcome == CheckInRunOutcome.TRANSIENT_FAILURE
             jobFinished(params, needsReschedule)

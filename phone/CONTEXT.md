@@ -13,7 +13,7 @@ The Android application in `phone/`: pairing with a one-time code and install ad
 
 ## What it never does
 
-It reads SMS only after the person turns texts capture on in the app and Android grants `READ_SMS`, and then only finished received and sent texts dated from that moment: never older texts, drafts, unsent or failed sends. It reads no MMS, RCS, call log, contacts, microphone, camera or phone role; it never receives, sends or deletes an SMS, never asks to be the default SMS app, and never keeps a text's words, number or name on the phone after sending. It never stores a pairing code, never logs a token, never follows HTTP redirects, and never calls an agent or mail operation.
+It reads SMS only after the person turns texts capture on in the app and Android grants `READ_SMS`, and then only finished received and sent texts dated from that moment: never older texts, drafts, unsent or failed sends. It reads no MMS, RCS, call log, contacts, microphone, camera or phone role; it never receives or deletes an SMS, never asks to be the default SMS app, and never keeps a text's words, number or name on the phone after sending. It sends only the one text a person approved in Diligent, through Android's own SMS service, and only after Android grants `SEND_SMS`. It never stores a pairing code, never logs a token, never follows HTTP redirects, and never calls an agent or mail operation.
 
 ## Texts and calls slice P1: pairing and check-in (draft)
 
@@ -102,3 +102,42 @@ From `phone/`:
 - **Write budget and capacity:** the duplicate-success write budget and deployed capacity prerequisites for real intake stay open.
 - **Unsettled sends older than a day:** a failed send retried more than 24 hours later, keeping its old time, is not caught.
 - **Handled-ID memory:** a text re-read after more than 500 later texts were handled is sent again and answered `already_have`.
+
+## Texts slice P3: approved outbound sending (draft)
+
+### Inputs
+
+- Working: `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundContract.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundState.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundTransport.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundEngine.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundRadio.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/AndroidOutboundRadio.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/wire/OutboundHttpClient.kt`
+- Reference: [access](../modules/access/CONTEXT.md)
+- Reference: [sources](../modules/sources/CONTEXT.md)
+
+### Process
+
+1. **Only what Diligent approved.** The phone asks the install for text jobs waiting for this paired device, reserves one, and reads back the exact job: the chosen line, one recipient, the words, and any ordered PDFs. It saves the job and every file before it acknowledges, and the acknowledgement digest covers every field and file in order. A job for another line or phone is never acknowledged.
+2. **Files are checked, never dropped.** Only PDFs travel: `application/pdf`, at most two, each at most 16,384 bytes and all together at most 32,768. Each file's data is decoded, its length checked against its declared size, its start and end against a PDF, and its SHA-256 against the approved digest. A changed file, MIME, size, count or order is refused whole: the words are never sent alone in its place, and no file is turned into a link.
+3. **The handoff happens once.** The phone claims the install's submission journal, saves that claim, marks durably that it is about to hand the text to Android, and only then sends. A restart after that mark never sends again: it asks the install to record the outcome as unknown. A lost answer to the handoff is treated the same way.
+4. **Android carries it.** `SEND_SMS` is declared and the person grants it. Plain words go through Android's own SMS service, one or many parts, with the carrier's answer for each part collected as evidence. A picture text is refused whole, with every part not sent, because this build has no qualified MMS transport: carrier MMS configuration and a device check are unreadied.
+5. **Evidence before offers.** The receipt is saved before it is offered, and the same receipt is offered again after a lost answer. A part is `sent` only on Android's positive answer, `not_sent` only on a definite refusal, and `unknown` otherwise. Delivery is never claimed without a delivery report.
+6. **Expiry and reapproval.** An unclaimed approval past its 15-minute window is discarded with its files and has to be confirmed again in Diligent. A claimed one is never discarded, because Android may have it.
+7. **What is kept.** `noBackupFilesDir/diligent_text_outbound.json` holds the one saved job's exact JSON, its stage and the last receipt; `noBackupFilesDir/diligent_outbound_files/` holds its PDFs during the attempt. Both are deleted once the install settles or discards it. No words or file bytes are logged or shown in the state file.
+
+### Outputs
+
+The same Android capture app, now also carrying out the text a person approved in Diligent through Android's SMS service, and reporting what Android proved.
+
+### Check
+
+From `phone/`:
+
+- `./gradlew testDebugUnitTest` covers the exact ack digest of a job with two invented PDFs, agreed with the install's own digest; every refused file shape (MIME, size, digest, data, name, field set, order, count, total); one approved job saved, acknowledged, claimed, handed off once and settled; a restart after the handoff that never hands off or sends again; a lost handoff answer settled as indeterminate; a saved receipt offered again unchanged after a lost answer; an unclaimed approval discarded after its window with a fresh confirmation needed; a claimed approval never discarded; a job for another line never acknowledged; a file whose bytes disagree with its digest never acknowledged; and the exact per-part carrier evidence offered.
+- `./gradlew assembleRelease` produces the unsigned release APK, and `aapt2 dump permissions` lists `READ_SMS` and `SEND_SMS` as the only SMS permissions.
+
+### Open
+
+- **Runtime grant and screen:** `SEND_SMS` is declared but no screen asks for it yet; the radio reports it not granted until the person allows it in Android settings. The outbound status is not drawn on the Status screen yet.
+- **No device run:** the Android SMS submission, the carrier answers and the blocked picture-text path are checked by build and JVM tests with a fake radio only; no phone or emulator sent anything.
+- **Picture texts (MMS):** the install carries and checks PDFs, but this build cannot send them. A qualified MMS transport needs carrier MMS configuration, a PDU written where Android's MMS service can read it, and a device check.
+- **Carrier limits:** file and part limits here are the install's contract limits, not a carrier's; the carrier's own MMS size limit is read nowhere yet.
+- **Delivery reports:** no delivery evidence is requested, so delivery stays unproven.
+- **Host operations:** the companion calls the paired work-line operations `text_send_pending`, `text_send_reserve`, `text_send_read`, `text_send_ack`, `text_send_claim`, `text_send_handoff`, `text_send_settle` and `text_send_disposition`. The local joined fixture drives the same outbox decisions, but the hosted device address for them is not yet in the Comms Host, so a hosted install answers none.
+

@@ -8,7 +8,7 @@ Minimal Android capture companion app for [Diligent Communications](../README.md
 - **Sealed token storage:** Device tokens (`dld_...`) are sealed with an Android KeyStore AES-256-GCM key inside `noBackupFilesDir`, excluded from cloud backup and device transfer (`allowBackup="false"`).
 - **Check-in health:** Periodic 15-minute `JobScheduler` floor and manual **Check in now** calling `POST /api/capture_report` with `Authorization: Bearer <token>`, no redirects followed, and truthful P1 health readings (`sms_permission: false`, `call_log_permission: false`, live battery setting and standby bucket).
 - **Visible failure:** Immediate local notification on `switched_off` or `not_signed_in` refusal, stale warning after 3 hours without a noted check-in, offline retry state, clock-skew warning, and in-flight cancellation.
-- **Minimal permissions:** Declares `android.permission.INTERNET`, `android.permission.POST_NOTIFICATIONS`, `android.permission.ACCESS_NETWORK_STATE` and `android.permission.RECEIVE_BOOT_COMPLETED` (both for the scheduled jobs, granted at install) and, for P2, `android.permission.READ_SMS`. Does not request any other SMS or MMS permission, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
+- **Minimal permissions:** Declares `android.permission.INTERNET`, `android.permission.POST_NOTIFICATIONS`, `android.permission.ACCESS_NETWORK_STATE` and `android.permission.RECEIVE_BOOT_COMPLETED` (both for the scheduled jobs, granted at install), `android.permission.READ_SMS` for P2 and `android.permission.SEND_SMS` for P3. Does not request any other SMS or MMS permission, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
 
 ## Scope in P2
 
@@ -19,6 +19,14 @@ Minimal Android capture companion app for [Diligent Communications](../README.md
 - **Not in P2:** picture messages (MMS) and the daily count (P3), chat (RCS), calls, people, sending texts and the default SMS role.
 
 See [CONTEXT.md](CONTEXT.md) for the bookmark, retry and state rules.
+
+## Scope in P3
+
+- **Approved outbound sending:** after the person approves one text in Diligent and grants `SEND_SMS`, the phone reserves the install's job, saves it and every file, acknowledges the exact saved payload, claims the submission, hands it to Android once, and reports what Android proved for each part. A restart after the handoff never sends again.
+- **PDF payloads:** up to two PDFs travel with one text, in order, each checked against its MIME, size, count and SHA-256 before it is saved. They are deleted when the install settles or discards the attempt.
+- **Picture texts are refused whole:** this build has no qualified MMS transport, so a job with a PDF is reported not sent. Nothing is dropped, converted to a link or sent as words alone.
+
+See [CONTEXT.md](CONTEXT.md) for the outbound lifecycle rules.
 
 ## Building and testing locally
 

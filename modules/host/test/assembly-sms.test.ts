@@ -9,6 +9,7 @@ import { standInIndexedDB } from '../../app/test/helpers/stand-in-indexeddb.ts';
 import { openPage } from '../../app/test/helpers/stand-in-page.ts';
 import { standInWebLocks } from '../../app/test/helpers/stand-in-web-locks.ts';
 import { madeUp, newFolder, startInstall, startInstallOnDisk } from './helpers/local-install.ts';
+import { opensAsPdf, sha256Hex, testPdf } from './helpers/pdf.ts';
 import { post, screen } from './helpers/ways.ts';
 
 const recipient = '+13605550131';
@@ -777,4 +778,117 @@ test('Brief and Calls separate the saved destination from the paired sender acro
   } finally {
     readback.close();
   }
+});
+
+test('the paired phone receives two exact PDFs and the receiving fixture recovers both', async (t) => {
+  const install = await startInstall({ testEntry: assemblyEntry });
+  t.after(() => install.close());
+  const owner = screen(install);
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
+  const db = await install.database();
+  await db.prepare('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT').run();
+  await db.prepare("INSERT INTO assembly_sms_clock VALUES ('pdfepoch', 0)").run();
+  await db.prepare(`CREATE TABLE assembly_sms_radio (
+    intent TEXT NOT NULL, attempt TEXT NOT NULL, phone TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY (intent, attempt)
+  ) STRICT`).run();
+  await db.prepare(`CREATE TABLE assembly_sms_files (
+    intent TEXT NOT NULL, attempt TEXT NOT NULL, position INTEGER NOT NULL,
+    name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (intent, attempt, position)
+  ) STRICT`).run();
+  const started = await owner.call('capture_pair_start', { name: 'PDF simulator', kind: 'phone' });
+  assert.equal(started.result, 'pair_this');
+  const { answer: paired } = await post(install, 'capture_pair_finish', { code: started.code });
+  assert.equal(paired.result, 'paired');
+  const line = String(paired.line);
+  const [{ device: phone }] = (await db.prepare('SELECT device FROM sources_lines WHERE id = ?').bind(line).all<{ device: string }>()).results as [{ device: string }];
+  const device = screen(install, String(paired.token));
+  const happened_at = new Date(Date.now() - 1_000).toISOString();
+  const seed = await device.call('text_add', {
+    line, provider_id: 'pdf-source-01', thread: 'pdf-thread', via: 'sms', direction: 'in',
+    happened_at, with: recipient, sender: recipient, words: 'Send the plans?', attachments: 0,
+  });
+  assert.equal(seed.result, 'added');
+  const preview = await owner.call('text_send_preview', { origin: 'conversation', thread: 'pdf-thread', line });
+  assert.equal(preview.result, 'eligible');
+  const choices = preview.choices as { revision: string; to: string; line: string }[];
+  assert.equal(choices[0]?.to, recipient);
+  const north = testPdf('north-elevation.pdf', ['North elevation', 'Sheet 1 of 2']);
+  const south = testPdf('south-elevation.pdf', ['South elevation', 'Sheet 2 of 2']);
+  assert.ok(opensAsPdf(north.bytes), 'the invented north PDF opens');
+  assert.ok(opensAsPdf(south.bytes), 'the invented south PDF opens');
+  assert.notEqual(north.digest, south.digest);
+  const asAttachments = (files: { name: string; data: string; digest: string; size: number }[]) => JSON.stringify(files.map(
+    ({ name, data, digest, size }) => ({ name, mime: 'application/pdf', size, digest, data })));
+  const phoneCall = async (input: { intent: string; attempt?: string; replay?: boolean; interrupt?: boolean }) => {
+    const reply = await install.fetch('/_assembly_sms_phone', {
+      method: 'POST', headers: { authorization: `Bearer ${String(paired.token)}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    assert.equal(reply.status, 200);
+    return await reply.json() as { result: string; attempt?: string };
+  };
+  const approval = (intent: string, files = [north, south]) => ({
+    request_id: `pdf-approval-${intent}`, intent, line, phone, sender_binding: 'assemblysimulator',
+    origin: 'conversation', thread: 'pdf-thread', revision: choices[0]!.revision,
+    to: recipient, text: 'The plans are attached.', confirm: true,
+    attachments: asAttachments(files),
+  });
+
+  const approved = approval('pdffirst');
+  assert.equal((await device.call('text_send', approved)).result, 'not_allowed');
+  assert.equal((await owner.call('text_send', { ...approved, request_id: 'pdf-wrong-mime-01',
+    attachments: JSON.stringify([{ ...JSON.parse(asAttachments([north]))[0], mime: 'image/png' }]) })).result, 'attachments_refused');
+  assert.equal((await owner.call('text_send', { ...approved, request_id: 'pdf-three-files-1',
+    attachments: asAttachments([north, south, north]) })).result, 'attachments_refused');
+  assert.equal((await owner.call('text_send', { ...approved, request_id: 'pdf-lying-digest-1',
+    attachments: asAttachments([{ ...north, digest: '0'.repeat(64) }]) })).result, 'attachments_refused');
+  assert.equal((await owner.call('text_send', { ...approval('pdfotherline'), line: 'otherline' })).result, 'refused');
+  const accepted = await owner.call('text_send', approved);
+  assert.equal(accepted.result, 'accepted');
+  // The same request ID with one changed file is a different approval.
+  assert.equal((await owner.call('text_send', { ...approved, attachments: asAttachments([north, { ...south, name: 'changed.pdf' }]) })).result,
+    'request_id_reused');
+
+  const picked = await phoneCall({ intent: approved.intent });
+  assert.equal(picked.result, 'ok', JSON.stringify(picked));
+  const kept = (await db.prepare('SELECT position, name, mime, size, digest, data FROM assembly_sms_files WHERE intent = ? ORDER BY position')
+    .bind(approved.intent).all<{ position: number; name: string; mime: string; size: number; digest: string; data: string }>()).results;
+  assert.deepEqual(kept.map(({ position, name }) => [position, name]), [[0, north.name], [1, south.name]]);
+  for (const [index, row] of kept.entries()) {
+    const expected = [north, south][index]!;
+    const bytes = Buffer.from(row.data, 'base64url');
+    assert.equal(row.mime, 'application/pdf');
+    assert.equal(row.size, expected.size);
+    assert.equal(row.digest, expected.digest);
+    assert.equal(sha256Hex(bytes), expected.digest);
+    assert.deepEqual(new Uint8Array(bytes), expected.bytes);
+    assert.ok(opensAsPdf(bytes), `${row.name} opens as a PDF`);
+  }
+  const receipt = await owner.call('text_send_attempt_status', { intent: approved.intent });
+  assert.equal(receipt.result, 'found');
+  assert.equal((receipt.attempt_status as { state: string }).state, 'sent');
+  assert.equal(JSON.stringify(receipt).includes(north.data.slice(0, 40)), false);
+  assert.deepEqual((await db.prepare('SELECT payload, job FROM effects_sms_attempts WHERE intent = ? AND (payload IS NOT NULL OR job IS NOT NULL)')
+    .bind(approved.intent).all()).results, []);
+
+  const expiring = approval('pdfexpiring');
+  assert.equal((await owner.call('text_send', expiring)).result, 'accepted');
+  await db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
+  const expired = await owner.call('text_send_status', { intent: expiring.intent });
+  assert.equal((expired.approval_closure as { reason: string }).reason, 'elapsed');
+  assert.deepEqual(await phoneCall({ intent: expiring.intent }), { result: 'not_found' });
+
+  const durable = approval('pdfdurable');
+  assert.equal((await owner.call('text_send', durable)).result, 'accepted');
+  await install.changeSetupCode(madeUp('changed-pdf-fixture-code'));
+  const reopened = await install.database();
+  const afterRestart = await phoneCall({ intent: durable.intent, interrupt: true });
+  assert.equal(afterRestart.result, 'receipt_saved');
+  assert.ok(afterRestart.attempt);
+  assert.equal((await phoneCall({ intent: durable.intent, attempt: afterRestart.attempt, replay: true })).result, 'ok');
+  const [savedFiles] = (await reopened.prepare('SELECT COUNT(*) AS n FROM assembly_sms_files WHERE intent = ?')
+    .bind(durable.intent).all<{ n: number }>()).results;
+  assert.equal(savedFiles!.n, 2);
 });

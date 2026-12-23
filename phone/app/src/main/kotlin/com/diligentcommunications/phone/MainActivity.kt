@@ -87,11 +87,14 @@ class MainActivity : ComponentActivity() {
         val app = application as DiligentPhoneApplication
         app.coordinator.refreshHealth()
         app.texts.refresh()
+        app.outbound.refresh()
         textsReadable.value = app.texts.canRead()
         if (app.texts.state.value.consent) {
             if (textsReadable.value) app.textWatch.watch()
             app.texts.launchSync()
         }
+        // The outbound engine checks the pairing, the Texts door and its own saved work itself.
+        app.outbound.launchSync()
     }
 
     private fun turnOnTexts() {

@@ -36,20 +36,20 @@ class ManifestAndThemePolicyTest {
             "android.permission.INTERNET",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.READ_SMS",
+            "android.permission.SEND_SMS",
             "android.permission.ACCESS_NETWORK_STATE",
             "android.permission.RECEIVE_BOOT_COMPLETED",
         )
         assertEquals("Manifest must declare only these permissions", allowed, permissions)
 
         val rawText = manifest.readText(Charsets.UTF_8)
-        // READ_SMS is the only SMS permission. Texts are read from the store, never received,
-        // sent or taken over as the default SMS app.
+        // READ_SMS reads the store; SEND_SMS sends the one approved text through the phone's
+        // own SMS service. Nothing is received, written or taken over as the default SMS app.
         val forbiddenTokens = listOf(
             "RECEIVE_SMS",
             "RECEIVE_WAP_PUSH",
             "BROADCAST_SMS",
             "WRITE_SMS",
-            "SEND_SMS",
             "RECEIVE_MMS",
             "READ_CONTACTS",
             "WRITE_CONTACTS",
@@ -90,6 +90,7 @@ class ManifestAndThemePolicyTest {
                 "android.permission.INTERNET",
                 "android.permission.POST_NOTIFICATIONS",
                 "android.permission.READ_SMS",
+                "android.permission.SEND_SMS",
                 "android.permission.ACCESS_NETWORK_STATE",
                 "android.permission.RECEIVE_BOOT_COMPLETED",
                 "com.diligentcommunications.phone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",

@@ -3,12 +3,12 @@ import type { Answer, Call, Operation, Outcome, Work, Write } from '../../../con
 import { isId } from '../../../contracts/who.ts';
 import { hasFields, isRecord } from '../../../contracts/record-fields.ts';
 import {
-  SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsIntent, isSmsReservedJob, isSmsStatus,
-  matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission,
-  reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsPickupForAck,
+  SMS_MAX_ATTACHMENTS_TEXT, SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, areSmsFiles, isSmsIntent,
+  isSmsReservedJob, isSmsStatus, matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission,
+  reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsFileDigestMatches, smsPickupForAck,
 } from '../../../contracts/sms-send.ts';
 import type {
-  SmsAcceptance, SmsAdoptionFence, SmsApprovalClosure, SmsIntent, SmsJobAck, SmsPickup, SmsReceipt, SmsReceiptEvidence, SmsReservedJob,
+  SmsAcceptance, SmsAdoptionFence, SmsApprovalClosure, SmsFile, SmsIntent, SmsJobAck, SmsPickup, SmsReceipt, SmsReceiptEvidence, SmsReservedJob,
   SmsSenderRevocation, SmsSendingIdentity, SmsStatus, SmsStatusTransition, SmsSubmissionJournal,
 } from '../../../contracts/sms-send.ts';
 import { stillTrue, stillTrueBeforeLand, storeScope } from '../../store/src/store.ts';
@@ -104,14 +104,16 @@ const SEND: Operation = {
     thread: inputText('The selected thread, when present.', false, 200), message: inputText('The selected text.', false),
     matter: inputText('The original Brief matter.', false), call: inputText('The selected call.', false),
     text: { ...inputText('The exact reviewed words.', true, SMS_MAX_TEXT_BYTES), lines: 'many', keep_space: true },
+    attachments: inputText('The ordered PDF attachments as a JSON list, when any.', false, SMS_MAX_ATTACHMENTS_TEXT),
     attempt: inputText('A new attempt ID for an explicit retry.', false),
     retry_of: inputText('The exact closed attempt being retried.', false),
     replaces: inputText('The prior approved intent this new confirmation replaces.', false),
     confirm: { kind: 'yes_no', required: true, meaning: 'The person confirmed this exact text and destination.' },
   },
   results: { accepted: 'The approved intent was recorded.', refused: 'The selection or attempt could not be authorized.',
-    unavailable: 'Simulated text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.' },
-  refusals: ['refused', 'text_too_large'],
+    unavailable: 'Simulated text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.',
+    attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.' },
+  refusals: ['refused', 'text_too_large', 'attachments_refused'],
   not_kept: ['unavailable'],
 };
 export { SEND as smsSendOperation };
@@ -220,7 +222,7 @@ async function hash(value: unknown): Promise<string> {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function selectedInput(input: Record<string, unknown>): SmsIntent | null {
+function selectedInput(input: Record<string, unknown>, attachments: readonly SmsFile[] = []): SmsIntent | null {
   const { intent: id, to, line, phone, sender_binding, text, revision, thread, message, matter, call } = input;
   const kind = input.origin;
   let origin: unknown;
@@ -231,8 +233,31 @@ function selectedInput(input: Record<string, unknown>): SmsIntent | null {
   } else if (kind === 'call' && thread === undefined && message === undefined) {
     origin = matter === undefined ? { kind, call } : { kind, matter, call };
   }
-  const intent = { id, to, line, phone, sender_binding, text, revision, origin };
+  const intent = { id, to, line, phone, sender_binding, text, revision, origin,
+    ...(attachments.length === 0 ? {} : { attachments }) };
   return isSmsIntent(intent) ? intent : null;
+}
+
+// The ordered files an approval carries, or null when the JSON is not a set
+// of allowed PDFs. Absent means words alone.
+function attachmentsOf(value: unknown): readonly SmsFile[] | null {
+  if (value === undefined) {
+    return [];
+  }
+  if (typeof value !== 'string') {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!areSmsFiles(parsed)) {
+      return null;
+    }
+    // One fixed member order, so the job's saved JSON and the phone's digest of
+    // it agree whatever order the approval named the fields in.
+    return parsed.map(({ name, mime, size, digest, data }) => ({ name, mime, size, digest, data }));
+  } catch {
+    return null;
+  }
 }
 
 function answer(result: string, status?: SmsStatus): Answer {
@@ -242,6 +267,7 @@ function answer(result: string, status?: SmsStatus): Answer {
     unavailable: 'Simulated text sending is unavailable.', changed_since: 'The approved text changed first.',
     invalid_input: 'The text approval is incomplete or invalid.', not_allowed: 'This operation requires the person.',
     request_id_reused: 'This request or intent has a different approval.',
+    attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.',
   };
   return status === undefined ? { result, description: descriptions[result] } : { result, description: descriptions[result], status };
 }
@@ -803,7 +829,18 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       return { answer: { result: 'text_too_large', description: `Text must be ${SMS_MAX_TEXT_BYTES} UTF-8 bytes or fewer.`,
         max_bytes: SMS_MAX_TEXT_BYTES } };
     }
-    const intent = selectedInput(input);
+    const attachments = attachmentsOf(input.attachments);
+    if (attachments === null) {
+      return { answer: answer('attachments_refused') };
+    }
+    // The declared digest is the bytes the owner approved: a file whose data
+    // and digest disagree is refused before any approval is recorded.
+    for (const file of attachments) {
+      if (!await smsFileDigestMatches(file)) {
+        return { answer: answer('attachments_refused') };
+      }
+    }
+    const intent = selectedInput(input, attachments);
     const key = input.attempt ?? intent?.id;
     const retryOf = isId(input.retry_of) ? input.retry_of : null;
     const replaces = isId(input.replaces) ? input.replaces : null;
@@ -889,7 +926,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     }
     if (replacementScope && (eligible.original?.key !== replacementScope.original.key ||
         eligible.original.line !== replacementScope.original.line)) return { answer: answer('refused') };
-    const payload = encode({ to: intent.to, text: intent.text });
+    const payload = encode({ to: intent.to, text: intent.text,
+      ...(intent.attachments === undefined ? {} : { attachments: intent.attachments }) });
     const create = statement(`INSERT INTO effects_sms_attempts (intent, attempt, request_id, predecessor, payload)
       VALUES (?, ?, ?, ?, ?)`, intent.id, key, request, retryOf ?? '', payload);
     const at = now();
@@ -1069,7 +1107,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const checkedInput = checkInput(SEND, approval);
     if (!enabled || call.caller.kind !== 'you' || !checkedInput.ok) return { answer: answer('unavailable') };
     const input = checkedInput.input;
-    const intent = selectedInput(input);
+    const attachments = attachmentsOf(input.attachments);
+    const intent = attachments === null ? null : selectedInput(input, attachments);
     if (!intent || input.confirm !== true || input.retry_of !== undefined || input.attempt !== undefined) {
       return { answer: answer('unavailable') };
     }
@@ -1168,7 +1207,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const expiryCheck = expiryCommittedCheck(s);
     if (a.job !== null) {
       const job = read<SmsReservedJob>(a.job);
-      if (parts !== undefined && encode(parts) !== encode(job.parts)) return no('refused');
+      const savedTextParts = job.parts.filter((part): part is string => typeof part === 'string');
+      if (parts !== undefined && encode(parts) !== encode(savedTextParts)) return no('refused');
       const beforeClaimed = beforeQuery(job.claimed_at);
       if (await store.land([...allowed.value, ...continuityGuard(s, postCont!), statusGuard(s), cutoffOpen(s), unopposedGuard(id), attemptGuard(a),
         ...expireAtCutoffWrites(s, postCont, beforeClaimed),
@@ -1196,7 +1236,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       return no('changed_since');
     }
     if (a.payload === null) return no('refused');
-    const payload = read<Pick<SmsIntent, 'to' | 'text'>>(a.payload);
+    const payload = read<Pick<SmsIntent, 'to' | 'text' | 'attachments'>>(a.payload);
     const intent: SmsIntent = { ...s.selection, id, phone: s.fence.phone, sender_binding: s.fence.sender_binding, ...payload };
     const job = reserveSmsJob(intent, fromDecision(s, a), key, at, parts ?? [payload.text], a.predecessor || null);
     if (!job) return no('refused');

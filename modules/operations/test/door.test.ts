@@ -352,7 +352,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     mail_change: ['you', true, mailRead('changed', 'needs_wider_permission').split(' ').filter((name) => name !== 'reference_level').join(' ')],
     draft_save: ['you', true, draftResults('draft_busy', 'draft_changed', 'draft_read_only', 'prepared_create_unknown', 'prepared_preflight_failed', 'prepared_unavailable', 'refused', 'saved', 'send_closed', 'send_open', 'too_long')],
     draft_get: ['prepare', false, draftResults('draft', 'draft_attempt_unproven', 'draft_parent_changed', 'reference_level', 'too_long')],
-    text_send: ['you', true, 'accepted refused text_too_large unavailable'],
+    text_send: ['you', true, 'accepted attachments_refused refused text_too_large unavailable'],
     text_send_attempt_status: ['you', false, 'found not_found'],
     text_send_origin: ['you', false, 'found not_found'],
     text_send_preview: ['you', false, 'eligible group missing no_line'],
@@ -1517,7 +1517,7 @@ test("a kept refusal whose room is taken while it lands is landed again without 
       ['capture_report', ['unknown_device']], ['text_add', ['unknown_line', 'too_old', 'dated_ahead', 'id_in_use', 'limit_reached']],
       ['mail_send', ['reference_level', 'agent_mail_disabled', 'agent_mail_approval_required', 'agent_mail_signature_required',
         'agent_mail_draft_unusable', 'agent_mail_changed']],
-      ['text_send', ['refused', 'text_too_large']],
+      ['text_send', ['refused', 'text_too_large', 'attachments_refused']],
     ],
   );
   // The day's count reads one below the bound, and then, after another

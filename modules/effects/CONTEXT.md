@@ -22,6 +22,8 @@ This outbox takes the exact approved words, original, recipient, line and paired
 
 The additive Effects steps retain the intent, attempt, receipt and clock evidence. The SMS module lands pickup, closure, receipt and replay transitions in guarded transactions against that evidence. A local browser may explicitly confirm the same pending request after the Host checks that its exact intent has no status yet. An absent status never authorizes a different request. After a terminal snapshot is verified, the browser can start another draft while keeping the completed approval and exact attempt receipt available for rechecking. A later contradictory receipt fences fresh approval and pickup for the same verified original in Effects. A disposable Host measures idle time, retires a broken timing epoch and permits a new explicit confirmation while earlier approvals remain closed. The ordinary host has no paired SMS simulator.
 
+One approved text may carry up to two PDFs, in order, each with its exact bytes, MIME, size and digest. The reserved job holds the words the phone will send and then those files, and the acknowledgement digest covers both. A changed file, its order or its count is a different approval. The joined fixture recovers each file from the job and checks it is the approved PDF that opens as one. The phone never drops a file to send the words alone.
+
 ## Mail slice 3: unsent drafts (complete)
 
 ### Inputs

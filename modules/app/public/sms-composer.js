@@ -121,7 +121,7 @@ const MAX_BYTES = 2048;
 const EMPTY = { drafts: {}, active: null };
 const EMPTY_DRAFT = { version: null, text: '', conflicts: [] };
 const sessionDrafts = new WeakMap();
-const KEPT_REFUSAL = new Set(['refused', 'text_too_large']);
+const KEPT_REFUSAL = new Set(['refused', 'text_too_large', 'attachments_refused']);
 const REPLACEABLE = new Set(['expired', 'confirmation_needed', 'stopped', 'not_sent']);
 const COMPLETE = new Set(['sent', 'delivered']);
 

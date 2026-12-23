@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { BODY_LIMIT, readBody } from '../../modules/host/src/body.ts';
 import { SOURCE_LIMITS } from '../source-message.ts';
-import { SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsIntent, isSameSmsIntent, isSmsPickup, isSmsReceipt, isSmsReservedJob, isSmsStatus, matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission, reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsNumberOf, smsPickupForAck } from '../sms-send.ts';
-import type { SmsAcceptance, SmsAdoptionFence, SmsAttemptLookup, SmsHandoffState, SmsIntent, SmsPickup, SmsPreAdoptionStopPlan, SmsReceipt, SmsReceiptEvidence, SmsSenderRevocation, SmsStatus, SmsStatusTransition, SmsSubmissionJournal } from '../sms-send.ts';
+import { SMS_MAX_FILE_BYTES, SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsIntent, isSameSmsIntent, isSmsPickup, isSmsReceipt, isSmsReservedJob, isSmsStatus, matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission, reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsNumberOf, smsPickupForAck } from '../sms-send.ts';
+import type { SmsAcceptance, SmsAdoptionFence, SmsAttemptLookup, SmsFile, SmsHandoffState, SmsIntent, SmsPickup, SmsPreAdoptionStopPlan, SmsReceipt, SmsReceiptEvidence, SmsSenderRevocation, SmsStatus, SmsStatusTransition, SmsSubmissionJournal } from '../sms-send.ts';
 
 const sendingIdentity = { line: 'line1', phone: 'phone1', sender_binding: 'binding1' };
 const intent = {
@@ -89,6 +90,52 @@ test('an SMS intent binds one canonical number and the exact reviewed words, lin
   assert.equal(isSameSmsIntent(afterCall, { ...afterCall, origin: { ...afterCall.origin, matter: 'matter2' } }), false);
   assert.equal(isSameSmsIntent(threadless, { ...threadless, origin: { ...threadless.origin, message: 'text2' } }), false);
 });
+
+test('a picture text carries only ordered PDFs, each exact and within the set limits', async () => {
+  const smallPdf = (words: string): SmsFile => {
+    const bytes = new TextEncoder().encode(`%PDF-1.4\n% ${words}\n1 0 obj\n<<>>\nendobj\n%%EOF\n`);
+    return { name: `${words}.pdf`, mime: 'application/pdf', size: bytes.length,
+      digest: createHash('sha256').update(bytes).digest('hex'), data: Buffer.from(bytes).toString('base64url') };
+  };
+  const north = smallPdf('north');
+  const south = smallPdf('south');
+  const picture = { ...intent, attachments: [north, south] } satisfies SmsIntent;
+  assert.equal(isSmsIntent(picture), true);
+  // An empty list is left out, not written: an earlier approval keeps its fingerprint.
+  assert.equal(isSmsIntent({ ...picture, attachments: [] }), false);
+  assert.equal(isSmsIntent({ ...intent, text: '', attachments: [north] }), true);
+  assert.equal(isSmsIntent({ ...intent, text: '' }), false);
+  for (const bad of [
+    { ...north, mime: 'image/png' },
+    { ...north, size: north.size + 1 },
+    { ...north, digest: 'nothex' },
+    { ...north, name: 'bad\nname.pdf' },
+    { ...north, data: `${north.data}A` },
+    { ...north, size: 9, data: Buffer.from('not a pdf').toString('base64url') },
+    { ...north, size: 16_385 },
+  ]) {
+    assert.equal(isSmsIntent({ ...intent, attachments: [bad] }), false, JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(isSmsIntent({ ...intent, attachments: [north, south, north] }), false);
+  assert.equal(isSameSmsIntent(picture, { ...picture }), true);
+  assert.equal(isSameSmsIntent(picture, { ...picture, attachments: [south, north] }), false);
+  assert.equal(isSameSmsIntent(picture, { ...picture, attachments: [north] }), false);
+
+  const fence: SmsAdoptionFence = { ...sendingIdentity, intent: picture.id, accepted_at: queued.accepted_at, stop: null };
+  const job = reserveSmsJob(picture, { fence, status: queued }, 'paired1', '2026-01-02T03:05:00Z', [picture.text]);
+  assert.ok(job);
+  assert.equal(isSmsReservedJob(job), true);
+  assert.deepEqual(job.parts, [picture.text, north, south]);
+  assert.equal(isSmsReservedJob(JSON.parse(JSON.stringify(job))), true);
+  // The words come first, and a file saved after one is not words again.
+  assert.equal(isSmsReservedJob({ ...job, parts: [north, picture.text] }), false);
+  assert.equal(isSmsReservedJob({ ...job, parts: [picture.text, north, { ...south, mime: 'image/png' }] }), false);
+  const [ack, changedAck] = await Promise.all([acknowledgeSmsJob(job),
+    acknowledgeSmsJob({ ...job, parts: [picture.text, south, north] })]);
+  assert.ok(ack && changedAck);
+  assert.notEqual(ack.digest, changedAck.digest);
+});
+
 
 test('the verified sender binding survives acceptance, adoption and restart without retargeting unused work', () => {
   const { sender_binding: _missing, ...unbound } = intent;
@@ -212,6 +259,21 @@ test('maximum SMS inputs fit the host JSON body limit with operation fields and 
   }
   assert.equal(isSmsIntent({ ...longestIntent, id: 'i'.repeat(65) }), false);
   assert.equal(isSmsIntent({ ...longestIntent, origin: { kind: 'conversation', thread: 't'.repeat(SOURCE_LIMITS.provider_id + 1) } }), false);
+
+  // The largest allowed set of files, beside the longest escaping words, still
+  // fits one request body through the door's text field.
+  const biggestFile = (fill: string): SmsFile => {
+    const bytes = new Uint8Array(SMS_MAX_FILE_BYTES);
+    bytes.set(encoder.encode('%PDF-1.4\n'));
+    bytes.set(encoder.encode('\n%%EOF\n'), SMS_MAX_FILE_BYTES - 7);
+    return { name: fill.repeat(120), mime: 'application/pdf', size: SMS_MAX_FILE_BYTES,
+      digest: 'a'.repeat(64), data: Buffer.from(bytes).toString('base64url') };
+  };
+  const files = [biggestFile('n'), biggestFile('s')];
+  const withFiles = { ...longestIntent, text: '\t\n"\\'.repeat(SMS_MAX_TEXT_BYTES / 4), attachments: files };
+  assert.ok(isSmsIntent(withFiles));
+  await checkEnvelope('intent', withFiles);
+  assert.equal(isSmsIntent({ ...withFiles, attachments: [...files, files[0]!] }), false);
 
   const acceptance = { ...longestIdentity, intent: longestIntent.id, accepted_at: queued.accepted_at };
   const adopted = { ...pickup, ...longestIdentity, intent: longestIntent.id, attempt: 'a'.repeat(64), part_count: SMS_MAX_PARTS };
