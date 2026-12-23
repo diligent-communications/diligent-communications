@@ -14,6 +14,7 @@ import { madeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueProposalRefusalStep, githubIssueProposalStep } from '../../effects/src/github-issues.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
+import { textActionStep } from '../../effects/src/text-actions.ts';
 import { openDoor } from '../../operations/src/door.ts';
 import { findOperation } from '../../operations/src/list.ts';
 import { openStore } from '../../store/src/store.ts';
@@ -27,7 +28,7 @@ import { screen } from './helpers/ways.ts';
 // Exact released Host schema contract at commit 4d1453ad9bf6eddfa579b3d5c28fde9f911bea59.
 const RELEASED_COMMIT = '4d1453ad9bf6eddfa579b3d5c28fde9f911bea59';
 const RELEASED_TOTAL_STEPS = 122;
-const CANDIDATE_TOTAL_STEPS = 124;
+const CANDIDATE_TOTAL_STEPS = 125;
 const RELEASED_PART_STEP_COUNTS: readonly (readonly [string, number])[] = [
   ['store', 4],
   ['operations', 3],
@@ -48,6 +49,7 @@ const EFFECTS_27_SHA256 = '99a0b6556ea40f3aedb422b8341343a2b02bbd40168147ad0a7c4
 const EFFECTS_28_SHA256 = 'd752470df307bd6537ee3a9b1c9b7abbd6daf950bfe2fe1bfc6ac3838072f478';
 const EFFECTS_29_SHA256 = 'a645e06270a77aa1d454c6d4b3de809ebe1580b529c48af50e3a74f83dbc8497';
 const EFFECTS_30_SHA256 = '2493b44311519c407fdf3d27d5ddd64b4d3f78a14a9a36b3e27b7b016b352ed0';
+const EFFECTS_31_SHA256 = '3a49b946fea35a3af3e626319cb575cf391e305191cb57fc1104213cada2d5a8';
 const PRIVACY_TRIGGERS = [
   'effects_reply_recovery_disconnect',
   'effects_reply_recovery_reset',
@@ -189,15 +191,17 @@ test('assembled Host PART_TABLES preserves the exact 122-step released contract 
   assert.equal(manifestDigest(candidatePrefix), RELEASED_MANIFEST_SHA256);
 
   const effects = PART_TABLES.find(({ part }) => part === 'effects')!;
-  assert.equal(effects.steps.length, 30);
+  assert.equal(effects.steps.length, 31);
   assert.deepEqual(effects.steps[26], replyRecoveryRollbackStep);
   assert.deepEqual(effects.steps[27], replyRecoveryPrivacyStep);
   assert.deepEqual(effects.steps[28], githubIssueProposalStep);
   assert.deepEqual(effects.steps[29], githubIssueProposalRefusalStep);
+  assert.deepEqual(effects.steps[30], textActionStep);
   assert.equal(hash(effects.steps[26]), EFFECTS_27_SHA256);
   assert.equal(hash(effects.steps[27]), EFFECTS_28_SHA256);
   assert.equal(hash(effects.steps[28]), EFFECTS_29_SHA256);
   assert.equal(hash(effects.steps[29]), EFFECTS_30_SHA256);
+  assert.equal(hash(effects.steps[30]), EFFECTS_31_SHA256);
 
   // When the released commit is present in git history, cross-check against its archived PART_TABLES directly.
   const gitOptions = { cwd: REPOSITORY, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, encoding: 'utf8' } as const;
@@ -218,17 +222,18 @@ test('assembled Host PART_TABLES preserves the exact 122-step released contract 
   }
 
   // Standalone effectsTables remains free of Host-only Access and Connections table triggers.
-  assert.equal(effectsTables.steps.length, 29);
+  assert.equal(effectsTables.steps.length, 30);
   assert.equal(effectsTables.steps.includes(replyRecoveryPrivacyStep), false);
   assert.deepEqual(effectsTables.steps[26], replyRecoveryRollbackStep);
   assert.deepEqual(effectsTables.steps[27], githubIssueProposalStep);
   assert.deepEqual(effectsTables.steps[28], githubIssueProposalRefusalStep);
+  assert.deepEqual(effectsTables.steps[29], textActionStep);
 
   const standaloneHost = await startInstall();
   t.after(() => standaloneHost.close());
   const standaloneDb = await standaloneHost.database();
   const standaloneStore = await openStore(standaloneDb as unknown as D1Database, [effectsTables]);
-  assert.equal((await standaloneStore.rows<{ n: number }>("SELECT COUNT(*) AS n FROM store_upgrades WHERE part = 'effects'"))[0]?.n, 29);
+  assert.equal((await standaloneStore.rows<{ n: number }>("SELECT COUNT(*) AS n FROM store_upgrades WHERE part = 'effects'"))[0]?.n, 30);
   assert.deepEqual(await readPrivacyTriggers(standaloneDb), []);
   const proposalColumns = await standaloneStore.rows<{ name: string }>("SELECT name FROM pragma_table_info('effects_github_issue_proposals')");
   assert.ok(proposalColumns.some((col) => col.name === 'refused_version'));
@@ -257,7 +262,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
     0,
   );
 
-  // Upgrade with candidate PART_TABLES: only effects:29 and effects:30 apply.
+  // Upgrade with candidate PART_TABLES: only effects:29, effects:30 and effects:31 apply.
   const afterStore = await openStore(db as unknown as D1Database, PART_TABLES, upgradedAt);
   assert.equal(afterStore.queries!(), 2);
   const afterUpgrades = await readUpgrades(db);
@@ -267,6 +272,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
   assert.deepEqual(added, [
     { part: 'effects', step: 29, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 30, applied_at: upgradedAt.toISOString() },
+    { part: 'effects', step: 31, applied_at: upgradedAt.toISOString() },
   ]);
   for (const row of beforeUpgrades) {
     const surviving = afterUpgrades.find((entry) => entry.part === row.part && entry.step === row.step);
@@ -342,7 +348,7 @@ test('primary Worker default entry upgrades exact 122-step baseline and preserve
   assert.equal(beforeUpgrades.length, RELEASED_TOTAL_STEPS);
   assert.deepEqual(await readPrivacyTriggers(db), [...PRIVACY_TRIGGERS]);
 
-  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 124).
+  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 125).
   const owner = screen(install);
   assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
   assert.equal((await owner.call('whoami')).result, 'you');
@@ -354,7 +360,7 @@ test('primary Worker default entry upgrades exact 122-step baseline and preserve
   }
   assert.deepEqual(
     afterUpgrades.filter((row) => row.part === 'effects' && row.step >= 28).map((row) => row.step),
-    [28, 29, 30],
+    [28, 29, 30, 31],
   );
   assert.deepEqual(await readPrivacyTriggers(db), [...PRIVACY_TRIGGERS]);
 

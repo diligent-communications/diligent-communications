@@ -238,6 +238,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_sms_outbox',
     'effects_sms_replacements',
     'effects_sms_seq',
+    'effects_text_actions',
     'links',
     'links_projects',
     'operations_refusal_day',
