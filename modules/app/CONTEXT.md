@@ -449,6 +449,8 @@ The Mail cache persists these records through reload in the same signed-in profi
 
 The disposable loopback host offers the same composer in Texts, on a linked Brief message and after a call. The owner explicitly chooses a verified destination and paired sending line. Drafts and recovery records are scoped to the sign-in and the original communication. A closed or unproven pickup window takes a fresh review of the exact text and choices before a replacement can be approved.
 
+The composer keeps the chosen PDFs with the draft record, so a reload, another tab or a reconnect recovers the same pending files, and it shows each file's exact MIME, size and digest before approval. A waiting agent proposal for the same original is drawn above the editor with its recipient, sending line, words and file identities. The owner approves or denies that exact digest through `text_action_decide`; the browser keeps no approval of its own, and the install's record is the only authority.
+
 ## Contacts and checked originals
 
 Contacts opens from Views on desktop or More on compact screens. It shows a saved-name directory and confirmed linked history for one exact person ID. A complete saved method can match several people, each with its own link. The owner can prepare a pending directory in one batch per press. Search and directory selection remain visible when returning from a contact. Linked history keeps a matter available when its original is gone.

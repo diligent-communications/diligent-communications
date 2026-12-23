@@ -77,6 +77,7 @@ fun DiligentPhoneApp(
     onTextsTurnOn: () -> Unit = {},
     onTextsTurnOff: () -> Unit = {},
     onAllowSms: () -> Unit = {},
+    onAllowSend: () -> Unit = {},
     onSendTextsNow: () -> Unit = {},
 ) {
     val hasStoredRecord = snapshot.pairing !is PairingStatus.Unpaired
@@ -88,6 +89,7 @@ fun DiligentPhoneApp(
         when (action) {
             TextsAction.TURN_ON -> confirmTextsOpen = true
             TextsAction.ALLOW_SMS -> onAllowSms()
+            TextsAction.ALLOW_SEND -> onAllowSend()
             TextsAction.SEND_NOW -> onSendTextsNow()
             TextsAction.REPAIR -> selectedTab = AppDestination.PAIR
             TextsAction.CHECK_IN -> onCheckInNow()
@@ -706,6 +708,28 @@ private fun TextsPanel(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 KeyValueRow(label = "Turned on", value = UtcTime.format(it), monospace = true)
             }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        KeyValueRow(label = "Sending approved texts", value = TextsPresenter.outboundLabel(texts))
+        if (!texts.canSend) {
+            Text(
+                text = "Android has not granted SMS sending. Tap Allow sending; if Android does not ask, allow SMS under Permissions in App info.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = { onTextsAction(TextsAction.ALLOW_SEND) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Allow sending")
+            }
+        }
+        if (!texts.canSendFiles) {
+            Text(
+                text = listOfNotNull("Picture texts (PDFs) cannot be sent yet.", texts.fileSupportReason).joinToString(" "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (summary.action != TextsAction.NONE || state.consent) {
             Row(

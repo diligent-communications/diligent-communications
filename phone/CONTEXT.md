@@ -134,7 +134,7 @@ From `phone/`:
 
 ### Open
 
-- **Runtime grant and screen:** `SEND_SMS` is declared but no screen asks for it yet; the radio reports it not granted until the person allows it in Android settings. The outbound status is not drawn on the Status screen yet.
+- **Runtime grant and screen:** the Texts panel shows whether `SEND_SMS` is granted and offers Allow sending, which asks Android once and then points at App info. The panel shows the last outbound result and says plainly that picture texts cannot be sent yet. No permission is granted by the app itself.
 - **No device run:** the Android SMS submission, the carrier answers and the blocked picture-text path are checked by build and JVM tests with a fake radio only; no phone or emulator sent anything.
 - **Picture texts (MMS):** the install carries and checks PDFs, but this build cannot send them. A qualified MMS transport needs carrier MMS configuration, a PDU written where Android's MMS service can read it, and a device check.
 - **Carrier limits:** file and part limits here are the install's contract limits, not a carrier's; the carrier's own MMS size limit is read nowhere yet.

@@ -6067,9 +6067,10 @@ function smsReplyControl(input) {
       button.hidden = true;
       const live = () => smsMount === opened && current();
       opened.editor = mountSmsComposer(slot, {
-        scope, store: drafts, resolve, isCurrent: live,
+        scope, store: drafts, resolve, isCurrent: live, proposals: true,
         call: (operation, data) => operation === 'text_send_status' ? drafts.readSmsStatus(scope.key, scope, data.intent)
-          : scoped(operation, data, live),
+          // The waiting-proposal operations are ordinary owner calls, not SMS editor reads.
+          : operation.startsWith('text_action_') ? send(operation, data) : scoped(operation, data, live),
         openOriginal(_original, target) {
           if (!live()) return;
           const destination = target.kind === 'conversation'

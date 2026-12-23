@@ -80,7 +80,7 @@ function sortedRecord(value: unknown): unknown {
     .map(([key, item]) => [key, sortedRecord(item)]));
 }
 
-function rig({ sortFields = false, guardedRelease = true, guardedFamily = true } = {}) {
+function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, proposals = false } = {}) {
   type Slot = string | { text: string; version: string | null; conflicts: { id: string; text: string }[] };
   type RecordValue = { drafts: Record<string, Slot>; active: { input: Input; dispatch?: { input: Input; version: string | null } } | null };
   const records = new Map<string, RecordValue>();
@@ -211,6 +211,12 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true }
   const answerFor = (input: Input) => ({ intent: input.intent, line: input.line, phone: input.phone,
     sender_binding: input.sender_binding, state, version, expires_at: '2026-01-02T03:19:00.000Z' });
   let operation: Call = async (name, input) => {
+    if (name === 'text_action_list') return { result: 'listed', actions: waitingList };
+    if (name === 'text_action_get') return waitingDetail ?? { result: 'unknown_action' };
+    if (name === 'text_action_decide') {
+      decisions.push(structuredClone(input));
+      return decideAnswer;
+    }
     assert.ok(input.intent);
     if (name === 'text_send') {
       saved.set(input.intent, input);
@@ -224,6 +230,10 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true }
         retry_window_closed: false, replaced_by: null, hold, retry }
       : { result: 'not_found' };
   };
+  let waitingList: Input[] = [];
+  let waitingDetail: Input | null = null;
+  let decideAnswer: Input = { result: 'accepted', description: 'The owner approved this exact text and it was queued.' };
+  const decisions: Input[] = [];
 
   function call(name: string, input: Input) {
     requests.push({ operation: name, input: structuredClone(input) });
@@ -255,6 +265,7 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true }
     const mount = mountSmsComposer(host, { scope: mountScope,
       resolve: (target: Scope) => source(target), store,
       call,
+      proposals,
       isCurrent: () => current && sessionOpen, onClose: () => openButton.focus(), openOriginal: (origin: Origin, route?: OriginalRoute) => {
         returned.push(origin);
         routes.push(route);
@@ -282,6 +293,9 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true }
   }
 
   return { sent, open, holdNext, recoveryReads, operations: () => structuredClone(requests), disposition: (next: typeof disposition) => { disposition = next; },
+    waiting: (list: Input[], detail: Input | null) => { waitingList = list; waitingDetail = detail; },
+    decides: () => structuredClone(decisions),
+    decideAnswer: (next: Input) => { decideAnswer = next; },
     omitReplacementProof: (scope: Scope) => {
       const active = records.get(scope.key)?.active as { replacementProof?: LandingProof } | undefined;
       if (active) delete active.replacementProof;
@@ -5301,4 +5315,52 @@ test('an attached PDF is shown exactly, bound into the reviewed approval, and ca
   await second.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdf] } });
   await second.button('Remove').fire('click');
   assert.equal(second.host.textContent.includes('plans.pdf'), false);
+});
+
+test('the chosen PDFs stay with the draft across views, and a removed one is not in the next approval', async () => {
+  const r = rig();
+  const bytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const pdf = new File([bytes], 'retained.pdf', { type: 'application/pdf' });
+  const rows = await r.open('Rows');
+  await rows.type('Keep this file.');
+  await rows.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdf] } });
+  assert.match(rows.host.textContent, /retained\.pdf/);
+  rows.leave();
+
+  // Another view of the same draft recovers the same file from the record.
+  const bubbles = await r.open('Bubbles');
+  assert.match(bubbles.host.textContent, /retained\.pdf/);
+  await bubbles.press('Review text');
+  assert.match(bubbles.host.textContent, /retained\.pdf · application\/pdf/);
+  await bubbles.press('Edit');
+  await bubbles.button('Remove').fire('click');
+  assert.equal(bubbles.host.textContent.includes('retained.pdf'), false);
+  await bubbles.press('Review text');
+  assert.equal(bubbles.host.textContent.includes('retained.pdf'), false);
+  await bubbles.press('Send');
+  assert.equal(r.sent()[0].attachments, undefined);
+});
+
+test('a waiting agent proposal is shown exactly and only the owner decision submits it', async () => {
+  const r = rig({ proposals: true });
+  const action = 'a'.repeat(36);
+  const digest = 'b'.repeat(64);
+  const detail = { result: 'action', action, digest, by: 'Fixture preparer', origin: 'conversation',
+    line: recipient.line, to: recipient.to, text: 'The prepared words.',
+    attachments: [{ name: 'plans.pdf', mime: 'application/pdf', size: 617, digest: 'c'.repeat(64) }] };
+  r.waiting([{ action, digest, origin: 'conversation', thread: smsExample.thread }], detail);
+  const screen = await r.open('Rows');
+  assert.match(screen.host.textContent, /Waiting for your approval/);
+  assert.match(screen.host.textContent, /Fixture preparer proposes one exact text/);
+  assert.ok(screen.host.textContent.includes(`To ${recipient.to} · sending line ID ${recipient.line}`));
+  assert.match(screen.host.textContent, /plans\.pdf · application\/pdf · 617 bytes · c{64}/);
+  assert.match(screen.host.textContent, /The prepared words\./);
+  assert.equal(r.decides().length, 0);
+  await screen.press('Approve text');
+  assert.equal(r.decides().length, 1);
+  assert.equal(r.decides()[0].action, action);
+  assert.equal(r.decides()[0].digest, digest);
+  assert.equal(r.decides()[0].decision, 'approve');
+  assert.equal(typeof r.decides()[0].request_id, 'string');
+  assert.equal(screen.host.textContent.includes('Waiting for your approval'), false);
 });

@@ -168,6 +168,16 @@ function originInput(origin) {
   return null;
 }
 
+// The waiting proposal the list row names belongs to this editor's original.
+function sameProposalScope(scope, one) {
+  if (!scope || !one || one.origin !== scope.kind) return false;
+  if (scope.kind === 'conversation') {
+    return (one.thread != null && scope.thread === one.thread) || (one.message != null && scope.message === one.message);
+  }
+  if (scope.kind === 'brief_text') return one.matter === scope.matter && one.message === scope.message;
+  return one.call === scope.call;
+}
+
 const id = (value) => typeof value === 'string' && ID.test(value);
 export function smsPreviewScope(answer, input) {
   if ((answer.result !== 'eligible' && answer.result !== 'no_line') || !id(answer.key) || !id(answer.sourceLine)) return null;
@@ -220,6 +230,21 @@ function draftIn(record, slot) {
 
 function withDraft(record, slot, draft) {
   return { ...record, drafts: { ...record.drafts, [slot]: draft } };
+}
+
+// The exact files kept with one draft slot. They live in the same durable
+// record as the words, beside them and never inside them.
+function filesIn(record, slot) {
+  const files = record?.attachments?.[slot];
+  return Array.isArray(files) ? files : [];
+}
+
+function withFiles(record, slot, files) {
+  const current = { ...(record?.attachments ?? {}) };
+  if (files.length) current[slot] = files;
+  else delete current[slot];
+  const { attachments: _old, ...rest } = record ?? {};
+  return Object.keys(current).length ? { ...rest, attachments: current } : rest;
 }
 
 function savedOrigin(input) {
@@ -360,7 +385,7 @@ function consumedDraft(active) {
   return { text: active.input.text, version: decision ? decision.version : active.draftVersion ?? null };
 }
 
-export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal }) {
+export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal, proposals = false }) {
   const key = scope.key;
   const origin = originInput(scope.origin);
   const lookup = { key, origin: { ...scope.origin }, ...(id(scope.sourceLine) && { sourceLine: scope.sourceLine }) };
@@ -410,12 +435,15 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   let save = Promise.resolve();
   const edits = new Map();
   const baselines = new Map();
-  // The exact PDFs chosen for one draft slot, held for this editor session.
+  // The exact PDFs chosen for one draft slot are kept with the draft record,
+  // so a reload, another tab or a reconnect recovers the same pending files.
   // They are part of the approval, never of the saved words.
-  const attachments = new Map();
-  const filesFor = (slot) => attachments.get(slot) ?? [];
+  const filesFor = (slot) => filesIn(record, slot);
   let render = 0;
   let notice = 'Checking the original and sending choices…';
+  // One exact agent proposal for this scope, read from the install. It is
+  // never kept in this browser as an approval: only the install decides.
+  let waiting = null;
 
   const live = () => !dead && isCurrent();
   const update = (change, onCommit) => store.update(key, (current) => change(current ?? EMPTY), onCommit);
@@ -711,11 +739,10 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const list = el('ul', '', { class: 'sms-attachments', 'aria-label': 'Attached PDFs' });
       held.forEach((file, index) => {
         const item = el('li', `${file.name} · application/pdf · ${file.size} bytes · ${file.digest.slice(0, 12)}…`);
-        item.append(button('Remove', () => {
-          held.splice(index, 1);
-          attachments.set(slot, held);
-          redrawDraft();
-        }));
+        item.append(button('Remove', act(async () => {
+          const remaining = filesFor(slot).filter((_, position) => position !== index);
+          record = await update((current) => withFiles(current, slot, remaining));
+        })));
         list.append(item);
       });
       body.append(list);
@@ -734,7 +761,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         say(notice);
         return;
       }
-      attachments.set(slot, [...filesFor(slot), read.file]);
+      record = await update((current) => withFiles(current, slot, [...filesIn(current, slot), read.file]));
       notice = '';
       redrawDraft();
     });
@@ -1076,6 +1103,53 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     actions.append(button(approval ? 'Back to status' : 'Back to editor', act(closeSavedDraft)));
   }
 
+  // One exact agent proposal for this conversation or matter, read from the
+  // install. It is never kept in this browser as an approval: only the install
+  // decides, and the decision names the digest shown here.
+  async function refreshProposals() {
+    if (!proposals || !live()) return;
+    const listed = await call('text_action_list', {});
+    if (!live()) return;
+    const actions = Array.isArray(listed?.actions) ? listed.actions : [];
+    const matching = actions.find((one) => sameProposalScope(scope.origin, one));
+    if (!matching) {
+      if (waiting !== null) {
+        waiting = null;
+        draw();
+      }
+      return;
+    }
+    if (waiting?.action === matching.action && waiting?.digest === matching.digest) return;
+    const detail = await call('text_action_get', { action: matching.action });
+    if (!live() || detail?.result !== 'action') return;
+    waiting = detail;
+    draw();
+  }
+
+  function drawWaiting() {
+    if (!waiting) return;
+    const box = el('section', '', { class: 'sms-waiting', 'aria-label': 'Text waiting for your approval' });
+    box.append(el('h3', 'Waiting for your approval'));
+    box.append(el('p', `${waiting.by} proposes one exact text.`));
+    box.append(el('p', `To ${waiting.to} · sending line ID ${waiting.line}`));
+    if (waiting.text) box.append(el('p', waiting.text, { class: 'sms-composer-words' }));
+    for (const file of waiting.attachments ?? []) {
+      box.append(el('p', `${file.name} · ${file.mime} · ${file.size} bytes · ${file.digest}`, { class: 'sms-attachment-reviewed' }));
+    }
+    box.append(el('p', 'Approving sends exactly this payload through the shared outbox. Denying sends nothing.'));
+    const decide = (decision) => act(async () => {
+      const answer = await call('text_action_decide', {
+        action: waiting.action, digest: waiting.digest, decision, request_id: crypto.randomUUID(),
+      });
+      notice = answer?.description ?? '';
+      if (['accepted', 'denied', 'already_decided', 'changed_since', 'unknown_action'].includes(answer?.result)) waiting = null;
+    });
+    const row = el('div', '', { class: 'sms-composer-actions' });
+    row.append(button('Approve text', decide('approve'), true), button('Deny text', decide('deny')));
+    box.append(row);
+    body.append(box);
+  }
+
   function draw() {
     if (!live()) return;
     const closeFocused = closeButton && doc.activeElement === closeButton;
@@ -1087,6 +1161,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       pendingEdit ? 'Earlier draft' : 'Replacement text approval' : actionName;
     say(notice);
     body.replaceChildren();
+    drawWaiting();
     const actions = el('div', '', { class: 'sms-composer-actions' });
     if (recoveredDraft) {
       drawSavedDraft(actions);
@@ -1774,6 +1849,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     if (!live()) return;
     if (record.active) await refreshStatus();
     else await checkSource();
+    await refreshProposals();
   }, () => null)();
   return { ready, destroy, focus: () => { if (live()) title.focus(); } };
 }

@@ -217,7 +217,11 @@ class OutboundEngine(
         }
         when (val answer = transport.settle(origin, token, evidence.intent, evidence.attempt, evidence.phone,
             evidence.line, evidence.parts)) {
-            is OutboundAnswer.Ok -> finish(receipt, if (evidence.parts == null) "unknown" else "sent")
+            is OutboundAnswer.Ok -> finish(receipt, when {
+                evidence.parts == null -> "unknown"
+                evidence.parts.all { it.send == "not_sent" } -> "not_sent"
+                else -> "sent"
+            })
             is OutboundAnswer.Refused ->
                 if (answer.result == "changed_since" || answer.result == "unavailable") note("waiting")
                 else finish(receipt, answer.result)
@@ -341,6 +345,13 @@ class OutboundEngine(
             note("kept:$reason")
         }
     }
+
+    /** The live Android facts the Texts panel shows beside outbound state. */
+    fun canSendText(): Boolean = radio.canSendText()
+
+    fun canSendFiles(): Boolean = radio.canSendFiles()
+
+    fun fileSupportReason(): String? = radio.fileSupportReason()
 
     companion object {
         private const val MAX_STEPS = 8

@@ -216,13 +216,21 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
 
     async text_action_list({ caller, now }) {
       const mine = caller.kind === 'agent';
-      const rows = await store.rows<Pick<Row, 'id' | 'made_at' | 'expires_at' | 'digest' | 'made_by_name'>>(
-        `SELECT id, made_at, expires_at, digest, made_by_name FROM effects_text_actions
+      const rows = await store.rows<Pick<Row, 'id' | 'made_at' | 'expires_at' | 'digest' | 'made_by_name'> & {
+        origin: string | null; line: string | null; to: string | null; thread: string | null;
+        message: string | null; matter: string | null; call: string | null }>(
+        `SELECT id, made_at, expires_at, digest, made_by_name,
+           json_extract(payload, '$.origin') AS origin, json_extract(payload, '$.line') AS line,
+           json_extract(payload, '$.to') AS "to", json_extract(payload, '$.thread') AS thread,
+           json_extract(payload, '$.message') AS message, json_extract(payload, '$.matter') AS matter,
+           json_extract(payload, '$.call') AS call
+         FROM effects_text_actions
          WHERE expires_at > ? AND decision IS NULL AND (made_by = ? OR ? = 0)
          ORDER BY made_at, id LIMIT ?`,
         now.toISOString(), mine ? caller.id : '', mine ? 1 : 0, TEXT_ACTION_LIMIT);
-      return says('listed', { actions: rows.map(({ id, made_at, expires_at, digest, made_by_name }) =>
-        ({ action: id, made_at, expires_at, digest, by: made_by_name })) });
+      return says('listed', { actions: rows.map(({ id, made_at, expires_at, digest, made_by_name, origin, line, to,
+        thread, message, matter, call }) => ({ action: id, made_at, expires_at, digest, by: made_by_name,
+        origin, line, to, thread, message, matter, call })) });
     },
 
     async text_action_get({ caller, input, now }) {
