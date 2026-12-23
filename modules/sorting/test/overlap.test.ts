@@ -2053,6 +2053,20 @@ const PROBES: readonly Probe[] = [
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
     result: 'dismissed', changes: false,
   },
+  // The paired phone's outbound calls need a device, so the person is answered not allowed.
+  { operation: 'text_send_pending', result: 'not_allowed', changes: false },
+  { operation: 'text_send_reserve', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_read', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_ack', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt', digest: 'a'.repeat(64) }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_claim', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_handoff', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_settle', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_disposition', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  // A proposed text needs an outbound adapter and an owner decision.
+  { operation: 'text_action_prepare', input: () => ({ origin: 'conversation', text: 'A fixture idea.' }), result: 'unavailable', changes: false },
+  { operation: 'text_action_list', result: 'listed', changes: false },
+  { operation: 'text_action_get', input: () => ({ action: '00000000-0000-4000-8000-000000000000' }), result: 'unknown_action', changes: false },
+  { operation: 'text_action_decide', input: () => ({ action: '00000000-0000-4000-8000-000000000000', digest: 'a'.repeat(64), decision: 'approve' }), result: 'unknown_action', changes: false },
 ];
 
 const CALENDAR_ACCOUNT = '0123456789abcdef';

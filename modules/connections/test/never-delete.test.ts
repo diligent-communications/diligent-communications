@@ -230,6 +230,14 @@ test('only Effects invokes the two Gmail send calls, and send operations keep th
     ['text_send_origin', 'effects', 'you', false],
     ['text_send_attempt_status', 'effects', 'you', false],
     ['text_send_preview', 'effects', 'you', false],
+    ['text_send_pending', 'effects', 'you', false],
+    ['text_send_reserve', 'effects', 'you', true],
+    ['text_send_read', 'effects', 'you', false],
+    ['text_send_ack', 'effects', 'you', true],
+    ['text_send_claim', 'effects', 'you', true],
+    ['text_send_handoff', 'effects', 'you', true],
+    ['text_send_settle', 'effects', 'you', true],
+    ['text_send_disposition', 'effects', 'you', false],
   ]);
 });
 
