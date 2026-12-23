@@ -7,6 +7,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import com.diligentcommunications.phone.DiligentPhoneApplication
+import com.diligentcommunications.phone.texts.keepsWatching
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,8 +22,9 @@ interface CheckInScheduleControl {
 
 /**
  * Schedules the 15-minute periodic check-in floor through Android's JobScheduler.
- * Each run sends waiting texts first, then checks in. Does not set setPersisted(true), so
- * RECEIVE_BOOT_COMPLETED is not requested yet; boot/update re-registration belongs to P4.
+ * Each run sends waiting texts first, then checks in. The job is persisted, so Android keeps it
+ * across a reboot and runs it after the first unlock without the app being opened. Starting the
+ * process for that run re-arms the SMS watcher, which is not itself persisted.
  */
 class AndroidCheckInScheduler(
     private val context: Context,
@@ -30,12 +32,14 @@ class AndroidCheckInScheduler(
 
     override fun ensureScheduled() {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
-        if (scheduler.getPendingJob(JOB_ID) != null) {
+        // A pending job from an earlier version would not survive a reboot, so it is replaced.
+        if (scheduler.getPendingJob(JOB_ID)?.isPersisted == true) {
             return
         }
         val info = JobInfo.Builder(JOB_ID, ComponentName(context, CheckInJobService::class.java))
             .setPeriodic(INTERVAL_MS)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true)
             .build()
         scheduler.schedule(info)
     }
@@ -61,7 +65,7 @@ class CheckInJobService : JobService() {
         activeJob = serviceScope.launch {
             // Texts first, so the check-in reports what is still waiting.
             val texts = app.texts.sync()
-            if (texts.consent && app.texts.canRead()) app.textWatch.watch()
+            if (keepsWatching(texts, app.texts.canRead())) app.textWatch.watch()
             val outcome = app.coordinator.checkIn(CheckInTrigger.SCHEDULED)
             val needsReschedule = outcome == CheckInRunOutcome.TRANSIENT_FAILURE
             jobFinished(params, needsReschedule)

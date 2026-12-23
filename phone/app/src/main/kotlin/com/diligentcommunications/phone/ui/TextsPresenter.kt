@@ -114,6 +114,15 @@ object TextsPresenter {
         }
         val waiting = state.pending
         return when (state.lastRun) {
+            TextRunState.NO_PERMISSION -> TextsSummary(
+                headline = "Needs SMS access",
+                detail = "Android refused the last read of this phone's texts, so nothing more was read or sent. " +
+                    "Check that SMS is allowed under Permissions in App info." + oldestSuffix(state),
+                badge = "Blocked",
+                tone = StatusTone.DANGER,
+                action = TextsAction.ALLOW_SMS,
+                actionLabel = "Allow SMS access",
+            )
             TextRunState.WAITING -> TextsSummary(
                 headline = "Offline — ${count(waiting)} waiting",
                 detail = "Diligent did not answer the last text sent. Texts wait on this phone and are sent again, unchanged, " +

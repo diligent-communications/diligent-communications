@@ -32,6 +32,13 @@ class TextsPresenterTest {
         assertEquals(StatusTone.DANGER, blocked.tone)
         assertTrue(blocked.detail.contains("allow SMS under Permissions"))
         assertFalse(blocked.detail.contains("restricted settings"))
+
+        // Android refused the last read although the grant reads as held: not "Capturing".
+        val refused = summary(on.copy(lastRun = TextRunState.NO_PERMISSION))
+        assertEquals("Needs SMS access", refused.headline)
+        assertEquals(TextsAction.ALLOW_SMS, refused.action)
+        assertEquals(StatusTone.DANGER, refused.tone)
+        assertEquals("Sending texts", summary(on.copy(lastRun = TextRunState.NO_PERMISSION), running = true).headline)
     }
 
     @Test

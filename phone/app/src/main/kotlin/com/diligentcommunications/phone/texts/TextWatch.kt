@@ -66,6 +66,13 @@ class AndroidTextWatch(private val context: Context) : TextWatchControl {
 }
 
 /**
+ * Whether to watch the SMS store after a run: capture is on, Android grants SMS access, and the
+ * run was not refused a read.
+ */
+internal fun keepsWatching(state: TextCaptureState, canRead: Boolean): Boolean =
+    state.consent && canRead && state.lastRun != TextRunState.NO_PERMISSION
+
+/**
  * The end of one content-triggered run, in the order JobInfo.Builder#addTriggerContentUri
  * documents: process the changes first, then either schedule the job again in place of
  * jobFinished (to keep watching) or call jobFinished (to stop).
@@ -83,7 +90,7 @@ internal object TextChangeRun {
             // The check-in records the refusal and raises the existing alert.
             checkInAfterRefusal()
         }
-        if (state.consent && canRead()) {
+        if (keepsWatching(state, canRead())) {
             watch.watch(replace = true)
         } else {
             finish()

@@ -36,8 +36,10 @@ class ManifestAndThemePolicyTest {
             "android.permission.INTERNET",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.READ_SMS",
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
         )
-        assertEquals("Manifest must declare only INTERNET, POST_NOTIFICATIONS and READ_SMS", allowed, permissions)
+        assertEquals("Manifest must declare only these permissions", allowed, permissions)
 
         val rawText = manifest.readText(Charsets.UTF_8)
         // READ_SMS is the only SMS permission. Texts are read from the store, never received,
@@ -88,6 +90,8 @@ class ManifestAndThemePolicyTest {
                 "android.permission.INTERNET",
                 "android.permission.POST_NOTIFICATIONS",
                 "android.permission.READ_SMS",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
                 "com.diligentcommunications.phone.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
             )
             assertTrue(
@@ -99,6 +103,29 @@ class ManifestAndThemePolicyTest {
                 assertFalse("Merged manifest must not reference $token", mergedText.contains(token))
             }
         }
+    }
+
+    @Test
+    fun scheduledJobsHaveThePermissionsAndroidRequiresAndOnlyTheCheckInSurvivesAReboot() {
+        val manifest = locateFile("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val checkIn = locateFile("src/main/kotlin/com/diligentcommunications/phone/checkin/CheckInScheduler.kt")
+            .readText(Charsets.UTF_8)
+        val watch = locateFile("src/main/kotlin/com/diligentcommunications/phone/texts/TextWatch.kt")
+            .readText(Charsets.UTF_8)
+
+        // Targeting Android 14, schedule() throws SecurityException for a network-constrained job
+        // without ACCESS_NETWORK_STATE.
+        assertTrue(checkIn.contains(".setRequiredNetworkType("))
+        assertTrue(watch.contains(".setRequiredNetworkType("))
+        assertTrue(manifest.contains("android.permission.ACCESS_NETWORK_STATE"))
+
+        // The periodic job outlives a reboot, and a pending one that would not is replaced.
+        assertTrue(checkIn.contains(".setPersisted(true)"))
+        assertTrue(checkIn.contains("getPendingJob(JOB_ID)?.isPersisted == true"))
+        assertTrue(manifest.contains("android.permission.RECEIVE_BOOT_COMPLETED"))
+
+        // A content-trigger job cannot be persisted on every release: process start re-arms it.
+        assertFalse(watch.contains(".setPersisted("))
     }
 
     @Test
