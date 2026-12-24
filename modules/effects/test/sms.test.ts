@@ -148,6 +148,7 @@ test('SMS upgrade is additive and only a guarded, exact owner request can queue 
   assert.equal((await disabled.run(smsOwner, 'text_send_attempt_status', { intent: smsExample.intent })).answer.result, 'unavailable');
   assert.equal((await disabled.run(smsOwner, 'text_send', smsExample)).answer.result, 'unavailable');
   assert.equal((await disabled.run(smsOwner, 'text_send_status', { intent: smsExample.intent })).answer.result, 'unavailable');
+  assert.equal((await disabled.run(smsOwner, 'text_send_cancel', { intent: smsExample.intent, request_id: 'cancel-off' })).answer.result, 'unavailable');
   assert.equal((await d.door.run({ kind: 'agent', id: 'agent1', name: 'Fabricated agent', level: 'act', on: true },
     'text_send', { ...smsExample, request_id: 'agent-denial' })).answer.result, 'not_allowed');
   assert.equal((await d.door.run({ kind: 'device', id: 'device1', on: true,

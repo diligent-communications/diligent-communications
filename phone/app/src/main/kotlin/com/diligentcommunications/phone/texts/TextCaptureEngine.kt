@@ -198,7 +198,11 @@ class TextCaptureEngine(
             try {
                 _running.value = true
                 while (rerun.getAndSet(false)) {
-                    runOnce()
+                    try {
+                        runOnce()
+                    } catch (_: SecurityException) {
+                        readRefused()
+                    }
                 }
             } finally {
                 _running.value = false
@@ -206,6 +210,26 @@ class TextCaptureEngine(
             }
         }
         return _state.value
+    }
+
+    /**
+     * Android refused a read of the SMS store part-way through a run: nothing more is read or sent.
+     * Consent, the bookmarks and the queue stay as last saved, so a later run carries on from them.
+     */
+    private fun readRefused() {
+        save {
+            if (!it.consent) {
+                it
+            } else {
+                it.copy(
+                    lastRunAtMs = clock(),
+                    lastRun = TextRunState.NO_PERMISSION,
+                    lastRunResult = "no_permission",
+                    lastRunDetail = null,
+                    permissionRefused = true,
+                )
+            }
+        }
     }
 
     private fun baselineAt(atMs: Long): SmsMarks =

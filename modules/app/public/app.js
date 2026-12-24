@@ -1881,6 +1881,123 @@ function focusMatterWrite(owner) {
   (visibleControl(owner) ? owner : briefFocusFallback())?.focus({ preventScroll: true });
 }
 
+// After an Undo the matter is back as it was. Continue at its own row or its
+// ordinary action once it is drawn, never at the region the change came from
+// or the Brief's Try again control, and only while the person has not moved
+// on themselves.
+function focusAfterUndo(id, owner, focus, session) {
+  let changes = focus.changes;
+  const intent = focus.intent;
+  const route = focus.route;
+  const moved = () => session !== drawn.session || intent !== briefScrollIntent ||
+    changes !== briefFocusIntent || route !== location.hash;
+  let placed = null;
+  // 'row' once the matter's own row or action has focus, 'moved' when the
+  // person has gone elsewhere, 'missing' while no such row is drawn, and
+  // 'fallback' when the Brief shows no row for it.
+  const place = (last) => {
+    if (moved()) return 'moved';
+    const active = document.activeElement;
+    const notice = document.querySelector('[data-notice-undo]');
+    const fallback = briefFocusFallback();
+    const retry = document.querySelector('[data-retry]');
+    const stillFollowing = !active || active === document.body || active === placed ||
+      active === focus.control || active === notice || active === owner ||
+      active === retry || active?.hasAttribute?.('data-scroll');
+    if (!stillFollowing) return 'moved';
+    const title = [...document.querySelectorAll('[data-view="brief"] .row-title')]
+      .filter(visibleControl)
+      .find((link) => link.getAttribute('href')?.split('?')[0] === `#/matter/${id}`);
+    const target = title ?? doneControls(id).find(visibleControl);
+    if (target) {
+      revealBriefRow(target);
+      target.focus({ preventScroll: true });
+      changes = briefFocusIntent;
+      placed = target;
+      return 'row';
+    }
+    if (!last) return 'missing';
+    fallback?.focus({ preventScroll: true });
+    changes = briefFocusIntent;
+    return 'fallback';
+  };
+  // A lane that was empty and is shown again is drawn by its table a moment
+  // after its row appears, which replaces the row's cells. Keep following
+  // the row through that, and stop at once for anything the person does.
+  const keep = () => {
+    const stop = Date.now() + BRIEF_SETTLE;
+    const check = () => {
+      if (moved() || Date.now() > stop) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== placed) return;
+      if ((!active || active === document.body) && place(false) === 'moved') return;
+      setTimeout(check, 100);
+    };
+    setTimeout(check, 100);
+  };
+  return async () => {
+    // A phone can draw the rows again to fit the room the restored row gives
+    // the page, so the row may not be there until that draw has settled.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await briefRowsSettled(() => !moved());
+      const result = place(attempt === 2);
+      if (result === 'missing') continue;
+      if (result === 'row') keep();
+      return;
+    }
+  };
+}
+
+// How long after a restored row is drawn the Brief may still draw it again.
+const BRIEF_SETTLE = 4000;
+
+// Waits until the Brief has no draw under way or queued behind the last one,
+// including a refit the browser reports once the rows are in place.
+async function briefRowsSettled(still) {
+  let rows;
+  do {
+    rows = grid.drawing;
+    await rows;
+    await nextBriefFrame();
+  } while (still() && rows !== grid.drawing);
+}
+
+function nextBriefFrame() {
+  return new Promise((resolve) => {
+    const frame = window.requestAnimationFrame ?? globalThis.requestAnimationFrame;
+    if (typeof frame === 'function') {
+      const timer = setTimeout(resolve, 100);
+      frame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+// Try again on a Brief that could not be loaded. Once the rows are back,
+// keyboard focus continues at the Brief's rows, which the hidden Try again
+// control leaves behind, unless the person has moved on or a newer draw owns
+// the screen.
+async function retryBrief() {
+  const retry = document.querySelector('[data-retry]');
+  const active = document.activeElement;
+  const asked = !active || active === document.body || active === retry
+    ? { changes: briefFocusIntent, scroll: briefScrollIntent, route: location.hash, session: drawn.session } : null;
+  const token = await rerender();
+  if (!asked || token === undefined) return;
+  const still = () => latest(token) && asked.session === drawn.session && asked.route === location.hash &&
+    asked.changes === briefFocusIntent && asked.scroll === briefScrollIntent;
+  if (!still() || view.brief === null || !retry.hidden) return;
+  await briefRowsSettled(still);
+  if (!still() || view.brief === null) return;
+  const now = document.activeElement;
+  const rows = document.querySelector('[data-scroll="rows"]');
+  if ((!now || now === document.body || now === retry) && visibleControl(rows)) rows.focus({ preventScroll: true });
+}
+
 function sameDisposition(matter, input) {
   return matter.state === input.to && matter.snoozed_until === (input.until ?? null);
 }
@@ -2238,6 +2355,9 @@ async function runMatterWrite(write, button, keyboardDone = false) {
     }
     showMatterNotice(`Done: ${before.title}.`, before, answer, input, write.owner, predecessor, changed);
   }
+  if (action === 'Undo' && write.restoreFocus) {
+    restoreFocus = focusAfterUndo(id, write.owner, focus, write.session);
+  }
 
   const route = location.hash;
   const intent = briefScrollIntent;
@@ -2339,6 +2459,7 @@ function showMatterNotice(text, matter, answer, made, owner, predecessor, done =
   const undo = write ? (returnFocus) => {
     if (write.session !== drawn.session) return;
     if (returnFocus) focusMatterWrite(owner);
+    write.restoreFocus = returnFocus;
     // Freeze the disposition when Undo is taken. A later retry must use
     // this exact request, even if its original snooze has since expired.
     write.input = { matter: matter.id, ...undoInput(predecessor, new Date()) };
@@ -6067,8 +6188,14 @@ function smsReplyControl(input) {
       button.hidden = true;
       const live = () => smsMount === opened && current();
       opened.editor = mountSmsComposer(slot, {
-        scope, store: drafts, resolve, isCurrent: live,
-        call: (operation, data) => operation === 'text_send_status' ? drafts.readSmsStatus(scope.key, scope, data.intent)
+        scope, store: drafts, resolve, isCurrent: live, proposals: true,
+        call: (operation, data) => operation === 'text_send_status' ? (async () => {
+          const local = await drafts.readSmsStatus(scope.key, scope, data.intent);
+          // A named approval is kept by the install, not as a local draft.
+          return local.result === 'unavailable' ? scoped(operation, data, live) : local;
+        })()
+          // The waiting-proposal operations are ordinary owner calls, not SMS editor reads.
+          : operation.startsWith('text_action_') || operation === 'text_send_cancel' ? send(operation, data)
           : scoped(operation, data, live),
         openOriginal(_original, target) {
           if (!live()) return;
@@ -12402,7 +12529,7 @@ if (typeof document !== 'undefined') {
     event.preventDefault();
     void submitConnect(connectForm);
   });
-  document.querySelector('[data-retry]').addEventListener('click', () => void rerender());
+  document.querySelector('[data-retry]').addEventListener('click', () => void retryBrief());
   document.querySelector('[data-views-open]').addEventListener('click', () => openViews());
   document.querySelector('[data-fields-open]').addEventListener('click', () => openFields());
   document.querySelector('[data-filter]').addEventListener('input', (event) => {

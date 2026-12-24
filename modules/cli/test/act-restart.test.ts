@@ -235,8 +235,8 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
     assert.equal(file, released.file);
     matter = released.id;
     upgraded = briefSnapshot(file, matter);
-    assert.deepEqual(upgraded.ledger.slice(0, -1), released.snapshot.ledger);
-    assert.equal(upgraded.ledger.at(-1)?.step, 11);
+    assert.deepEqual(upgraded.ledger.slice(0, released.snapshot.ledger.length), released.snapshot.ledger);
+    assert.deepEqual(upgraded.ledger.slice(released.snapshot.ledger.length).map(({ step }) => step), [11, 12]);
     assert.equal(upgraded.doneTable, true);
     assert.deepEqual(upgraded.matter, released.snapshot.matter);
   } else {
@@ -406,5 +406,5 @@ async function verifyActRestart(t: TestContext, fromRelease: boolean) {
 
 test('a named Act grant keeps exact Done and Undo across a real restart from a fresh store',
   (t) => verifyActRestart(t, false));
-test('a released Brief store applies step 11 once and keeps exact Act Done and Undo across a real restart',
+test('a released Brief store applies the later steps once and keeps exact Act Done and Undo across a real restart',
   (t) => verifyActRestart(t, true));

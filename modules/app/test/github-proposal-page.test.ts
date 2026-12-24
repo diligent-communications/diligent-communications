@@ -265,9 +265,11 @@ test('joined mounted Brief proposal workflow across CLI, MCP, desktop, phone, st
   let matters: ReturnType<typeof madeUpBrief>['matters'];
   try {
     const releasedEffects = [...effectsTables.steps.slice(0, 27), replyRecoveryPrivacyStep];
+    // Brief's own steps after the released baseline are the Done change and the
+    // agent authority, which this baseline does not have yet.
     const preProposalParts = PART_TABLES.map((part) => part.part === 'effects'
       ? { ...part, steps: releasedEffects }
-      : part);
+      : part.part === 'brief' ? { ...part, steps: part.steps.slice(0, 11) } : part);
     assert.equal(preProposalParts.reduce((sum, part) => sum + part.steps.length, 0), 122);
     assert.equal(PART_TABLES.find((part) => part.part === 'effects')!.steps.indexOf(githubIssueProposalStep), 28);
     const preStore = await openStore(seedProxy.env.DB as unknown as D1Database, preProposalParts);

@@ -1,9 +1,9 @@
 import { MAIN_ACTIONS, MATTER_KINDS, isDate, isHistoryLine, isLane, isMatter } from '../../../contracts/matter.ts';
 import type { HistoryLine, MainAction, Matter, MatterKind, MatterState, PersonField } from '../../../contracts/matter.ts';
-import type { Answer, Outcome, Work, Write } from '../../../contracts/operation.ts';
+import type { Answer, KeptAnswerCheck, Outcome, Work, Write } from '../../../contracts/operation.ts';
 import { isUtcTime } from '../../../contracts/record-fields.ts';
 import { isId, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
-import type { Who } from '../../../contracts/who.ts';
+import type { Caller, Who } from '../../../contracts/who.ts';
 import type { BriefLine, BriefLinePerson } from '../../../contracts/brief-line.ts';
 import type { Field } from '../../../contracts/field.ts';
 import type { Link } from '../../../contracts/link.ts';
@@ -94,6 +94,17 @@ export const briefTables: Tables = {
       snoozed_until TEXT,
       PRIMARY KEY (matter, done_version),
       CHECK ((state = 'snoozed') = (snoozed_until IS NOT NULL))
+    ) STRICT`,
+    // The owner's authority for one named agent to use ordinary Brief
+    // actions: dismiss, restore or reopen a matter, and edit it. A row is
+    // kept when the authority is given and when it is taken away, so a
+    // revision is never reused. No row is no authority, which is what every
+    // install has until the owner gives one.
+    `CREATE TABLE brief_agent_authority (
+      agent TEXT PRIMARY KEY,
+      allowed INTEGER NOT NULL CHECK (allowed IN (0, 1)),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      set_at TEXT NOT NULL
     ) STRICT`,
   ],
 };
@@ -226,6 +237,39 @@ function unknownMatter(): Outcome {
 
 function invalid(about: string): Outcome {
   return { answer: { result: 'invalid_input', description: `The input is not what this operation takes. ${about}` } };
+}
+
+// One agent's authority to use ordinary Brief actions, as the owner set it.
+type Authority = { agent: string; allowed: boolean; revision: number; set_at: string };
+type AuthorityRow = { agent: string; allowed: number; revision: number; set_at: string };
+
+const AUTHORITY_COLUMNS = 'agent, allowed, revision, set_at';
+
+function authorityOf(row: AuthorityRow): Authority {
+  return { agent: row.agent, allowed: row.allowed === 1, revision: row.revision, set_at: row.set_at };
+}
+
+async function authorityRow(store: Store, agent: string): Promise<AuthorityRow | undefined> {
+  return (await store.rows<AuthorityRow>(`SELECT ${AUTHORITY_COLUMNS} FROM brief_agent_authority WHERE agent = ?`, agent))[0];
+}
+
+// What one caller may do here. The person acts as ever. An agent needs the
+// owner's Brief authority for this install, and its change must not land after
+// the owner takes that authority away: the guard makes the landing clash.
+type Delegation = { kind: 'person' } | { kind: 'agent'; guard: Write } | { kind: 'refused'; outcome: Outcome };
+
+async function delegationOf(store: Store, caller: Caller): Promise<Delegation> {
+  if (caller.kind !== 'agent') {
+    return { kind: 'person' };
+  }
+  const row = await authorityRow(store, caller.id);
+  if (row === undefined || row.allowed !== 1) {
+    return { kind: 'refused', outcome: { answer: { result: 'not_allowed', description: 'The owner has not given this agent Brief authority.' } } };
+  }
+  return {
+    kind: 'agent',
+    guard: stillTrue('SELECT 1 FROM brief_agent_authority WHERE agent = ? AND allowed = 1 AND revision = ?', [row.agent, row.revision]),
+  };
 }
 
 const KIND_WORDS: Record<MatterKind, string> = { money: 'Money', do: 'Do', reply: 'Reply' };
@@ -562,11 +606,16 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
     },
 
     async matter_edit({ caller, input, now }) {
+      const delegation = await delegationOf(store, caller);
+      if (delegation.kind === 'refused') {
+        return delegation.outcome;
+      }
       const matter = await matterById(store, String(input.matter));
       if (matter === undefined) {
         return unknownMatter();
       }
       const on = `matter:${matter.id}`;
+      const guard = delegation.kind === 'agent' ? [delegation.guard] : [];
       if (input.version !== matter.version) {
         return {
           on,
@@ -590,7 +639,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       }
       const changed = (Object.entries(given) as [PersonField, string][]).filter(([field, value]) => (matter[field] ?? '') !== value);
       if (changed.length === 0) {
-        return { on, answer: { result: 'already_so', description: 'Every field given already had that value.', matter } };
+        return { on, answer: { result: 'already_so', description: 'Every field given already had that value.', matter }, ...(guard.length === 0 ? {} : { writes: guard }) };
       }
       const who = whoOf(caller)!;
       const after: Matter = { ...matter, version: matter.version + 1 };
@@ -611,6 +660,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         on,
         answer: { result: 'changed', description: `The matter "${after.title}" was changed.`, matter: after },
         writes: [
+          ...guard,
           stillAt(matter),
           {
             sql: 'UPDATE brief_matters SET version = ?, kind = ?, lane = ?, title = ?, notes = ?, due = ?, set_by_you = ? WHERE id = ? AND version = ?',
@@ -622,6 +672,21 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
     },
 
     async matter_set_state({ caller, input, now }) {
+      const delegation = await delegationOf(store, caller);
+      if (delegation.kind === 'refused') {
+        return delegation.outcome;
+      }
+      if (delegation.kind === 'agent') {
+        // An agent changes only what the owner's Brief authority covers, and
+        // only the version of the matter it was shown.
+        if (input.version === undefined) {
+          return invalid('An agent must give the version of the matter that was shown.');
+        }
+        if (input.to !== 'open' && input.to !== 'dismissed') {
+          return { answer: { result: 'not_allowed', description: 'An agent may only dismiss, restore or reopen a matter.' } };
+        }
+      }
+      const guard = delegation.kind === 'agent' ? [delegation.guard] : [];
       const matter = await matterById(store, String(input.matter));
       if (matter === undefined) {
         return unknownMatter();
@@ -644,10 +709,11 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return {
           on,
           answer: { result: 'already_so', description: `The matter was already ${to}.`, matter },
-          ...(input.version === undefined ? {} : { writes: [stillAt(matter)] }),
+          ...(guard.length === 0 && input.version === undefined ? {} : { writes: [...guard, ...(input.version === undefined ? [] : [stillAt(matter)])] }),
         };
       }
-      return stateChange(matter, to, until, whoOf(caller)!, now);
+      const change = stateChange(matter, to, until, whoOf(caller)!, now);
+      return { ...change, writes: [...guard, ...change.writes] };
     },
 
     async matter_done({ caller, input, now }) {
@@ -736,7 +802,87 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
       // that a rule of this landing rather than a fact about the others.
       return { on, answer: moved, writes: [stillTrue('SELECT 1 FROM brief_matters WHERE id = ?', [target.id]), ...writes] };
     },
+
+    async brief_authority_list() {
+      const rows = await store.rows<AuthorityRow>(`SELECT ${AUTHORITY_COLUMNS} FROM brief_agent_authority ORDER BY agent`);
+      const authorities = rows.map(authorityOf);
+      return {
+        answer: {
+          result: 'listed',
+          description: authorities.length === 1
+            ? 'This install has recorded Brief authority for 1 agent.'
+            : `This install has recorded Brief authority for ${authorities.length} agents.`,
+          authorities,
+        },
+      };
+    },
+
+    async brief_authority_set({ input, now }) {
+      const agent = String(input.agent);
+      const allowed = input.allowed === true;
+      const row = await authorityRow(store, agent);
+      const revision = row?.revision ?? 0;
+      const on = `agent:${agent}`;
+      if (input.revision !== revision) {
+        return {
+          on,
+          answer: {
+            result: 'changed_since',
+            description: row === undefined
+              ? 'No Brief authority is recorded for that agent. Read it again.'
+              : `The Brief authority changed first. It is now at revision ${revision}.`,
+            ...(row === undefined ? {} : { authority: authorityOf(row) }),
+          },
+        };
+      }
+      if (row !== undefined && (row.allowed === 1) === allowed) {
+        return {
+          on,
+          answer: { result: 'already_so', description: 'The agent already had that Brief authority.', authority: authorityOf(row) },
+          writes: [stillTrue('SELECT 1 WHERE coalesce((SELECT revision FROM brief_agent_authority WHERE agent = ?), 0) = ?', [agent, revision])],
+        };
+      }
+      const at = now.toISOString();
+      const after: Authority = { agent, allowed, revision: revision + 1, set_at: at };
+      return {
+        on,
+        answer: {
+          result: 'saved',
+          description: allowed ? 'The agent may now use ordinary Brief actions.' : 'The agent may no longer use ordinary Brief actions.',
+          authority: after,
+        },
+        writes: [
+          stillTrue('SELECT 1 WHERE coalesce((SELECT revision FROM brief_agent_authority WHERE agent = ?), 0) = ?', [agent, revision]),
+          {
+            sql: `INSERT INTO brief_agent_authority (agent, allowed, revision, set_at) VALUES (?, ?, ?, ?)
+              ON CONFLICT (agent) DO UPDATE SET allowed = excluded.allowed, revision = excluded.revision, set_at = excluded.set_at`,
+            values: [agent, allowed ? 1 : 0, after.revision, at],
+          },
+        ],
+      };
+    },
   };
+}
+
+// The kept-answer check of the Brief operations an agent may use with the
+// owner's Brief authority. A repeat is answered only while that authority still
+// holds: after it is taken away, the agent is refused instead, and the kept
+// answer stays for a later call that is authorized again.
+export function briefKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
+  const check: KeptAnswerCheck = async ({ caller }) => {
+    if (caller.kind !== 'agent') {
+      return { guard: stillTrue('SELECT 1', []) };
+    }
+    const row = await authorityRow(store, caller.id);
+    if (row !== undefined && row.allowed === 1) {
+      return { guard: stillTrue('SELECT 1 FROM brief_agent_authority WHERE agent = ? AND allowed = 1 AND revision = ?', [row.agent, row.revision]) };
+    }
+    return {
+      guard: stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM brief_agent_authority WHERE agent = ? AND allowed = 1)', [caller.id]),
+      refusal: { result: 'not_allowed', description: 'The owner has not given this agent Brief authority.' },
+    };
+  };
+  return { matter_edit: check, matter_set_state: check };
 }
 
 // ---------------------------------------------------------------------------

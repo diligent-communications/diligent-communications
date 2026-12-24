@@ -1,7 +1,7 @@
-import { acknowledgeSmsJob, smsNumberOf } from '../../../../contracts/sms-send.ts';
+import { acknowledgeSmsJob, smsFileBytes, smsNumberOf } from '../../../../contracts/sms-send.ts';
 import { isId } from '../../../../contracts/who.ts';
 import type { Write } from '../../../../contracts/operation.ts';
-import type { SmsReceiptEvidence, SmsSendingIdentity } from '../../../../contracts/sms-send.ts';
+import type { SmsFile, SmsReceiptEvidence, SmsSendingIdentity } from '../../../../contracts/sms-send.ts';
 import { openAccess } from '../../../access/src/access.ts';
 import { smsOutbox } from '../../../effects/src/sms.ts';
 import type { SmsSelection } from '../../../effects/src/sms.ts';
@@ -53,6 +53,11 @@ function pairedSender(row: Pair) {
 
 async function digest(value: unknown) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function digestBytes(bytes: Uint8Array) {
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -267,6 +272,13 @@ export const SIMULATED_RADIO_SCHEMA = `CREATE TABLE IF NOT EXISTS assembly_sms_r
   intent TEXT NOT NULL, attempt TEXT NOT NULL, phone TEXT NOT NULL, receipt TEXT NOT NULL,
   PRIMARY KEY (intent, attempt)
 ) STRICT`;
+// What the receiving fixture kept of a picture text: the exact file bytes it
+// read from the reserved job, beside the identity it checked them against.
+export const SIMULATED_FILES_SCHEMA = `CREATE TABLE IF NOT EXISTS assembly_sms_files (
+  intent TEXT NOT NULL, attempt TEXT NOT NULL, position INTEGER NOT NULL,
+  name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY (intent, attempt, position)
+) STRICT`;
 
 // The paired simulator's test-only endpoint. It hands off to a disposable
 // receipt table instead of a real radio, after the normal Effects fences win.
@@ -306,6 +318,20 @@ export async function simulatedPhone(request: Request, env: Env): Promise<Respon
     if (!offered) return Response.json({ result: 'not_found' });
     const reserved = await client.reserve(offered.intent, offered.attempt, caller.id);
     if (reserved.result !== 'ok') return Response.json({ result: reserved.result, stage: 'reserve' });
+    // The receiving fixture keeps the exact files it was handed and checks
+    // each against the digest the approval named before it acknowledges.
+    const offeredFiles = reserved.value.parts.filter((part): part is SmsFile => typeof part !== 'string');
+    for (let position = 0; position < offeredFiles.length; position++) {
+      const file = offeredFiles[position]!;
+      const bytes = smsFileBytes(file);
+      if (bytes === null || await digestBytes(bytes) !== file.digest) {
+        return Response.json({ result: 'refused', stage: 'file' });
+      }
+      const saved = await store.land([statement(`INSERT INTO assembly_sms_files
+        (intent, attempt, position, name, mime, size, digest, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        intent, reserved.value.attempt, position, file.name, file.mime, file.size, file.digest, file.data)]);
+      if (saved !== 'landed') return Response.json({ result: 'unavailable', stage: 'file' });
+    }
     const ack = await acknowledgeSmsJob(reserved.value);
     const picked = await client.adopt(ack, caller.id);
     if (picked.result !== 'ok') return Response.json({ ...picked, stage: 'adopt' });

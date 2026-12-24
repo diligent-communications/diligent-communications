@@ -1,5 +1,8 @@
 package com.diligentcommunications.phone.ui
 
+import com.diligentcommunications.phone.texts.OutboundStage
+import com.diligentcommunications.phone.texts.OutboundState
+import com.diligentcommunications.phone.texts.SavedJob
 import com.diligentcommunications.phone.texts.TextCaptureState
 import com.diligentcommunications.phone.texts.TextRunState
 import org.junit.Assert.assertEquals
@@ -32,6 +35,13 @@ class TextsPresenterTest {
         assertEquals(StatusTone.DANGER, blocked.tone)
         assertTrue(blocked.detail.contains("allow SMS under Permissions"))
         assertFalse(blocked.detail.contains("restricted settings"))
+
+        // Android refused the last read although the grant reads as held: not "Capturing".
+        val refused = summary(on.copy(lastRun = TextRunState.NO_PERMISSION))
+        assertEquals("Needs SMS access", refused.headline)
+        assertEquals(TextsAction.ALLOW_SMS, refused.action)
+        assertEquals(StatusTone.DANGER, refused.tone)
+        assertEquals("Sending texts", summary(on.copy(lastRun = TextRunState.NO_PERMISSION), running = true).headline)
     }
 
     @Test
@@ -96,6 +106,23 @@ class TextsPresenterTest {
         )
         assertEquals("Sending texts", summary(on, running = true).headline)
         assertEquals("None", TextsPresenter.waitingLabel(on))
+    }
+
+    @Test
+    fun sendingApprovedTextsShowsPermissionAndOutcomeWithoutAnyWords() {
+        val paired = TextsView(state = on, canRead = true)
+        assertEquals("Needs SMS permission to send", TextsPresenter.outboundLabel(paired))
+        val allowed = paired.copy(canSend = true)
+        assertEquals("Nothing to send", TextsPresenter.outboundLabel(allowed))
+        assertEquals("Sent", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "sent"))))
+        assertEquals("Not sent", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "not_sent"))))
+        assertEquals("Outcome unknown", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "unknown"))))
+        assertEquals("Expired: confirm the text again in Diligent",
+            TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "expired"))))
+        val saved = SavedJob("{}", OutboundStage.SAVED)
+        assertEquals("Saved, acknowledging", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(job = saved))))
+        assertEquals("Ready to hand off", TextsPresenter.outboundLabel(allowed.copy(
+            outbound = OutboundState(job = saved.copy(stage = OutboundStage.CLAIMED)))))
     }
 
     @Test

@@ -57,5 +57,10 @@ class TextChangeRunTest {
     fun withCaptureOffOrUnreadableTheJobFinishesWithoutWatching() {
         assertEquals(listOf("sync", "finish"), run(TextCaptureState(consent = false)))
         assertEquals(listOf("sync", "finish"), run(TextCaptureState(consent = true), canRead = false))
+        // A read Android refused ends the watch even while the grant still reads as held.
+        assertEquals(
+            listOf("sync", "finish"),
+            run(TextCaptureState(consent = true, lastRun = TextRunState.NO_PERMISSION)),
+        )
     }
 }

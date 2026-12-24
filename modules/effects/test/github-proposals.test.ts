@@ -896,7 +896,7 @@ test('additive upgrade preserves representative existing issue rows and supports
   assert.deepEqual(sqlite.prepare('SELECT * FROM effects_github_comments ORDER BY matter, comment_id').all(), beforeComments);
   const afterUpgrades = sqlite.prepare("SELECT step, applied_at FROM store_upgrades WHERE part = 'effects' ORDER BY step").all();
   assert.deepEqual(afterUpgrades.slice(0, beforeUpgrades.length), beforeUpgrades);
-  assert.equal(afterUpgrades.length, beforeUpgrades.length + 2);
+  assert.equal(afterUpgrades.length, beforeUpgrades.length + 3);
 
   const door = openDoor({
     store, now: () => now,
@@ -960,7 +960,7 @@ test('additive upgrade preserves representative existing issue rows and supports
   const upgradedMidStore = await openStore(databaseFor(midSqlite), [storeTables, operationsTables, briefTables, linksTables, effectsTables]);
   const afterMidUpgrades = midSqlite.prepare("SELECT step, applied_at FROM store_upgrades WHERE part = 'effects' ORDER BY step").all();
   assert.deepEqual(afterMidUpgrades.slice(0, beforeMidUpgrades.length), beforeMidUpgrades);
-  assert.equal(afterMidUpgrades.length, beforeMidUpgrades.length + 1);
+  assert.equal(afterMidUpgrades.length, beforeMidUpgrades.length + 2);
   const upgradedMidDoor = openDoor({
     store: upgradedMidStore, now: () => now,
     operations: [...briefOperations, ...githubIssueOperations],

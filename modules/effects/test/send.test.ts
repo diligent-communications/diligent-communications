@@ -2779,6 +2779,7 @@ test('an install made before this slice gains the table when its database is nex
     'effects_sms_outbox',
     'effects_sms_replacements',
     'effects_sms_seq',
+    'effects_text_actions',
   ]);
   const sent = await older.run(you, 'mail_send', { account, draft: saved.draft, version: saved.version });
   assert.equal(sent.result, 'sent');

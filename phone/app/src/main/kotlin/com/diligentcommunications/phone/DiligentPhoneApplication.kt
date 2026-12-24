@@ -7,18 +7,25 @@ import com.diligentcommunications.phone.checkin.CaptureCoordinator
 import com.diligentcommunications.phone.health.AndroidDeviceHealthReader
 import com.diligentcommunications.phone.storage.AndroidKeyStoreTokenCipher
 import com.diligentcommunications.phone.storage.AppPrivateStore
+import com.diligentcommunications.phone.texts.AndroidOutboundRadio
 import com.diligentcommunications.phone.texts.AndroidSmsSource
 import com.diligentcommunications.phone.texts.AndroidTextWatch
+import com.diligentcommunications.phone.texts.OutboundEngine
+import com.diligentcommunications.phone.texts.OutboundJournal
 import com.diligentcommunications.phone.texts.TextCaptureEngine
 import com.diligentcommunications.phone.texts.TextCaptureStore
 import com.diligentcommunications.phone.texts.TextWatchControl
 import com.diligentcommunications.phone.wire.OkHttpCaptureTransport
+import com.diligentcommunications.phone.wire.OkHttpOutboundTransport
 
 class DiligentPhoneApplication : Application() {
     lateinit var coordinator: CaptureCoordinator
         private set
 
     lateinit var texts: TextCaptureEngine
+        private set
+
+    lateinit var outbound: OutboundEngine
         private set
 
     lateinit var textWatch: TextWatchControl
@@ -38,6 +45,12 @@ class DiligentPhoneApplication : Application() {
             source = AndroidSmsSource(this),
             transport = transport,
         )
+        outbound = OutboundEngine(
+            pairingStore = store,
+            journal = OutboundJournal(noBackupFilesDir),
+            transport = OkHttpOutboundTransport(),
+            radio = AndroidOutboundRadio(this),
+        )
         coordinator = CaptureCoordinator(
             store = store,
             transport = transport,
@@ -49,6 +62,7 @@ class DiligentPhoneApplication : Application() {
             onPairingRemoved = {
                 textWatch.stopWatching()
                 texts.forget()
+                outbound.forget()
             },
             // A check-in saying the Texts door is on releases capture held for want of it, with
             // the same bookmarks.

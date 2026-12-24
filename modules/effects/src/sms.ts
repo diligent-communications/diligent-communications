@@ -3,12 +3,12 @@ import type { Answer, Call, Operation, Outcome, Work, Write } from '../../../con
 import { isId } from '../../../contracts/who.ts';
 import { hasFields, isRecord } from '../../../contracts/record-fields.ts';
 import {
-  SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsIntent, isSmsReservedJob, isSmsStatus,
-  matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission,
-  reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsPickupForAck,
+  SMS_MAX_ATTACHMENTS_TEXT, SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, areSmsFiles, isSmsIntent,
+  isSmsReservedJob, isSmsStatus, matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission,
+  reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsFileDigestMatches, smsPickupForAck,
 } from '../../../contracts/sms-send.ts';
 import type {
-  SmsAcceptance, SmsAdoptionFence, SmsApprovalClosure, SmsIntent, SmsJobAck, SmsPickup, SmsReceipt, SmsReceiptEvidence, SmsReservedJob,
+  SmsAcceptance, SmsAdoptionFence, SmsApprovalClosure, SmsFile, SmsIntent, SmsJobAck, SmsPickup, SmsReceipt, SmsReceiptEvidence, SmsReservedJob,
   SmsSenderRevocation, SmsSendingIdentity, SmsStatus, SmsStatusTransition, SmsSubmissionJournal,
 } from '../../../contracts/sms-send.ts';
 import { stillTrue, stillTrueBeforeLand, storeScope } from '../../store/src/store.ts';
@@ -103,15 +103,17 @@ const SEND: Operation = {
     origin: { kind: 'choice', meaning: 'Where this text came from.', required: true, choices: ['conversation', 'brief_text', 'call'] },
     thread: inputText('The selected thread, when present.', false, 200), message: inputText('The selected text.', false),
     matter: inputText('The original Brief matter.', false), call: inputText('The selected call.', false),
-    text: { ...inputText('The exact reviewed words.', true, SMS_MAX_TEXT_BYTES), lines: 'many', keep_space: true },
+    text: { ...inputText('The exact reviewed words.', true, SMS_MAX_TEXT_BYTES), min: 0, lines: 'many', keep_space: true },
+    attachments: inputText('The ordered PDF attachments as a JSON list, when any.', false, SMS_MAX_ATTACHMENTS_TEXT),
     attempt: inputText('A new attempt ID for an explicit retry.', false),
     retry_of: inputText('The exact closed attempt being retried.', false),
     replaces: inputText('The prior approved intent this new confirmation replaces.', false),
     confirm: { kind: 'yes_no', required: true, meaning: 'The person confirmed this exact text and destination.' },
   },
   results: { accepted: 'The approved intent was recorded.', refused: 'The selection or attempt could not be authorized.',
-    unavailable: 'Simulated text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.' },
-  refusals: ['refused', 'text_too_large'],
+    unavailable: 'Simulated text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.',
+    attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.' },
+  refusals: ['refused', 'text_too_large', 'attachments_refused'],
   not_kept: ['unavailable'],
 };
 export { SEND as smsSendOperation };
@@ -131,7 +133,16 @@ const ATTEMPT_STATUS: Operation = {
   input: { ...READ_BASE.input, attempt: inputText('Exact attempt ID. Omit for the latest handed-off attempt.', false) },
   results: { found: 'The handed-off attempt was read.', not_found: 'No handed-off attempt matched.' },
 };
-export const smsOperations: readonly Operation[] = [SEND, STATUS, ORIGIN, ATTEMPT_STATUS];
+const CANCEL: Operation = {
+  name: 'text_send_cancel', level: 'you', part: 'effects', changes: true, request_id: true,
+  meaning: 'Cancel one approved text the paired phone has not claimed.',
+  input: { intent: inputText('Stable intent ID.') },
+  results: { cancelled: 'The unclaimed text was cancelled. The phone cannot pick it up.',
+    found: 'The saved text status was read.', not_found: 'No approved text matched.',
+    unavailable: 'Simulated text sending is unavailable.' },
+  not_kept: ['unavailable'],
+};
+export const smsOperations: readonly Operation[] = [SEND, STATUS, ORIGIN, ATTEMPT_STATUS, CANCEL];
 
 type IntentRow = {
   intent: string; acceptance: string; selection: string; salt: string; fingerprint: string; target_hash: string;
@@ -220,7 +231,7 @@ async function hash(value: unknown): Promise<string> {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function selectedInput(input: Record<string, unknown>): SmsIntent | null {
+function selectedInput(input: Record<string, unknown>, attachments: readonly SmsFile[] = []): SmsIntent | null {
   const { intent: id, to, line, phone, sender_binding, text, revision, thread, message, matter, call } = input;
   const kind = input.origin;
   let origin: unknown;
@@ -231,17 +242,42 @@ function selectedInput(input: Record<string, unknown>): SmsIntent | null {
   } else if (kind === 'call' && thread === undefined && message === undefined) {
     origin = matter === undefined ? { kind, call } : { kind, matter, call };
   }
-  const intent = { id, to, line, phone, sender_binding, text, revision, origin };
+  const intent = { id, to, line, phone, sender_binding, text, revision, origin,
+    ...(attachments.length === 0 ? {} : { attachments }) };
   return isSmsIntent(intent) ? intent : null;
+}
+
+// The ordered files an approval carries, or null when the JSON is not a set
+// of allowed PDFs. Absent means words alone.
+function attachmentsOf(value: unknown): readonly SmsFile[] | null {
+  if (value === undefined) {
+    return [];
+  }
+  if (typeof value !== 'string') {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!areSmsFiles(parsed)) {
+      return null;
+    }
+    // One fixed member order, so the job's saved JSON and the phone's digest of
+    // it agree whatever order the approval named the fields in.
+    return parsed.map(({ name, mime, size, digest, data }) => ({ name, mime, size, digest, data }));
+  } catch {
+    return null;
+  }
 }
 
 function answer(result: string, status?: SmsStatus): Answer {
   const descriptions: Record<string, string> = {
     accepted: 'The approved text intent was recorded.', found: 'The saved text status was read.',
+    cancelled: 'The unclaimed text was cancelled. The phone cannot pick it up.',
     not_found: 'No approved text matched.', refused: 'The text selection or attempt could not be authorized.',
     unavailable: 'Simulated text sending is unavailable.', changed_since: 'The approved text changed first.',
     invalid_input: 'The text approval is incomplete or invalid.', not_allowed: 'This operation requires the person.',
     request_id_reused: 'This request or intent has a different approval.',
+    attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.',
   };
   return status === undefined ? { result, description: descriptions[result] } : { result, description: descriptions[result], status };
 }
@@ -803,7 +839,18 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       return { answer: { result: 'text_too_large', description: `Text must be ${SMS_MAX_TEXT_BYTES} UTF-8 bytes or fewer.`,
         max_bytes: SMS_MAX_TEXT_BYTES } };
     }
-    const intent = selectedInput(input);
+    const attachments = attachmentsOf(input.attachments);
+    if (attachments === null) {
+      return { answer: answer('attachments_refused') };
+    }
+    // The declared digest is the bytes the owner approved: a file whose data
+    // and digest disagree is refused before any approval is recorded.
+    for (const file of attachments) {
+      if (!await smsFileDigestMatches(file)) {
+        return { answer: answer('attachments_refused') };
+      }
+    }
+    const intent = selectedInput(input, attachments);
     const key = input.attempt ?? intent?.id;
     const retryOf = isId(input.retry_of) ? input.retry_of : null;
     const replaces = isId(input.replaces) ? input.replaces : null;
@@ -889,7 +936,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     }
     if (replacementScope && (eligible.original?.key !== replacementScope.original.key ||
         eligible.original.line !== replacementScope.original.line)) return { answer: answer('refused') };
-    const payload = encode({ to: intent.to, text: intent.text });
+    const payload = encode({ to: intent.to, text: intent.text,
+      ...(intent.attachments === undefined ? {} : { attachments: intent.attachments }) });
     const create = statement(`INSERT INTO effects_sms_attempts (intent, attempt, request_id, predecessor, payload)
       VALUES (?, ?, ?, ?, ?)`, intent.id, key, request, retryOf ?? '', payload);
     const at = now();
@@ -949,7 +997,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const replacementWrites: Write[] = [];
     if (prior) {
       const priorStatus = prior.status;
-      if (priorStatus.state !== 'expired' && priorStatus.state !== 'confirmation_needed' && priorStatus.state !== 'stopped' && priorStatus.state !== 'not_sent') {
+      if (priorStatus.state !== 'expired' && priorStatus.state !== 'confirmation_needed' && priorStatus.state !== 'stopped' &&
+          priorStatus.state !== 'cancelled' && priorStatus.state !== 'not_sent') {
         return { answer: answer('refused') };
       }
       if (priorStatus.state === 'not_sent' && prior.row.cutoff_closed === null) {
@@ -1037,6 +1086,46 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       return { answer: outcome ? { result: 'found', description: ATTEMPT_STATUS.results.found, attempt_status: outcome } :
         { result: 'not_found', description: ATTEMPT_STATUS.results.not_found } };
     }),
+    text_send_cancel: track(async (call: Call) => {
+      if (call.caller.kind !== 'you') return { answer: answer('not_allowed') };
+      if (!enabled) return { answer: answer('unavailable') };
+      const input = checkInput(CANCEL, call.input);
+      if (!input.ok || !isId(input.input.intent)) return { answer: answer('invalid_input') };
+      const id = input.input.intent;
+      let s = await snapshot(id);
+      if (!s) return { answer: answer('not_found') };
+      const closure = observeSnapshotCutoff(s, await verifiedContinuity());
+      if (s.hold === null && s.replacedBy === null &&
+          (closure !== undefined || s.row.cutoff_closed !== null && s.hasPayload)) {
+        const closed = await expiry(s, closure);
+        if (closed.result !== 'ok') return { answer: answer('unavailable') };
+        s = await snapshot(id);
+        if (!s) return { answer: answer('not_found') };
+      }
+      if (s.status.state === 'cancelled') return { answer: answer('cancelled', s.status), on: `sms:${id}` };
+      // A claimed or handed-off job keeps its truthful state. Cancel never
+      // represents that job as withdrawn or cancelled.
+      if (s.status.state !== 'queued' || s.status.pickup !== null || s.hold !== null) {
+        return { answer: statusAnswer(s), on: `sms:${id}` };
+      }
+      const at = now();
+      if (at < s.status.at) return { answer: answer('unavailable') };
+      const next = { ...s.status, state: 'cancelled' as const, at, version: s.status.version + 1 };
+      if (reconcileSmsStatus(s.status, next, s.fence).result !== 'accepted') return { answer: answer('unavailable') };
+      const landed = await store.land([
+        statusGuard(s), cutoffOpen(s), unopposedGuard(id), notBefore(at),
+        statement('UPDATE effects_sms_outbox SET status = ?, version = ? WHERE intent = ? AND version = ?',
+          encode(next), next.version, id, s.row.version),
+        historyWrite(next), scrub(id),
+      ]);
+      if (landed !== 'landed') {
+        const again = await snapshot(id);
+        if (!again) return { answer: answer('not_found') };
+        if (again.status.state === 'cancelled') return { answer: answer('cancelled', again.status), on: `sms:${id}` };
+        return { answer: statusAnswer(again), on: `sms:${id}` };
+      }
+      return { answer: answer('cancelled', next), on: `sms:${id}` };
+    }),
   };
 
   function statusAnswer(s: Snapshot): Answer {
@@ -1069,7 +1158,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const checkedInput = checkInput(SEND, approval);
     if (!enabled || call.caller.kind !== 'you' || !checkedInput.ok) return { answer: answer('unavailable') };
     const input = checkedInput.input;
-    const intent = selectedInput(input);
+    const attachments = attachmentsOf(input.attachments);
+    const intent = attachments === null ? null : selectedInput(input, attachments);
     if (!intent || input.confirm !== true || input.retry_of !== undefined || input.attempt !== undefined) {
       return { answer: answer('unavailable') };
     }
@@ -1110,7 +1200,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     }
     if (observed !== undefined && encode(ordered(observed)) !== encode(ordered(projection))) return { answer: answer('changed_since') };
     if (purpose === 'route' && (observed === undefined || s.hold !== null ||
-        s.status.state === 'expired' || s.status.state === 'confirmation_needed' || s.status.state === 'stopped')) return { answer: answer('changed_since') };
+        s.status.state === 'expired' || s.status.state === 'confirmation_needed' || s.status.state === 'stopped' ||
+        s.status.state === 'cancelled')) return { answer: answer('changed_since') };
     const sender = await currentSender(s);
     if (sender.result !== 'ok') return { answer: answer('not_allowed') };
     const timeGuards: Write[] = [];
@@ -1168,7 +1259,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const expiryCheck = expiryCommittedCheck(s);
     if (a.job !== null) {
       const job = read<SmsReservedJob>(a.job);
-      if (parts !== undefined && encode(parts) !== encode(job.parts)) return no('refused');
+      const savedTextParts = job.parts.filter((part): part is string => typeof part === 'string');
+      if (parts !== undefined && encode(parts) !== encode(savedTextParts)) return no('refused');
       const beforeClaimed = beforeQuery(job.claimed_at);
       if (await store.land([...allowed.value, ...continuityGuard(s, postCont!), statusGuard(s), cutoffOpen(s), unopposedGuard(id), attemptGuard(a),
         ...expireAtCutoffWrites(s, postCont, beforeClaimed),
@@ -1190,15 +1282,15 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       }
       const latest = await snapshot(id, key);
       if (latest && (latest.row.cutoff_closed !== null || latest.status.state === 'expired' ||
-          latest.status.state === 'stopped' || latest.fence.stop !== null || latest.hold !== null)) {
+          latest.status.state === 'stopped' || latest.status.state === 'cancelled' || latest.fence.stop !== null || latest.hold !== null)) {
         return no('refused');
       }
       return no('changed_since');
     }
     if (a.payload === null) return no('refused');
-    const payload = read<Pick<SmsIntent, 'to' | 'text'>>(a.payload);
+    const payload = read<Pick<SmsIntent, 'to' | 'text' | 'attachments'>>(a.payload);
     const intent: SmsIntent = { ...s.selection, id, phone: s.fence.phone, sender_binding: s.fence.sender_binding, ...payload };
-    const job = reserveSmsJob(intent, fromDecision(s, a), key, at, parts ?? [payload.text], a.predecessor || null);
+    const job = reserveSmsJob(intent, fromDecision(s, a), key, at, parts ?? (payload.text === '' ? [] : [payload.text]), a.predecessor || null);
     if (!job) return no('refused');
     const ack = await acknowledgeSmsJob(job);
     if (!ack) return no('refused');
@@ -1234,7 +1326,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     }
     const latest = await snapshot(id, key);
     if (latest && (latest.row.cutoff_closed !== null || latest.status.state === 'expired' ||
-        latest.status.state === 'stopped' || latest.fence.stop !== null || latest.hold !== null)) {
+        latest.status.state === 'stopped' || latest.status.state === 'cancelled' || latest.fence.stop !== null || latest.hold !== null)) {
       return no('refused');
     }
     return no('changed_since');
@@ -1434,8 +1526,24 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     return false;
   }
 
-  async function adopt(ack: unknown, authenticatedPhone: string): Promise<Result<SmsPickup>> {
+  // The exact live payload of one saved attempt, for the phone to read back
+  // before it acknowledges. Nothing is returned unless the reservation still
+  // stands for this phone, its sender and its open window.
+  async function activeJob(id: string, key: string, phone: string): Promise<Result<SmsReservedJob>> {
     if (!enabled) return no('unavailable');
+    const a = await attempt(id, key);
+    if (!a?.job) return no('not_found');
+    let job: SmsReservedJob;
+    try {
+      job = read(a.job);
+    } catch {
+      return no('refused');
+    }
+    if (!isSmsReservedJob(job) || job.intent !== id || job.attempt !== key || job.phone !== phone) return no('refused');
+    return await verifyActiveReservation(job, phone) ? ok(job) : no('refused');
+  }
+
+  async function adopt(ack: unknown, authenticatedPhone: string): Promise<Result<SmsPickup>> {    if (!enabled) return no('unavailable');
     if (!isRecord(ack) || !hasFields(ack, ['intent', 'attempt', 'phone', 'digest']) || !isId(ack.intent) ||
         !isId(ack.attempt) || !isId(authenticatedPhone) || ack.phone !== authenticatedPhone ||
         typeof ack.digest !== 'string') return no('refused');
@@ -1565,7 +1673,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const latest = await snapshot(a.intent, a.attempt);
     if (latest?.requestedAttempt?.pickup) return ok(read(latest.requestedAttempt.pickup));
     if (latest && (latest.row.cutoff_closed !== null || latest.status.state === 'expired' ||
-        latest.status.state === 'stopped' || latest.fence.stop !== null || latest.hold !== null)) {
+        latest.status.state === 'stopped' || latest.status.state === 'cancelled' || latest.fence.stop !== null || latest.hold !== null)) {
       return no('refused');
     }
     return no('changed_since');
@@ -1693,7 +1801,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
 
   function savedPhoneFate(s: Snapshot, a: AttemptRow): 'keep' | 'retire' | null {
     const { status } = s;
-    const terminal = status.state === 'stopped' || status.state === 'expired' || status.state === 'confirmation_needed' || s.hold !== null ||
+    const terminal = status.state === 'stopped' || status.state === 'expired' || status.state === 'confirmation_needed' ||
+      status.state === 'cancelled' || s.hold !== null ||
       (status.pickup?.attempt === a.attempt && (status.state === 'not_sent' || status.state === 'sent' || status.state === 'delivered'));
     if (terminal || a.retired_version !== null ||
         (a.pickup === null && (s.row.cutoff_closed !== null || (a.job === null && a.payload === null)))) return 'retire';
@@ -2127,6 +2236,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     work, onKeptReplay, keptFingerprint, inspectApproval: track(inspectApproval), sendReplacement: track(send),
     pending: track(pending), reserve: track(reserve), verifyActiveReservation: track(verifyActiveReservation),
     verifyReservation: track(verifyReservation), adopt: track(adopt), claim: track(claim), settle: track(settle),
+    handoff: track(beginSubmission), activeJob: track(activeJob),
     sweepExpired: track(sweepExpired), phoneDisposition: track(phoneDisposition),
     cutoffCheckpoint(): SmsCutoffCheckpoint {
       return { entries: [...cutoffState.entries], overflowFloors: cutoffState.overflowFloors.slice() };

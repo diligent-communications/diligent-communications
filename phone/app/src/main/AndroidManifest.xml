@@ -9,6 +9,18 @@
          https://developer.android.com/reference/android/Manifest.permission#READ_SMS
          Nothing to receive or send SMS or MMS, and no contacts, call log, microphone, camera, or phone role. -->
     <uses-permission android:name="android.permission.READ_SMS" />
+    <!-- Outbound texts: SEND_SMS, for the one approved text the person sends through this
+         phone's own SMS service. It is a runtime permission and is asked for only when the
+         person turns sending on; nothing is sent without it. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Both are granted at install and neither asks the person. Targeting Android 14, scheduling a job
+         with a network constraint throws SecurityException without ACCESS_NETWORK_STATE; a job kept
+         across a reboot needs RECEIVE_BOOT_COMPLETED. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Pairing and check-in work on a device without a radio; texts need one. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <application
         android:name=".DiligentPhoneApplication"

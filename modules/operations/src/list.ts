@@ -8,6 +8,8 @@ import { githubIssueOperations } from '../../effects/src/github-issues.ts';
 import { preparedOperations } from '../../effects/src/prepared.ts';
 import { sendOperations } from '../../effects/src/send.ts';
 import { smsOperations } from '../../effects/src/sms.ts';
+import { smsDeviceOperations } from '../../effects/src/sms-device.ts';
+import { textActionOperations } from '../../effects/src/text-actions.ts';
 import { smsPreviewOperation } from '../../effects/src/sms-preview.ts';
 import { linksOperations } from '../../links/src/links.ts';
 import { projectLinkOperations } from '../../links/src/projects.ts';
@@ -40,6 +42,8 @@ export const operationList: readonly Operation[] = [
   ...sendOperations,
   ...smsOperations,
   smsPreviewOperation,
+  ...smsDeviceOperations,
+  ...textActionOperations,
   ...agentMailOperations,
   ...preparedOperations,
   ...calendarOperations,

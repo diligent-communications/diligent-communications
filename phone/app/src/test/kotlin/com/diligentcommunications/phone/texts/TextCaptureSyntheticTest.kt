@@ -68,6 +68,7 @@ class TextCaptureSyntheticTest {
         @Volatile var onQuery: ((Int) -> Unit)? = null
 
         @Synchronized fun put(row: SmsRow) { rows[row.id] = row }
+        @Synchronized fun clear() { rows.clear() }
         private fun all(): List<SmsRow> {
             val n = queries.incrementAndGet()
             onQuery?.invoke(n)
@@ -293,6 +294,7 @@ class TextCaptureSyntheticTest {
     private lateinit var dir: File
     private lateinit var install: SyntheticInstall
     private lateinit var pairing: AppPrivateStore
+    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val source = FakeSmsSource()
     private val clock = AtomicLong(base)
 
@@ -300,7 +302,7 @@ class TextCaptureSyntheticTest {
     fun setUp() {
         dir = Files.createTempDirectory("diligent-texts").toFile()
         install = SyntheticInstall()
-        pairing = AppPrivateStore(dir, SecretKeyTokenCipher(KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()))
+        pairing = AppPrivateStore(dir, SecretKeyTokenCipher(key))
         pair(line)
     }
 
@@ -1044,5 +1046,150 @@ class TextCaptureSyntheticTest {
         texts.sync()
         assertEquals(listOf(1L, 2L, 3L, 4L), heldIds())
         assertEquals(4, install.textBodies.size)
+    }
+
+    /**
+     * A reboot as the saved files see it: the process and everything in memory are gone, and new
+     * objects read the same app-private directory.
+     */
+    private fun reboot(): TextCaptureEngine {
+        pairing = AppPrivateStore(dir, SecretKeyTokenCipher(key))
+        return engine()
+    }
+
+    /** What the persisted check-in job does with texts, and whether it then watches the store. */
+    private suspend fun jobRun(texts: TextCaptureEngine): Boolean = keepsWatching(texts.sync(), texts.canRead())
+
+    @Test
+    fun afterARebootCaptureResumesForwardOnlyWithTheSameBookmarksAndRequestIds() = runBlocking {
+        source.put(row(1, -5_000)) // On the phone before consent.
+        val first = engine()
+        first.turnOn()
+        source.put(row(2, 1_000))
+        source.put(row(3, 2_000))
+        install.mode = "drop"
+        install.modeFor = "3."
+        clock.set(base + 3_000)
+        first.sync()
+        val saved = first.state.value
+        val requestBefore = install.requestIdsFor("3.")
+
+        source.put(row(4, 60_000, SmsRow.TYPE_SENT)) // Finished while no run was going.
+        clock.set(base + 120_000)
+        install.mode = "normal"
+        install.modeFor = null
+
+        val after = reboot()
+        assertEquals("starting up changes nothing saved", saved, after.state.value)
+        assertTrue(jobRun(after))
+        assertEquals(listOf(2L, 3L, 4L), heldIds())
+        assertEquals("the retry is the same request", requestBefore, install.requestIdsFor("3."))
+        assertEquals("the acknowledged text is not sent again", 1, sentIds().count { it == 2L })
+        assertFalse("nothing from before consent", 1L in sentIds())
+        assertEquals(saved.consentAtMs, after.state.value.consentAtMs)
+
+        val sends = install.textBodies.size
+        assertTrue(jobRun(reboot()))
+        assertEquals(sends, install.textBodies.size)
+    }
+
+    @Test
+    fun aRebootWithTextsTurnedOffReadsSendsAndWatchesNothing() = runBlocking {
+        val first = engine()
+        first.turnOn()
+        first.turnOff()
+        source.put(row(1, 1_000))
+        val queries = source.queries.get()
+
+        assertFalse(jobRun(reboot()))
+        assertEquals(queries, source.queries.get())
+        assertTrue(install.textBodies.isEmpty())
+    }
+
+    @Test
+    fun aRebootWithSmsAccessGoneKeepsTheBookmarksAndReadsNothingUntilItIsBack() = runBlocking {
+        val first = engine()
+        first.turnOn()
+        source.put(row(1, 1_000))
+        clock.set(base + 5_000)
+        first.sync()
+        val marks = first.state.value.marks
+        source.put(row(2, 2_000))
+        source.readable = false
+        val queries = source.queries.get()
+
+        val after = reboot()
+        assertFalse(jobRun(after))
+        assertEquals(TextRunState.NO_PERMISSION, after.state.value.lastRun)
+        assertEquals(marks, after.state.value.marks)
+        assertEquals(queries, source.queries.get())
+
+        source.readable = true
+        assertTrue(jobRun(after))
+        assertEquals(listOf(1L, 2L), sentIds())
+    }
+
+    /** Android refuses the read although the grant still reads as held. */
+    @Test
+    fun aReadRefusedAtAnyQueryOfAResumedRunStopsCleanlyAndLaterSendsEachTextOnce() = runBlocking {
+        fun saveBeforeReboot() {
+            source.put(row(1, -5_000))
+            clock.set(base)
+            engine().turnOn()
+            source.put(row(2, 1_000))
+            source.put(row(3, 2_000))
+            source.put(row(4, 3_000))
+            clock.set(base + 5_000)
+        }
+        saveBeforeReboot()
+        val start = source.queries.get()
+        reboot().sync()
+        val queriesInAWholeRun = source.queries.get() - start
+        assertTrue(queriesInAWholeRun >= 6)
+
+        for (refused in 1..queriesInAWholeRun) {
+            source.onQuery = null
+            tearDown()
+            source.clear()
+            setUp()
+            saveBeforeReboot()
+            val after = reboot()
+            val saved = after.state.value
+            val from = source.queries.get()
+            source.onQuery = { n -> if (n - from >= refused) throw SecurityException("Invented refusal") }
+
+            assertFalse("query $refused: not watched after a refused read", jobRun(after))
+            val stopped = after.state.value
+            assertEquals("query $refused", TextRunState.NO_PERMISSION, stopped.lastRun)
+            assertTrue("query $refused: consent stays", stopped.consent)
+            assertEquals("query $refused", saved.consentAtMs, stopped.consentAtMs)
+            assertTrue("query $refused: bookmarks never go back", stopped.marks!!.dateMark >= saved.marks!!.dateMark)
+            assertTrue("query $refused", stopped.marks!!.rowMark >= saved.marks!!.rowMark)
+            assertEquals("query $refused: nothing is read after the refusal", from + refused, source.queries.get())
+
+            source.onQuery = null
+            assertTrue("query $refused", jobRun(after))
+            assertEquals("query $refused", listOf(2L, 3L, 4L), heldIds())
+            assertEquals("query $refused: each text sent once", 3, install.textBodies.size)
+        }
+    }
+
+    @Test
+    fun aRefusedFirstReadBeforeAnyBookmarkStillStartsAtConsentLater() = runBlocking {
+        pair(line, textsDoor = null)
+        source.put(row(1, -5_000))
+        engine().turnOn() // No door reading yet, so no bookmark is set.
+        pair(line, textsDoor = true)
+        source.put(row(2, 1_000))
+        clock.set(base + 5_000)
+        val after = reboot()
+        source.onQuery = { throw SecurityException("Invented refusal") }
+        assertFalse(jobRun(after))
+        assertNull(after.state.value.marks)
+        assertEquals(base, after.state.value.consentAtMs)
+
+        source.onQuery = null
+        assertTrue(jobRun(after))
+        assertEquals(listOf(2L), sentIds())
     }
 }
