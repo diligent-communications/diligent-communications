@@ -28,7 +28,7 @@ import { screen } from './helpers/ways.ts';
 // Exact released Host schema contract at commit 4d1453ad9bf6eddfa579b3d5c28fde9f911bea59.
 const RELEASED_COMMIT = '4d1453ad9bf6eddfa579b3d5c28fde9f911bea59';
 const RELEASED_TOTAL_STEPS = 122;
-const CANDIDATE_TOTAL_STEPS = 125;
+const CANDIDATE_TOTAL_STEPS = 126;
 const RELEASED_PART_STEP_COUNTS: readonly (readonly [string, number])[] = [
   ['store', 4],
   ['operations', 3],
@@ -239,7 +239,7 @@ test('assembled Host PART_TABLES preserves the exact 122-step released contract 
   assert.ok(proposalColumns.some((col) => col.name === 'refused_version'));
 });
 
-test('upgrading the exact 122-step Host D1 store preserves all prior ledger timestamps and privacy triggers, applies effects:29 and effects:30 once, and matches a fresh schema', async (t) => {
+test('upgrading the exact 122-step Host D1 store preserves all prior ledger timestamps and privacy triggers, applies brief:12, effects:29, effects:30 and effects:31 once, and matches a fresh schema', async (t) => {
   const released = releasedHostTables();
   const releasedAt = new Date('2026-12-20T12:00:00.000Z');
   const upgradedAt = new Date('2026-12-22T12:00:00.000Z');
@@ -262,7 +262,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
     0,
   );
 
-  // Upgrade with candidate PART_TABLES: only effects:29, effects:30 and effects:31 apply.
+  // Upgrade with candidate PART_TABLES: only brief:12, effects:29, effects:30 and effects:31 apply.
   const afterStore = await openStore(db as unknown as D1Database, PART_TABLES, upgradedAt);
   assert.equal(afterStore.queries!(), 2);
   const afterUpgrades = await readUpgrades(db);
@@ -270,6 +270,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
   const beforeByKey = new Map(beforeUpgrades.map((row) => [`${row.part}:${row.step}`, row.applied_at]));
   const added = afterUpgrades.filter((row) => !beforeByKey.has(`${row.part}:${row.step}`));
   assert.deepEqual(added, [
+    { part: 'brief', step: 12, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 29, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 30, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 31, applied_at: upgradedAt.toISOString() },
@@ -348,7 +349,7 @@ test('primary Worker default entry upgrades exact 122-step baseline and preserve
   assert.equal(beforeUpgrades.length, RELEASED_TOTAL_STEPS);
   assert.deepEqual(await readPrivacyTriggers(db), [...PRIVACY_TRIGGERS]);
 
-  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 125).
+  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 126).
   const owner = screen(install);
   assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
   assert.equal((await owner.call('whoami')).result, 'you');
@@ -549,7 +550,7 @@ test('upgraded local Host runs joined proposal, persisted refusal across restart
     await seedProxy.dispose();
   }
 
-  // First boot upgrades 122 -> 124 cleanly.
+  // First boot upgrades 122 -> 126 cleanly.
   const first = await startHost();
   const owner = screen(first);
   assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
@@ -642,7 +643,7 @@ test('upgraded local Host runs joined proposal, persisted refusal across restart
   assert.equal((await owner3.call('github_issue_link_status', { matter: matters.lumber! })).url, expectedUrl);
   await stopHost();
 
-  // Final ledger verification on disk: exact 122 preserved rows + effects:29 and effects:30 only.
+  // Final ledger verification on disk: exact 122 preserved rows + brief:12, effects:29, effects:30 and effects:31 only.
   const sqlite = new DatabaseSync(await sqliteFileIn(folder));
   try {
     const finalUpgrades = (sqlite.prepare('SELECT part, step, applied_at FROM store_upgrades ORDER BY part, step').all() as UpgradeRow[])

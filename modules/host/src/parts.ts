@@ -3,7 +3,7 @@
 // open the door themselves.
 import type { Access } from '../../access/src/access.ts';
 import { accessTables } from '../../access/src/access.ts';
-import { briefMatterEnds, briefTables, briefWork, callMatters } from '../../brief/src/brief.ts';
+import { briefKeptChecks, briefMatterEnds, briefTables, briefWork, callMatters } from '../../brief/src/brief.ts';
 import { connectionsTables, openConnections } from '../../connections/src/connections.ts';
 import type { Connections } from '../../connections/src/connections.ts';
 import type { GitHubIssues } from '../../connections/src/github.ts';
@@ -75,7 +75,7 @@ export type CalendarFor = (connections: Connections) => CalendarConnection;
 export const noCalendarFor: CalendarFor = () => noCalendarYet;
 
 export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
-  return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store) };
+  return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store), ...briefKeptChecks(store) };
 }
 
 // The work of every listed operation, with access's own as given. `reader`

@@ -134,6 +134,8 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'attachment_permissions',
     'attachment_read_allowed',
     'attachment_revoke',
+    'brief_authority_list',
+    'brief_authority_set',
     'brief_list',
     'call_add',
     'call_get',

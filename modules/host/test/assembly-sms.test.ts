@@ -1548,7 +1548,7 @@ test('released 122-step store keeps inbound and linked records, then named PDF a
         name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY (intent, attempt, position)
       ) STRICT`);
-    assert.equal((disk.prepare('SELECT COUNT(*) AS n FROM store_upgrades').get() as { n: number }).n, 125);
+    assert.equal((disk.prepare('SELECT COUNT(*) AS n FROM store_upgrades').get() as { n: number }).n, 126);
   } finally {
     disk.close();
   }

@@ -7,7 +7,7 @@ import type { HistoryLine, Matter } from '../../../contracts/matter.ts';
 import { isReceipt } from '../../../contracts/sort-run.ts';
 import type { Receipt, ReceiptCounts } from '../../../contracts/sort-run.ts';
 import type { SourceMessage } from '../../../contracts/source-message.ts';
-import { post } from '../../host/test/helpers/ways.ts';
+import { agentConnection, post } from '../../host/test/helpers/ways.ts';
 import { loadGoneMessage, wholeDatabase } from '../../sources/test/helpers/pretend-mailbox.ts';
 import { AWAY, HOME, LATER, MAILS, MARKER, SENDER_MARK, SUBJECT_MARK, MARKER_WORDS, WORK, bodyOf } from '../../sources/test/helpers/pretend-mails.ts';
 import { BATCH, HELD_LIMIT, MAIL_QUOTE_LIMIT, RECORD_LIMITS } from '../src/operations.ts';
@@ -1000,4 +1000,51 @@ test('a Stop for a run that has ended stops nothing, even when another run has o
   assert.deepEqual([stopped.result, (stopped.receipt as Receipt).run.id, (stopped.receipt as Receipt).run.ended_by], ['receipt', second, 'you']);
   assert.equal((await it.reader.call('sort_status')).run, null);
   await assertOutcomesMatchHistory(it.database);
+});
+
+test('an agent\'s allowed Brief actions keep the exact original a sort attached', async () => {
+  const it = await fresh();
+  const linked = MAILS.find((one) => one.sort.outcome === 'linked')!;
+  const label = linked.sort.outcome === 'linked' ? linked.sort.matter : undefined;
+  assert.ok(label);
+  const ids = await it.notice([linked]);
+  const sorter = newAgent();
+  await sortAll(sorter, it.sorter);
+  const matter = sorter.matters.get(label)!;
+  assert.ok(matter);
+
+  // The exact original, attached by the supported sorting route, as the owner
+  // reads it back.
+  const before = await page(it, matter);
+  const original = before.messages.find((one) => one.message === ids[linked.label]);
+  assert.ok(original, 'the sort attached the exact source message');
+
+  // One named Act agent, allowed by the owner to use ordinary Brief actions.
+  const created = await it.onScreen.call('agent_create', { name: 'Fictional Brief agent', level: 'prepare' });
+  const made = created.agent as { id: string };
+  const granted = await it.onScreen.call('agent_set', { agent: made.id, level: 'act' });
+  assert.equal(granted.result, 'act_granted');
+  assert.equal((await it.onScreen.call('brief_authority_set', {
+    agent: made.id, allowed: true, revision: 0, request_id: crypto.randomUUID(),
+  })).result, 'saved');
+  const act = await agentConnection(it.install, String(granted.token), 'newer');
+  try {
+    let shown = await page(it, matter);
+    assert.equal((await act.call('matter_set_state', { matter, to: 'dismissed', version: shown.matter.version, request_id: crypto.randomUUID() })).result, 'changed');
+    shown = await page(it, matter);
+    assert.equal((await act.call('matter_set_state', { matter, to: 'open', version: shown.matter.version, request_id: crypto.randomUUID() })).result, 'changed');
+    shown = await page(it, matter);
+    assert.equal((await act.call('matter_edit', { matter, version: shown.matter.version, notes: 'Held by the agent.', request_id: crypto.randomUUID() })).result, 'changed');
+
+    // The ordinary actions changed the matter only: the original is the same
+    // link to the same source message, still reachable.
+    const after = await page(it, matter);
+    assert.deepEqual(after.messages, before.messages);
+    assert.deepEqual(after.people, before.people);
+    assert.equal(after.matter.version, before.matter.version + 3);
+    assert.deepEqual(after.matter.set_by_you, ['notes']);
+    assert.equal(after.history.slice(0, 3).every((line) => line.who === `agent:${made.id}`), true);
+  } finally {
+    await act.close();
+  }
 });

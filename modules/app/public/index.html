@@ -777,7 +777,7 @@
                 <h2 id="agents">Agents</h2>
                 <button type="button" class="button button-main" data-agent-new>New agent</button>
               </div>
-              <p class="settings-section-note"><strong>Read</strong> lets an agent read the Brief, and <strong>Prepare</strong> also lets it sort mail. If an agent token may be in the wrong hands, switch the agent off.</p>
+              <p class="settings-section-note"><strong>Read</strong> lets an agent read the Brief, and <strong>Prepare</strong> also lets it sort mail. An <strong>Act</strong> agent changes a matter only when you allow its Brief actions below. If an agent token may be in the wrong hands, switch the agent off.</p>
               <p class="state-line" data-agents-state role="status" hidden></p>
               <div class="agents" data-agents></div>
 
@@ -835,6 +835,58 @@
                     </div>
                   </div>
                   <div class="settings-actions"><button type="submit" class="button">Change the agent</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Brief actions by an agent</span><span class="settings-description">See which agents may dismiss, restore, reopen or edit Brief matters.</span></span>
+                  <span class="settings-control"><code>brief_authority_list</code></span>
+                </summary>
+                <form data-operation="brief_authority_list">
+                  <div class="settings-actions"><button type="submit" class="button">List</button></div>
+                  <output></output>
+                </form>
+              </details>
+
+              <details class="op">
+                <summary class="settings-row">
+                  <span class="settings-label"><span class="settings-title">Allow an agent’s Brief actions</span><span class="settings-description">Give or take away one named agent’s authority. Give the revision the list shows, or 0 when the agent has none.</span></span>
+                  <span class="settings-control"><code>brief_authority_set</code></span>
+                </summary>
+                <form data-operation="brief_authority_set" data-request-id>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="brief-authority-agent">Agent ID</label>
+                      <p class="settings-description" id="brief-authority-agent-help">Enter the ID shown in the agent’s row.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="brief-authority-agent" aria-describedby="brief-authority-agent-help" name="agent" type="text" autocomplete="off" maxlength="64" required>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="brief-authority-allowed">Brief actions</label>
+                      <p class="settings-description" id="brief-authority-allowed-help">Choose whether this agent may dismiss, restore, reopen or edit Brief matters. It must be at the Act level.</p>
+                    </div>
+                    <div class="settings-control">
+                      <select id="brief-authority-allowed" aria-describedby="brief-authority-allowed-help" name="allowed" data-kind="yes_no" required>
+                        <option value="true">allow</option>
+                        <option value="false">take away</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-label">
+                      <label class="settings-title" for="brief-authority-revision">Revision</label>
+                      <p class="settings-description" id="brief-authority-revision-help">The revision the list shows for this agent, or 0 when it has none.</p>
+                    </div>
+                    <div class="settings-control">
+                      <input id="brief-authority-revision" aria-describedby="brief-authority-revision-help" name="revision" data-kind="count" type="number" min="0" step="1" required>
+                    </div>
+                  </div>
+                  <div class="settings-actions"><button type="submit" class="button">Save the authority</button></div>
                   <output></output>
                 </form>
               </details>

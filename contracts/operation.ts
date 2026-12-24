@@ -399,8 +399,8 @@ export type Call = {
 // The work behind one operation. It belongs to the part that owns the operation.
 export type Work = (call: Call) => Promise<Outcome>;
 
-// The owning part's check before a matching device replay can be answered.
-// The guard holds the decision in the landing. A refusal withholds the kept
-// answer without running work or writing any rows. A replay that is
-// interrupted also leaves no writes.
+// The owning part's check before a matching device replay, or an agent's at Act,
+// can be answered. The guard holds the decision in the landing. A refusal
+// withholds the kept answer without running work or writing any rows. A replay
+// that is interrupted also leaves no writes.
 export type KeptAnswerCheck = (call: Call) => Promise<{ guard: Write; refusal?: Answer }>;
