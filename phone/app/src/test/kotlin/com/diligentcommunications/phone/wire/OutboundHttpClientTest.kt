@@ -183,6 +183,8 @@ class OutboundHttpClientTest {
         assertEquals(OutboundAnswer.Refused("door_off", "The texts door is off for this device."), transport.pending(origin, "dld_t"))
         answers["text_send_pending"] = 200 to """{"result":"unavailable","description":"The install is unavailable."}"""
         assertEquals(OutboundAnswer.Refused("unavailable", "The install is unavailable."), transport.pending(origin, "dld_t"))
+        answers["text_send_pending"] = 200 to """{"result":"refused","description":"This phone cannot list text work now."}"""
+        assertEquals(OutboundAnswer.Refused("refused", "This phone cannot list text work now."), transport.pending(origin, "dld_t"))
         answers["text_send_pending"] = 503 to ""
         assertEquals(OutboundAnswer.Unknown, transport.pending(origin, "dld_t"))
         answers["text_send_pending"] = 302 to ""

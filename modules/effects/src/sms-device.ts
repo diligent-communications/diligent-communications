@@ -23,7 +23,13 @@ export const textSendPendingOperation = {
   changes: false, request_id: false, bookkeeping: true,
   meaning: 'List the approved texts waiting for this phone, oldest first.',
   input: {},
-  results: { listed: 'The waiting texts were listed.', ...doorOff },
+  results: {
+    listed: 'The waiting texts were listed.',
+    refused: 'This phone cannot list text work now.',
+    unavailable: 'The install cannot list text work now.',
+    ...doorOff,
+  },
+  refusals: ['refused'],
 } as const satisfies Operation;
 
 export const textSendReserveOperation = {

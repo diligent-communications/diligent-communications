@@ -444,3 +444,99 @@ test('a full predecessor with near-limit PDFs can be replaced with another near-
     assert.ok(opensAsPdf(bytes));
   }
 });
+
+test('pending lists a waiting text and an ordinary Host declares unavailable', async (t) => {
+  const f = await startContractHost();
+  t.after(() => f.install.close());
+  const { owner, phone, line, choice } = f;
+  const approval = {
+    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
+    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
+    request_id: 'pending-approval-1', intent: 'pendingintent1', text: 'Fictional pending text.', confirm: true,
+  };
+  assert.equal((await owner.call('text_send', approval)).result, 'accepted');
+  const listed = await phone.call('text_send_pending', {});
+  assert.equal(listed.result, 'listed', JSON.stringify(listed));
+  assert.equal((listed.jobs as { intent: string }[]).some((job) => job.intent === approval.intent), true);
+
+  const ordinary = await startInstall();
+  t.after(() => ordinary.close());
+  const ordinaryOwner = screen(ordinary);
+  assert.equal((await ordinaryOwner.call('password_set', { code: ordinary.setupCode, password: madeUp('password') })).result, 'set');
+  const started = await ordinaryOwner.call('capture_pair_start', { name: 'Ordinary Host phone', kind: 'phone' });
+  assert.equal(started.result, 'pair_this');
+  const { answer: paired } = await post(ordinary, 'capture_pair_finish', { code: started.code });
+  assert.equal(paired.result, 'paired');
+  const unavailable = await screen(ordinary, String(paired.token)).call('text_send_pending', {});
+  assert.equal(unavailable.result, 'unavailable');
+  assert.equal(unavailable.description, 'The install cannot list text work now.');
+});
+
+test('overlapping conversation proposals stay with their captured line and one phone takes its job', async (t) => {
+  const f = await startContractHost();
+  t.after(() => f.install.close());
+  const { install, owner, phone: phoneA, line: lineA } = f;
+  const secondStart = await owner.call('capture_pair_start', { name: 'Second overlap phone', kind: 'phone' });
+  const { answer: secondPaired } = await post(install, 'capture_pair_finish', { code: secondStart.code });
+  assert.equal(secondPaired.result, 'paired');
+  const lineB = String(secondPaired.line);
+  const phoneB = screen(install, String(secondPaired.token));
+  const thread = 'overlap-thread';
+  const happened_at = new Date(Date.now() - 1_000).toISOString();
+  for (const [dev, line, pid] of [[phoneA, lineA, 'overlap-source-a'], [phoneB, lineB, 'overlap-source-b']] as const) {
+    const added = await dev.call('text_add', {
+      line, provider_id: pid, thread, via: 'sms', direction: 'in', happened_at,
+      with: recipient, sender: recipient, words: `Message on ${line}`, attachments: 0,
+    });
+    assert.equal(added.result, 'added', JSON.stringify(added));
+  }
+  const created = await owner.call('agent_create', { name: 'Overlap proposer', level: 'prepare' });
+  assert.equal(created.result, 'created');
+  const agent = screen(install, String(created.token));
+  const preparedA = await agent.call('text_action_prepare', {
+    origin: 'conversation', line: lineA, thread, text: 'Reply from line A.',
+  });
+  const preparedB = await agent.call('text_action_prepare', {
+    origin: 'conversation', line: lineB, thread, text: 'Reply from line B.',
+  });
+  assert.equal(preparedA.result, 'prepared', JSON.stringify(preparedA));
+  assert.equal(preparedB.result, 'prepared', JSON.stringify(preparedB));
+  const listed = await owner.call('text_action_list', {});
+  const actions = listed.actions as { action: string; line: string; thread: string }[];
+  assert.deepEqual(actions.map((one) => [one.action, one.line, one.thread]).sort(),
+    [[preparedA.action, lineA, thread], [preparedB.action, lineB, thread]].sort());
+  const gotA = await owner.call('text_action_get', { action: String(preparedA.action) });
+  const gotB = await owner.call('text_action_get', { action: String(preparedB.action) });
+  assert.deepEqual([gotA.text, gotA.line], ['Reply from line A.', lineA]);
+  assert.deepEqual([gotB.text, gotB.line], ['Reply from line B.', lineB]);
+
+  const decided = await owner.call('text_action_decide', {
+    action: String(preparedA.action), digest: String(preparedA.digest), decision: 'approve',
+  });
+  assert.equal(decided.result, 'accepted', JSON.stringify(decided));
+  const intent = String((decided.status as { intent: string }).intent);
+  const pendingA = await phoneA.call('text_send_pending', {});
+  const pendingB = await phoneB.call('text_send_pending', {});
+  assert.equal((pendingA.jobs as { intent: string }[]).some((job) => job.intent === intent), true);
+  assert.equal((pendingB.jobs as { intent: string }[]).some((job) => job.intent === intent), false);
+  const job = (pendingA.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === intent)!;
+  assert.equal((await phoneA.call('text_send_reserve', {
+    intent: job.intent, attempt: job.attempt, request_id: 'overlap-reserve-a',
+  })).result, 'reserved');
+  const read = await phoneA.call('text_send_read', { intent: job.intent, attempt: job.attempt });
+  assert.equal(read.result, 'read');
+  assert.equal((read.job as { line: string }).line, lineA);
+
+  // A call proposal may explicitly choose another paired outgoing line.
+  const call = await phoneA.call('call_add', {
+    line: lineA, provider_id: 'overlap-call-1', happened_at, direction: 'in', via: 'missed', number: recipient,
+  });
+  assert.equal(call.result, 'added', JSON.stringify(call));
+  const callProposal = await agent.call('text_action_prepare', {
+    origin: 'call', call: String(call.message), line: lineB, text: 'Call reply on line B.',
+  });
+  assert.equal(callProposal.result, 'prepared', JSON.stringify(callProposal));
+  const callShown = await owner.call('text_action_get', { action: String(callProposal.action) });
+  assert.equal(callShown.line, lineB);
+  assert.equal(callShown.text, 'Call reply on line B.');
+});

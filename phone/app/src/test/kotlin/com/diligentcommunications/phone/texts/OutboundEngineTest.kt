@@ -28,6 +28,7 @@ class OutboundEngineTest {
     private class FakeTransport : OutboundTransport {
         val calls = mutableListOf<String>()
         val pending = mutableListOf<PendingJob>()
+        var pendingAnswer: OutboundAnswer<List<PendingJob>>? = null
         var job: OutboundJob? = null
         var reserveAnswer: OutboundAnswer<Unit> = OutboundAnswer.Ok(Unit)
         var acknowledgeAnswer: OutboundAnswer<String> = OutboundAnswer.Ok("{}")
@@ -39,7 +40,7 @@ class OutboundEngineTest {
 
         override suspend fun pending(origin: InstallOrigin, token: String): OutboundAnswer<List<PendingJob>> {
             calls += "pending"
-            return OutboundAnswer.Ok(pending.toList())
+            return pendingAnswer ?: OutboundAnswer.Ok(pending.toList())
         }
 
         override suspend fun reserve(origin: InstallOrigin, token: String, intent: String, attempt: String): OutboundAnswer<Unit> {
@@ -237,6 +238,19 @@ class OutboundEngineTest {
         assertEquals(0, fixture.transport.calls.count { it == "ack" })
         assertEquals("bad_file", fixture.journal.load().lastResult)
         assertEquals(0, fixture.journal.fileNames("attempt664").size)
+    }
+
+    @Test
+    fun `pending unavailable and refusal outcomes are typed and claim nothing`() = runBlocking {
+        for (result in listOf("unavailable", "refused")) {
+            val fixture = Fixture()
+            fixture.transport.pendingAnswer = OutboundAnswer.Refused(result, "The install answered $result.")
+            fixture.engine().sync()
+            assertEquals(listOf("pending"), fixture.transport.calls)
+            assertEquals(result, fixture.journal.load().lastResult)
+            assertNull(fixture.journal.load().job)
+            assertEquals(0, fixture.radio.sends)
+        }
     }
 
     @Test

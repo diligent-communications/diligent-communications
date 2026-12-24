@@ -169,14 +169,18 @@ function originInput(origin) {
   return null;
 }
 
-// The waiting proposal the list row names belongs to this editor's original.
+// The waiting proposal the list row names belongs to this editor's exact
+// original. A conversation includes its captured line boundary; callers and
+// Brief texts may still name an independently chosen outgoing line.
 function sameProposalScope(scope, one) {
-  if (!scope || !one || one.origin !== scope.kind) return false;
-  if (scope.kind === 'conversation') {
-    return (one.thread != null && scope.thread === one.thread) || (one.message != null && scope.message === one.message);
+  const origin = scope?.origin;
+  if (!origin || !one || one.origin !== origin.kind) return false;
+  if (origin.kind === 'conversation') {
+    if (!id(scope.sourceLine) || one.line !== scope.sourceLine) return false;
+    return (one.thread != null && origin.thread === one.thread) || (one.message != null && origin.message === one.message);
   }
-  if (scope.kind === 'brief_text') return one.matter === scope.matter && one.message === scope.message;
-  return one.call === scope.call;
+  if (origin.kind === 'brief_text') return one.matter === origin.matter && one.message === origin.message;
+  return one.call === origin.call;
 }
 
 const id = (value) => typeof value === 'string' && ID.test(value);
@@ -386,6 +390,17 @@ function consumedDraft(active) {
   return { text: active.input.text, version: decision ? decision.version : active.draftVersion ?? null };
 }
 
+function consumedFiles(active) {
+  const value = active?.input?.attachments;
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal, proposals = false }) {
   const key = scope.key;
   const origin = originInput(scope.origin);
@@ -436,6 +451,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   let save = Promise.resolve();
   const edits = new Map();
   const baselines = new Map();
+  const fileBaselines = new Map();
   // The exact PDFs chosen for one draft slot are kept with the draft record,
   // so a reload, another tab or a reconnect recovers the same pending files.
   // They are part of the approval, never of the saved words.
@@ -468,16 +484,19 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
 
   function storedDrafts() {
     const copies = new Map([...failed.values()].filter((copy) => copy.key === key).map((copy) => [copy.slot, copy]));
-    const keys = new Set([...Object.keys(record.drafts), ...copies.keys()]);
+    const keys = new Set([...Object.keys(record.drafts), ...Object.keys(record.attachments ?? {}), ...copies.keys()]);
     const options = [];
     for (const slot of keys) {
       const parsed = storedDraftKey(slot);
       if (!parsed) continue;
       const draft = draftIn(record, slot);
+      const files = filesIn(record, slot);
       const copy = copies.get(slot);
       const savedWords = copy?.text || draft.text || draft.conflicts[0]?.text;
-      if (savedWords || draft.conflicts.length || copy || parsed.namespace && parsed.namespace === draftFor) {
-        options.push({ ...parsed, slot, preview: savedWords?.trim().replace(/\s+/g, ' ').slice(0, 64) });
+      if (savedWords || files.length || draft.conflicts.length || copy || parsed.namespace && parsed.namespace === draftFor) {
+        const preview = savedWords?.trim().replace(/\s+/g, ' ').slice(0, 64)
+          || (files.length ? `${files.length} PDF${files.length === 1 ? '' : 's'}` : '');
+        options.push({ ...parsed, slot, preview });
       }
     }
     return options;
@@ -541,6 +560,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   function loadSlot(slot) {
     const draft = draftIn(record, slot);
     baselines.set(slot, draft);
+    fileBaselines.set(slot, filesIn(record, slot));
     let edit = edits.get(slot);
     // A recovered placeholder follows the exact failed copy, even when a
     // newer failure reuses its ID. Genuine input has its own edit baseline.
@@ -745,8 +765,11 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       held.forEach((file, index) => {
         const item = el('li', `${file.name} · application/pdf · ${file.size} bytes · ${file.digest.slice(0, 12)}…`);
         item.append(button('Remove', act(async () => {
-          const remaining = filesFor(slot).filter((_, position) => position !== index);
-          record = await update((current) => withFiles(current, slot, remaining));
+          record = await update((current) => {
+            const remaining = filesIn(current, slot).filter((_, position) => position !== index);
+            return withFiles(current, slot, remaining);
+          });
+          fileBaselines.set(slot, filesIn(record, slot));
         })));
         list.append(item);
       });
@@ -767,6 +790,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         return;
       }
       record = await update((current) => withFiles(current, slot, [...filesIn(current, slot), read.file]));
+      fileBaselines.set(slot, filesIn(record, slot));
       notice = '';
       redrawDraft();
     });
@@ -810,12 +834,13 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const current = await read();
       if (!live() || stamp !== render || busy || edits.has(slot) || baselines.get(slot) !== baseline || input.value !== words) return;
       const previous = draftIn(record, slot);
+      const previousFiles = filesIn(record, slot);
       const earlier = choice && !replacement && replacementDrafts(choice);
       record = current;
-      if (!same(previous, draftIn(record, slot)) || failedFor(slot).length) {
+      if (!same(previous, draftIn(record, slot)) || !same(previousFiles, filesIn(record, slot)) || failedFor(slot).length) {
         const oldWords = words;
         loadSlot(slot);
-        if (words !== oldWords) notice = 'Loaded the latest draft from another view.';
+        if (words !== oldWords || !same(previousFiles, filesFor(slot))) notice = 'Loaded the latest draft from another view.';
         redrawDraft();
       } else if (earlier && !same(earlier, replacementDrafts(choice))) {
         redrawDraft();
@@ -1016,6 +1041,15 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       await refreshStatus();
       return;
     }
+    const shownFiles = fileBaselines.get(slot);
+    if (shownFiles === undefined) {
+      fileBaselines.set(slot, filesFor(slot));
+    } else if (!same(shownFiles, filesFor(slot))) {
+      loadSlot(slot);
+      notice = 'The saved draft changed. Check the current words and attached PDFs before reviewing.';
+      redrawDraft();
+      return;
+    }
     let draft = draftIn(record, slot);
     let normalized = true;
     if (draft.text !== text && reviewable(text) && baseline && sameDraft(draft, baseline) && restoredText(draft.text) === text) {
@@ -1026,6 +1060,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       await update((current) => {
         const saved = draftIn(current, slot);
         return live() && keyOf(current.active) === expected && sameDraft(saved, baseline) &&
+          same(filesIn(current, slot), fileBaselines.get(slot) ?? []) &&
           !saved.conflicts.length && !failedFor(slot).length ? withDraft(current, slot, next) : current;
       });
       record = await read();
@@ -1041,7 +1076,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       return;
     }
     if (sendable(text, filesFor(slot))) {
-      review = { choice, source: verified.source, text, origin, version: draft.version, attachments: filesFor(slot),
+      review = { choice, source: verified.source, text, origin, version: draft.version,
+        attachments: filesFor(slot).map((file) => ({ ...file })),
         predecessor: replacement ? status : null, replacementSource: replacement ? familySource : null };
       notice = '';
     }
@@ -1116,7 +1152,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const listed = await call('text_action_list', {});
     if (!live()) return;
     const actions = Array.isArray(listed?.actions) ? listed.actions : [];
-    const matching = actions.find((one) => sameProposalScope(scope.origin, one));
+    const matching = actions.find((one) => sameProposalScope(scope, one));
     if (!matching) {
       if (waiting !== null) {
         waiting = null;
@@ -1691,7 +1727,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const draft = draftIn(current, slot);
       const expected = replacement ? keyOf(previous) : null;
       if (!live() || keyOf(current.active) !== expected || (replacement && !same(current.active?.input, previous?.input)) ||
-          draft.conflicts.length || failedFor(slot).length || !sameDraft(draft, snapshot)) return current;
+          draft.conflicts.length || failedFor(slot).length || !sameDraft(draft, snapshot) ||
+          !same(filesIn(current, slot), snapshot.attachments ?? [])) return current;
       const { namedIntent: _oldNamed, ...rest } = current;
       return { ...rest, active };
     });
@@ -1804,8 +1841,11 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const next = { ...current, active: null, completed: [...previous, { approval: accepted, terminal: status }] };
       // A successor read does not reveal its words. Only clear the exact
       // consumed local draft and its files when this editor can identify its
-      // own send. Other drafts and threads keep their files untouched.
-      if (terminal !== accepted.input.intent || !sameDraft(draft, consumedDraft(accepted))) return next;
+      // own send and neither its words nor its attachments changed since.
+      // Other drafts and threads keep their files untouched.
+      const sentFiles = consumedFiles(accepted);
+      if (terminal !== accepted.input.intent || sentFiles === null ||
+          !sameDraft(draft, consumedDraft(accepted)) || !same(filesIn(current, slot), sentFiles)) return next;
       return withFiles(
         withDraft(next, slot, { version: crypto.randomUUID(), text: '', conflicts: draft.conflicts }),
         slot,

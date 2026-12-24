@@ -82,7 +82,8 @@ function sortedRecord(value: unknown): unknown {
 
 function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, proposals = false } = {}) {
   type Slot = string | { text: string; version: string | null; conflicts: { id: string; text: string }[] };
-  type RecordValue = { drafts: Record<string, Slot>; active: { input: Input; dispatch?: { input: Input; version: string | null } } | null };
+  type RecordValue = { drafts: Record<string, Slot>; active: { input: Input; dispatch?: { input: Input; version: string | null } } | null;
+    attachments?: Record<string, unknown[]> };
   const records = new Map<string, RecordValue>();
   const copy = (record: RecordValue | null) => sortFields ? sortedRecord(record) as RecordValue | null : structuredClone(record);
   let writing: Promise<void> | undefined;
@@ -213,7 +214,8 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, 
     accepted_at: '2026-01-02T03:04:00.000Z', at: '2026-01-02T03:04:00.000Z', pickup: null });
   let operation: Call = async (name, input) => {
     if (name === 'text_action_list') return { result: 'listed', actions: waitingList };
-    if (name === 'text_action_get') return waitingDetail ?? { result: 'unknown_action' };
+    if (name === 'text_action_get') return typeof waitingDetail === 'function'
+      ? waitingDetail(input) : waitingDetail ?? { result: 'unknown_action' };
     if (name === 'text_action_decide') {
       decisions.push(structuredClone(input));
       const intent = typeof decideAnswer.status === 'object' && decideAnswer.status !== null
@@ -249,7 +251,7 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, 
       : { result: 'not_found' };
   };
   let waitingList: Input[] = [];
-  let waitingDetail: Input | null = null;
+  let waitingDetail: Input | ((input: Input) => Input) | null = null;
   let decideAnswer: Input = { result: 'accepted', description: 'The owner approved this exact text and it was queued.' };
   const decisions: Input[] = [];
 
@@ -311,7 +313,12 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, 
   }
 
   return { sent, open, holdNext, recoveryReads, operations: () => structuredClone(requests), disposition: (next: typeof disposition) => { disposition = next; },
-    waiting: (list: Input[], detail: Input | null) => { waitingList = list; waitingDetail = detail; },
+    waiting: (list: Input[], detail: Input | ((input: Input) => Input) | null) => { waitingList = list; waitingDetail = detail; },
+    files: (scope: Scope, choice: typeof recipient, files: unknown[]) => {
+      const record = records.get(scope.key) ?? { active: null, drafts: {} };
+      const slot = JSON.stringify([choice.party, choice.to, choice.line]);
+      records.set(scope.key, { ...record, attachments: { ...(record.attachments ?? {}), [slot]: structuredClone(files) } });
+    },
     decides: () => structuredClone(decisions),
     decideAnswer: (next: Input) => { decideAnswer = next; },
     omitReplacementProof: (scope: Scope) => {
@@ -5366,7 +5373,7 @@ test('a waiting agent proposal is shown exactly and only the owner decision subm
   const detail = { result: 'action', action, digest, by: 'Fixture preparer', origin: 'conversation',
     line: recipient.line, to: recipient.to, text: 'The prepared words.',
     attachments: [{ name: 'plans.pdf', mime: 'application/pdf', size: 617, digest: 'c'.repeat(64) }] };
-  r.waiting([{ action, digest, origin: 'conversation', thread: smsExample.thread }], detail);
+  r.waiting([{ action, digest, origin: 'conversation', line: recipient.line, thread: smsExample.thread }], detail);
   const screen = await r.open('Rows');
   assert.match(screen.host.textContent, /Waiting for your approval/);
   assert.match(screen.host.textContent, /Fixture preparer proposes one exact text/);
@@ -5400,7 +5407,7 @@ test('a queued ordinary text and a named approval can be cancelled while unclaim
   const action = 'a'.repeat(36);
   const digest = 'b'.repeat(64);
   const intent = 'namedqueuedintent';
-  named.waiting([{ action, digest, origin: 'conversation', thread: smsExample.thread }], {
+  named.waiting([{ action, digest, origin: 'conversation', line: recipient.line, thread: smsExample.thread }], {
     result: 'action', action, digest, by: 'Fixture preparer', origin: 'conversation',
     line: recipient.line, to: recipient.to, text: 'The prepared words.',
   });
@@ -5477,4 +5484,131 @@ test('starting a new message clears the sent draft attachments and preserves oth
   const reopenedThread = await r.open('Bubbles', otherThread);
   assert.equal(reopenedThread.input().value, 'Other thread draft.');
   assert.match(reopenedThread.host.textContent, /thread\.pdf/);
+});
+
+test('a conversation proposal follows its exact line while an independent call line still matches', async () => {
+  const r = rig({ proposals: true });
+  r.source(async (scope) => eligible(scope, [recipient]));
+  const other = {
+    action: 'b'.repeat(36), digest: 'b'.repeat(64), origin: 'conversation', line: secondLine.line,
+    thread: smsExample.thread, to: recipient.to, by: 'Fixture agent',
+  };
+  const mine = {
+    action: 'a'.repeat(36), digest: 'a'.repeat(64), origin: 'conversation', line: recipient.line,
+    thread: smsExample.thread, to: recipient.to, by: 'Fixture agent',
+  };
+  r.waiting([other, mine], (input) => input.action === mine.action
+    ? { result: 'action', action: mine.action, digest: mine.digest, by: mine.by, origin: mine.origin,
+      line: mine.line, to: mine.to, text: 'Mine on line one.' }
+    : { result: 'action', action: other.action, digest: other.digest, by: other.by, origin: other.origin,
+      line: other.line, to: other.to, text: 'Other on line two.' });
+  const screen = await r.open('Rows');
+  assert.deepEqual(r.operations().filter((one) => one.operation === 'text_action_get').map((one) => one.input.action),
+    [mine.action]);
+  assert.match(screen.host.textContent, /Mine on line one\./);
+  assert.match(screen.host.textContent, new RegExp(`sending line ID ${recipient.line}`));
+  assert.equal(screen.host.textContent.includes('Other on line two.'), false);
+  screen.leave();
+
+  // A call proposal can still carry an independently selected outgoing line.
+  const r2 = rig({ proposals: true });
+  r2.source(async (scope) => eligible(scope, [secondLine]));
+  const callProposal = {
+    action: 'c'.repeat(36), digest: 'c'.repeat(64), origin: 'call', call: callOrigin.call,
+    line: secondLine.line, to: recipient.to, by: 'Fixture agent',
+  };
+  r2.waiting([callProposal], {
+    result: 'action', action: callProposal.action, digest: callProposal.digest, by: callProposal.by,
+    origin: 'call', line: secondLine.line, to: recipient.to, text: 'Call proposal on field line.',
+  });
+  const callScreen = await r2.open('Brief call', callScope);
+  assert.deepEqual(r2.operations().filter((one) => one.operation === 'text_action_get').map((one) => one.input.action),
+    [callProposal.action]);
+  assert.match(callScreen.host.textContent, /Call proposal on field line\./);
+  assert.match(callScreen.host.textContent, new RegExp(`sending line ID ${secondLine.line}`));
+});
+
+const pdfFile = (name: string, marker: string) =>
+  new File([new TextEncoder().encode(`%PDF-1.4\n${marker}\n%%EOF\n`)], name, { type: 'application/pdf' });
+
+test('an attachment change in another tab prevents stale confirmation and sends the current files', async () => {
+  const r = rig();
+  r.source(async (scope) => eligible(scope, [recipient]));
+  const first = await r.open('Rows');
+  await first.type('Keep both files.');
+  await first.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdfFile('first.pdf', 'first')] } });
+  assert.match(first.host.textContent, /first\.pdf/);
+  await first.press('Review text');
+  assert.match(first.host.textContent, /first\.pdf · application\/pdf/);
+
+  const second = await r.open('Bubbles');
+  assert.equal(second.input().value, 'Keep both files.');
+  await second.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdfFile('second.pdf', 'second')] } });
+  assert.match(second.host.textContent, /second\.pdf/);
+  second.leave();
+
+  // The first tab's review no longer matches the stored draft identity.
+  await first.press('Send');
+  assert.equal(r.sent().length, 0);
+  assert.match(first.notice(), /changed/i);
+  assert.match(first.host.textContent, /first\.pdf/);
+  assert.match(first.host.textContent, /second\.pdf/);
+
+  await first.press('Review text');
+  await first.press('Send');
+  assert.equal(r.sent().length, 1);
+  assert.deepEqual(JSON.parse(String(r.sent()[0].attachments)).map((file: { name: string }) => file.name), ['first.pdf', 'second.pdf']);
+});
+
+test('starting a new message preserves attachments changed after the approval', async () => {
+  const r = rig();
+  r.source(async (scope) => eligible(scope, [recipient]));
+  const screen = await r.open('Rows');
+  await screen.type('The first approval.');
+  await screen.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdfFile('first.pdf', 'first')] } });
+  await screen.press('Review text');
+  await screen.press('Send');
+  assert.equal(r.sent().length, 1);
+  const newerFile = {
+    name: 'newer.pdf', mime: 'application/pdf', size: 20, digest: 'd'.repeat(64), data: 'JVBERi0=',
+  };
+  r.files(textScope, recipient, [newerFile]);
+  r.state('sent');
+  await screen.press('Check status');
+  await screen.press('Write another text');
+  const record = r.current(textScope) as unknown as { attachments?: Record<string, unknown[]> };
+  const slot = JSON.stringify([recipient.party, recipient.to, recipient.line]);
+  assert.deepEqual(record.attachments?.[slot], [newerFile]);
+  assert.match(screen.host.textContent, /newer\.pdf/);
+  assert.equal(screen.input().value, 'The first approval.');
+});
+
+test('a PDF-only approval reviews and expires into a fresh confirmation with replacement files', async () => {
+  const r = rig();
+  r.source(async (scope) => eligible(scope, [recipient]));
+  const screen = await r.open('Rows');
+  await screen.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdfFile('only.pdf', 'only')] } });
+  assert.match(screen.host.textContent, /only\.pdf/);
+  await screen.press('Review text');
+  assert.match(screen.host.textContent, /only\.pdf · application\/pdf/);
+  await screen.press('Send');
+  assert.equal(r.sent().length, 1);
+  assert.equal(r.sent()[0].text, '');
+  assert.deepEqual(JSON.parse(String(r.sent()[0].attachments)).map((file: { name: string }) => file.name), ['only.pdf']);
+
+  r.state('expired');
+  await screen.press('Check status');
+  await screen.press('Review again');
+  assert.match(screen.host.textContent, /only\.pdf/);
+  await screen.button('Remove').fire('click');
+  await screen.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdfFile('replacement.pdf', 'replacement')] } });
+  assert.match(screen.host.textContent, /replacement\.pdf/);
+  assert.equal(screen.host.textContent.includes('only.pdf'), false);
+  await screen.press('Review text');
+  assert.match(screen.host.textContent, /replacement\.pdf · application\/pdf/);
+  await screen.press('Send');
+  assert.equal(r.sent().length, 2);
+  assert.equal(r.sent()[1].text, '');
+  assert.deepEqual(JSON.parse(String(r.sent()[1].attachments)).map((file: { name: string }) => file.name), ['replacement.pdf']);
+  assert.notEqual(r.sent()[0].request_id, r.sent()[1].request_id);
 });
