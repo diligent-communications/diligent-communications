@@ -1148,6 +1148,229 @@ test('Resume verifies the exact late replacement while keeping newer edits and R
   });
 });
 
+test('ordinary first Reply hides dead-end Resume after Host not_reachable while preserving browser uncertainty and replacement Resume', async (t) => {
+  const inline = '[data-mail-write-inline] textarea';
+  const recoverButtons = (page: StandInPage) =>
+    q(page, '.mail-write-recover').querySelectorAll('button').map((node) => node.textContent.trim());
+  const recoverLinks = (page: StandInPage) =>
+    q(page, '.mail-write-recover').querySelectorAll('a').map((node) => ({
+      text: node.textContent.trim(), href: node.getAttribute('href'),
+    }));
+  const setupWorkspace = async (sub: { after(fn: () => Promise<void> | void): void }) => {
+    const host = await startInstall({ pretendGoogle: true });
+    sub.after(() => host.close());
+    const owner = screen(host);
+    assert.equal((await owner.call('password_set', { code: host.setupCode, password: madeUp('ordinary-resume') })).result, 'set');
+    await connect(host, owner, { label: 'Work', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+    await connect(host, owner, { label: 'Home', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.home);
+    const accounts = (await owner.call('account_list')).accounts as { id: string; label: string }[];
+    const work = accounts.find(({ label }) => label === 'Work')!.id;
+    const home = accounts.find(({ label }) => label === 'Home')!.id;
+    const { thread } = await (await host.fetch('/__test/seed-reply-originals', { method: 'POST' })).json() as { thread: string };
+    const messages = (await owner.call('thread_get', { account: work, thread })).messages as { id: string; from: string }[];
+    const older = messages.find(({ id }) => id === 'pw-exact-older')!;
+    const newerMsg = messages.find(({ id }) => id === 'pw-exact-newer')!;
+    const exact = await linkReply(host, owner, work, thread, older);
+    const creates = async (): Promise<number> => (await host.fetch('/__test/gmail-create-count')).json();
+    const sends = async (): Promise<number> => (await host.fetch('/__test/gmail-send-count')).json();
+    const open = async (page: StandInPage) => {
+      await page.until(() => page.document.querySelector(exact.replySelector) !== null, 'the exact older original Reply control');
+      await q(page, exact.replySelector).fire('click');
+      await page.until(() => page.document.querySelector(inline) !== null, 'the inline Reply editor');
+    };
+    const close = async (page: StandInPage, held: Set<string>) => {
+      await q(page, '[data-mail-write-inline] [aria-label="Close"]').fire('click');
+      await page.until(() => held.size === 0, 'the closed editor released its shared Reply lock');
+    };
+    return { host, owner, work, home, thread, older, newerMsg, exact, creates, sends, open, close };
+  };
+
+  await t.test('ordinary first Reply confirmed Host not_reachable hides Resume across reload and a second tab, and recovers through Open Drafts', async (sub) => {
+    const { host, owner, work, home, thread, older, newerMsg, exact, creates, sends, open, close } = await setupWorkspace(sub);
+    const controlDraft = await owner.call('draft_save', {
+      account: work, kind: 'new', to: 'control@example.test', subject: 'Control draft',
+      text: 'Control draft body stays untouched.', request_id: crypto.randomUUID(),
+    });
+    assert.equal(controlDraft.result, 'saved');
+    const controlBefore = await owner.call('draft_get', { account: work, draft: controlDraft.draft });
+    const homeBefore = await owner.call('mail_list', { account: home, place: 'primary' });
+    const beforeCreates = await creates();
+    const tabs = replyTabs();
+    const browser = { ...tabs, on: { install: host, person: owner }, wide: true };
+    const draftsRoute = mailHash({ account: work, place: 'drafts', reply_thread: thread, reply_parent: older.id });
+    let submitted = '';
+    let newerEdit = '';
+    let attemptId = '';
+
+    await withMail(exact.hash, browser, async ({ page }) => {
+      const clock = composeClock();
+      try {
+        await open(page);
+        const quote = q(page, inline).value;
+        assert.match(quote, /Fictional delivery message 1\./);
+        assert.doesNotMatch(quote, /Fictional delivery message 2\./);
+        submitted = `Ordinary first reply saved before timeout.${quote}`;
+        newerEdit = `Distinctive newer edit kept across reload and second tab.${quote}`;
+        await composeEdit(page, 'text', submitted);
+        assert.equal((await host.fetch('/__test/next-reply-save?result=late', { method: 'POST' })).status, 204);
+        clock.fire(3000);
+        await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'the confirmed Host not_reachable');
+        attemptId = String((page.requests.findLast(({ operation }) => operation === 'draft_save')!.input as Record<string, unknown>).request_id);
+        assert.deepEqual(recoverButtons(page), [], 'dead-end Resume save is hidden after confirmed Host not_reachable');
+        assert.deepEqual(recoverLinks(page), [{ text: 'Open Drafts', href: draftsRoute }]);
+        assert.equal(composeSend(page).disabled, true);
+        await composeEdit(page, 'text', newerEdit);
+        assert.deepEqual(recoverButtons(page), []);
+        await close(page, tabs.held);
+      } finally { clock.restore(); }
+    });
+    assert.equal(await creates(), beforeCreates + 1);
+    assert.equal(await sends(), 0);
+
+    // Reloading in the same profile keeps Resume save hidden without firing another dead-end draft_save.
+    await withMail(exact.hash, browser, async ({ page }) => {
+      await open(page);
+      await page.idle();
+      assert.match(composeStatus(page), /Gmail may have saved/);
+      assert.equal(q(page, inline).value, newerEdit);
+      assert.deepEqual(recoverButtons(page), [], 'reload preserves hidden Resume save');
+      assert.deepEqual(recoverLinks(page), [{ text: 'Open Drafts', href: draftsRoute }]);
+      assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 0, 'reload does not replay dead-end not_reachable');
+      await close(page, tabs.held);
+    });
+
+    // A second tab sees the exact same narrowed control and recovers through Open Drafts -> Use Gmail draft -> Continue reply.
+    await withMail(exact.hash, { ...browser, wide: false }, async ({ page }) => {
+      await open(page);
+      await page.idle();
+      assert.deepEqual(recoverButtons(page), [], 'second tab preserves hidden Resume save');
+      assert.deepEqual(recoverLinks(page), [{ text: 'Open Drafts', href: draftsRoute }]);
+      assert.equal(page.requests.filter(({ operation }) => operation === 'draft_save').length, 0);
+      assert.equal(q(page, inline).value, newerEdit);
+
+      page.go(draftsRoute);
+      const row = `[data-mail-row="${thread}"] .mail-row-link`;
+      await page.until(() => q(page, '[data-mail-place-title]').textContent === 'Drafts' &&
+        page.document.querySelector(row) !== null, 'Drafts shows the recovered conversation');
+      await page.idle();
+      const link = q(page, row);
+      await link.fire('click', { currentTarget: link });
+      await page.until(() => page.document.querySelector('[data-mail-recovery-use]') !== null, 'recovery comparison dialog');
+      assert.equal(q(page, '[aria-label="Gmail message"]').value, submitted);
+      assert.equal(q(page, '[aria-label="Kept message"]').value, newerEdit);
+      await q(page, '[data-mail-recovery-use]').fire('click');
+      await page.until(() => tabs.held.size === 0, 'adoption persisted');
+      await page.idle();
+      const continueBtn = q(page, '[data-notice-undo]');
+      assert.equal(continueBtn.textContent, 'Continue reply');
+      await continueBtn.fire('click');
+      await page.until(() => page.document.querySelector(inline) !== null && composeStatus(page) === 'Saved', 'adopted draft reopened');
+      assert.equal(q(page, inline).value, submitted);
+      assert.equal(q(page, '[aria-label="Kept message"]').value, newerEdit);
+      const proof = page.requests.findLast(({ operation }) => operation === 'draft_get')!.input as Record<string, unknown>;
+      assert.deepEqual([proof.account, proof.thread, proof.parent], [work, thread, older.id]);
+      const verified = await owner.call('draft_get', { account: work, draft: proof.draft, thread, parent: older.id, reply_attempt: attemptId });
+      assert.equal(verified.result, 'draft');
+      assert.equal(verified.text, submitted);
+      assert.equal((await owner.call('draft_get', { account: work, draft: proof.draft, thread, parent: newerMsg.id, reply_attempt: attemptId })).result, 'draft_parent_changed');
+      await close(page, tabs.held);
+    });
+
+    assert.equal(await creates(), beforeCreates + 1, 'exactly one provider create for the reply');
+    assert.equal(await sends(), 0, 'zero sends');
+    assert.deepEqual(await owner.call('draft_get', { account: work, draft: controlDraft.draft }), controlBefore, 'control draft untouched');
+    assert.deepEqual(await owner.call('mail_list', { account: home, place: 'primary' }), homeBefore, 'other mailbox untouched');
+  });
+
+  await t.test('ordinary first Reply browser-side uncertainty without a confirmed Host answer still preserves Resume save', async (sub) => {
+    const { host, owner, thread, exact, creates, sends, open, close } = await setupWorkspace(sub);
+    const tabs = replyTabs();
+    const browser = { ...tabs, on: { install: host, person: owner }, wide: true };
+    let text = '';
+    await withMail(exact.hash, browser, async ({ page }) => {
+      const clock = composeClock();
+      try {
+        await open(page);
+        text = `Browser dropped request before Host answered.${q(page, inline).value}`;
+        await composeEdit(page, 'text', text);
+        page.rewrite('draft_save', () => ({ result: 'unavailable' }), { unsent: true });
+        clock.fire(3000);
+        await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'browser-side unavailable');
+        assert.deepEqual(recoverButtons(page), ['Resume save'], 'Resume save stays available for browser-side uncertainty');
+        assert.equal(await creates(), 0);
+        await close(page, tabs.held);
+      } finally { clock.restore(); }
+    });
+
+    // Still uncertain on reload when browser transport stays unavailable -> Resume save remains available, then succeeds once reachable.
+    await withMail(exact.hash, browser, async ({ page }) => {
+      const block = page.rewrite('draft_save', () => ({ result: 'unavailable' }), { unsent: true, times: 1 });
+      await open(page);
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'still uncertain after reload');
+      assert.deepEqual(recoverButtons(page), ['Resume save'], 'Resume save remains available across reload before Host answers');
+      block.stop();
+      const resume = q(page, '.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save')!;
+      await resume.fire('click');
+      await page.until(() => composeStatus(page) === 'Saved', 'explicit Resume save completes the ordinary first save');
+      assert.equal(q(page, inline).value, text);
+      assert.equal(await creates(), 1);
+      assert.equal(await sends(), 0);
+      await close(page, tabs.held);
+    });
+    assert.equal(thread, 'pt-exact-reply');
+  });
+
+  await t.test('replacement Reply after a sent reply preserves actionable Resume save after Host not_reachable across a second tab', async (sub) => {
+    const { host, owner, work, thread, older, exact, creates, sends, open, close } = await setupWorkspace(sub);
+    const tabs = replyTabs();
+    const browser = { ...tabs, on: { install: host, person: owner }, wide: true };
+    const firstAttempt = crypto.randomUUID();
+    const firstSaved = await owner.call('draft_save', {
+      account: work, kind: 'reply', thread, message: older.id, to: 'orders@example.test',
+      text: 'Initial sent reply.', guard_reply: 'guard', request_id: firstAttempt,
+    });
+    assert.equal(firstSaved.result, 'saved');
+    const firstSent = await owner.call('mail_send', {
+      account: work, draft: firstSaved.draft, version: firstSaved.version,
+      reply_attempt: firstAttempt, request_id: crypto.randomUUID(),
+    });
+    assert.equal(firstSent.result, 'sent');
+    let newerEdit = '';
+
+    await withMail(exact.hash, browser, async ({ page }) => {
+      await open(page);
+      await page.until(() => page.document.querySelector('[data-mail-write-save-new]') !== null, 'sent reply opens passively');
+      const quote = q(page, inline).value;
+      const submitted = `Replacement draft saved before timeout.${quote}`;
+      newerEdit = `Newer replacement edit kept for second tab.${quote}`;
+      await composeEdit(page, 'text', submitted);
+      assert.equal((await host.fetch('/__test/next-reply-save?result=late', { method: 'POST' })).status, 204);
+      await q(page, '[data-mail-write-save-new]').fire('click');
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'replacement Host not_reachable');
+      assert.deepEqual(recoverButtons(page), ['Resume save'], 'replacement keeps Resume save actionable after Host not_reachable');
+      await composeEdit(page, 'text', newerEdit);
+      await close(page, tabs.held);
+    });
+    assert.equal(await creates(), 2);
+    assert.equal(await sends(), 1);
+
+    await withMail(exact.hash, { ...browser, wide: false }, async ({ page }) => {
+      await open(page);
+      await page.until(() => composeStatus(page).includes('Gmail may have saved'), 'replacement reopen in second tab');
+      assert.deepEqual(recoverButtons(page), ['Resume save'], 'replacement Resume save stays available in second tab');
+      assert.equal(q(page, inline).value, newerEdit);
+      const resume = q(page, '.mail-write-recover').querySelectorAll('button').find(({ textContent }) => textContent === 'Resume save')!;
+      await resume.fire('click');
+      await page.until(() => composeStatus(page) === 'Draft saved in Gmail. Newer edits are kept here.', 'replacement Resume save reconciles in second tab');
+      assert.equal(q(page, inline).value, newerEdit);
+      assert.deepEqual(recoverButtons(page), ['Save edits']);
+      assert.equal(await creates(), 2, 'no duplicate create during replacement Resume');
+      assert.equal(await sends(), 1);
+      await close(page, tabs.held);
+    });
+  });
+});
+
 test('owner-only Brief Reply recovery uses the mounted reply and expires before the existing cleanup succeeds', async (t) => {
   const host = await startInstall({ pretendGoogle: true, vars: { TEST_REPLY_RECOVERY_CLOCK: 'scripted' } });
   t.after(() => host.close());
