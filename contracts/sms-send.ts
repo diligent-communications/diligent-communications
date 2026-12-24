@@ -77,7 +77,7 @@ function isSmsOrigin(value: unknown): value is SmsOrigin {
 const SMS_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 const utf8 = new TextEncoder();
 
-function isSmsText(value: unknown): value is string {
+export function isSmsText(value: unknown): value is string {
   return isText(value) && value.length <= SMS_MAX_TEXT_BYTES && utf8.encode(value).length <= SMS_MAX_TEXT_BYTES &&
     value.trim() !== '' && !SMS_TEXT_CONTROL.test(value);
 }

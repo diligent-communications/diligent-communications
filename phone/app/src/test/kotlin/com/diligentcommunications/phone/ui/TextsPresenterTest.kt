@@ -119,6 +119,8 @@ class TextsPresenterTest {
         assertEquals("Outcome unknown", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "unknown"))))
         assertEquals("Expired: confirm the text again in Diligent",
             TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "expired"))))
+        assertEquals("Expired: confirm the text again in Diligent",
+            TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "idle", freshApprovalNeeded = true))))
         val saved = SavedJob("{}", OutboundStage.SAVED)
         assertEquals("Saved, acknowledging", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(job = saved))))
         assertEquals("Ready to hand off", TextsPresenter.outboundLabel(allowed.copy(

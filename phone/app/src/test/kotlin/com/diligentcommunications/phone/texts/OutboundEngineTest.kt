@@ -84,7 +84,8 @@ class OutboundEngineTest {
     private class FakeRadio(var outcome: RadioOutcome) : OutboundRadio {
         var sends = 0
         var fail = false
-        override fun canSendText(): Boolean = true
+        var canSend = true
+        override fun canSendText(): Boolean = canSend
         override fun canSendFiles(): Boolean = true
         override fun fileSupportReason(): String? = null
         override fun send(job: OutboundJob): RadioOutcome {
@@ -236,6 +237,58 @@ class OutboundEngineTest {
         assertEquals(0, fixture.transport.calls.count { it == "ack" })
         assertEquals("bad_file", fixture.journal.load().lastResult)
         assertEquals(0, fixture.journal.fileNames("attempt664").size)
+    }
+
+    @Test
+    fun `a kept handoff replay refused by the install settles unknown without a radio call`() = runBlocking {
+        val fixture = Fixture()
+        fixture.queue()
+        fixture.transport.handoffAnswer = OutboundAnswer.Refused(
+            "refused", "The one carrier handoff was already recorded. This reply is its kept receipt, not a new handoff.",
+        )
+        fixture.engine().sync()
+        assertEquals(1, fixture.transport.calls.count { it == "handoff" })
+        assertEquals(0, fixture.radio.sends)
+        assertEquals(listOf<List<ReceiptPart>?>(null), fixture.transport.settled)
+        assertNull(fixture.journal.load().job)
+        assertEquals("unknown", fixture.journal.load().lastResult)
+    }
+
+    @Test
+    fun `missing radio permission claims nothing and the same job recovers when permission returns`() = runBlocking {
+        val fixture = Fixture()
+        fixture.queue()
+        fixture.radio.canSend = false
+        fixture.engine().sync()
+        assertEquals(emptyList<String>(), fixture.transport.calls)
+        assertEquals(0, fixture.radio.sends)
+        assertEquals("permission", fixture.journal.load().lastResult)
+        assertNull(fixture.journal.load().job)
+
+        fixture.radio.canSend = true
+        fixture.engine().sync()
+        assertEquals(listOf("pending", "reserve", "read", "ack", "claim", "handoff", "settle"),
+            fixture.transport.calls.take(7))
+        assertEquals(1, fixture.radio.sends)
+    }
+
+    @Test
+    fun `an adopted but unclaimed job crosses expiry without submitting and asks for fresh approval`() = runBlocking {
+        val fixture = Fixture()
+        fixture.queue()
+        fixture.transport.claimAnswer = OutboundAnswer.Refused("refused", "Not claimable yet.")
+        fixture.engine().sync()
+        assertEquals(OutboundStage.ADOPTED, fixture.journal.load().job?.stage)
+        assertEquals(0, fixture.radio.sends)
+
+        fixture.now = Instant.parse("2026-12-23T10:16:00Z").toEpochMilli()
+        fixture.transport.dispositionAnswer = OutboundAnswer.Ok("retire")
+        fixture.engine().sync()
+        assertEquals(0, fixture.transport.calls.count { it == "handoff" })
+        assertEquals(0, fixture.radio.sends)
+        assertNull(fixture.journal.load().job)
+        assertEquals("expired", fixture.journal.load().lastResult)
+        assertEquals(true, fixture.journal.load().freshApprovalNeeded)
     }
 
     @Test

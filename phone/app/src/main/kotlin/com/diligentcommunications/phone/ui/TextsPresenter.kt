@@ -257,6 +257,7 @@ object TextsPresenter {
             }
         }
         if (outbound.receipt != null) return "Waiting for Diligent to confirm"
+        if (outbound.freshApprovalNeeded) return "Expired: confirm the text again in Diligent"
         return when (outbound.lastResult) {
             null, "idle" -> "Nothing to send"
             "sent" -> "Sent"

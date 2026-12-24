@@ -5437,3 +5437,44 @@ test('a queued ordinary text and a named approval can be cancelled while unclaim
   assert.equal(pdfOnly.sent()[0].text, '');
   assert.ok(pdfOnly.sent()[0].attachments);
 });
+
+test('starting a new message clears the sent draft attachments and preserves other drafts', async () => {
+  const r = rig();
+  r.source(async (scope) => eligible(scope, [recipient]));
+  const firstBytes = new TextEncoder().encode('%PDF-1.4\nfirst\n%%EOF\n');
+  const threadBytes = new TextEncoder().encode('%PDF-1.4\nthread\n%%EOF\n');
+  const otherThread = { key: 'another verified conversation', origin: conversation, sourceLine: recipient.line };
+  const elsewhere = await r.open('Bubbles', otherThread);
+  await elsewhere.type('Other thread draft.');
+  await elsewhere.host.querySelector('input[type="file"]')!.fire('change', {
+    target: { files: [new File([threadBytes], 'thread.pdf', { type: 'application/pdf' })] },
+  });
+  assert.match(elsewhere.host.textContent, /thread\.pdf/);
+  elsewhere.leave();
+
+  const screen = await r.open('Rows');
+  await screen.type('First attached text.');
+  await screen.host.querySelector('input[type="file"]')!.fire('change', {
+    target: { files: [new File([firstBytes], 'first.pdf', { type: 'application/pdf' })] },
+  });
+  assert.match(screen.host.textContent, /first\.pdf/);
+  assert.match(screen.host.textContent, /Quinn Moss · \+12025550101/);
+  await screen.press('Review text');
+  await screen.press('Send');
+  r.state('sent');
+  await screen.press('Check status');
+  await screen.press('Write another text');
+
+  assert.equal(screen.input().value, '');
+  assert.equal(screen.host.textContent.includes('first.pdf'), false);
+  const attachments = (r.current(textScope) as unknown as {
+    attachments?: Record<string, unknown[]>;
+  }).attachments ?? {};
+  const consumedSlot = JSON.stringify([recipient.party, recipient.to, recipient.line]);
+  assert.equal(attachments[consumedSlot], undefined);
+
+  screen.leave();
+  const reopenedThread = await r.open('Bubbles', otherThread);
+  assert.equal(reopenedThread.input().value, 'Other thread draft.');
+  assert.match(reopenedThread.host.textContent, /thread\.pdf/);
+});

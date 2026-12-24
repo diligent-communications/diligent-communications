@@ -1,5 +1,5 @@
 import type { Operation, Outcome, Work, Write } from '../../../contracts/operation.ts';
-import { areSmsFiles, SMS_MAX_ATTACHMENTS_TEXT, SMS_MAX_TEXT_BYTES } from '../../../contracts/sms-send.ts';
+import { areSmsFiles, isSmsText, SMS_MAX_ATTACHMENTS_TEXT, SMS_MAX_TEXT_BYTES, smsFileDigestMatches } from '../../../contracts/sms-send.ts';
 import type { SmsFile } from '../../../contracts/sms-send.ts';
 import { isRecord } from '../../../contracts/record-fields.ts';
 import { isId } from '../../../contracts/who.ts';
@@ -153,8 +153,15 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const text = typeof input.text === 'string' ? input.text : '';
       const files = filesOf(input.attachments);
       if (files === null) return says('attachments_refused');
+      for (const file of files) {
+        if (!await smsFileDigestMatches(file)) return says('attachments_refused');
+      }
       if (new TextEncoder().encode(text).length > SMS_MAX_TEXT_BYTES) return says('too_long');
-      if (text === '' && files.length === 0) return says('missing');
+      if (!(files.length > 0 ? text === '' || isSmsText(text) : isSmsText(text))) return says('missing');
+      const at = now.toISOString();
+      const [active] = await store.rows<{ count: number }>(
+        'SELECT COUNT(*) AS count FROM effects_text_actions WHERE decision IS NULL AND expires_at > ?', at);
+      if ((active?.count ?? 0) >= TEXT_ACTION_LIMIT) return says('too_many');
       const previewInput: Record<string, unknown> = { origin: input.origin };
       for (const field of ['line', 'thread', 'message', 'matter', 'call'] as const) {
         if (input[field] !== undefined) previewInput[field] = input[field];
@@ -167,9 +174,10 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const choices = Array.isArray(preview.choices) ? preview.choices.filter(isRecord) : [];
       const line = typeof input.line === 'string' ? input.line : undefined;
       const to = typeof input.to === 'string' ? input.to : undefined;
-      const chosen = choices.find((choice) => (line === undefined || choice.line === line) && (to === undefined || choice.to === to));
-      if (chosen === undefined) return says('no_line');
-      if (line === undefined && to === undefined && choices.length > 1) return says('group');
+      const possible = choices.filter((choice) => (line === undefined || choice.line === line) && (to === undefined || choice.to === to));
+      if (possible.length === 0) return says('no_line');
+      if (possible.length > 1) return says('group');
+      const chosen = possible[0];
       if (typeof preview.key !== 'string' || typeof preview.sourceLine !== 'string' ||
           !isId(chosen.line) || !isId(chosen.phone) || !isId(chosen.sender_binding) ||
           typeof chosen.to !== 'string' || !isId(chosen.revision) || !isRecord(preview.origin) ||
@@ -202,13 +210,12 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const payloadJson = JSON.stringify(payload);
       const digest = await sha256(payloadJson);
       const id = crypto.randomUUID();
-      const at = now.toISOString();
       const expiresAt = new Date(now.getTime() + TEXT_ACTION_WAITING_MS).toISOString();
       const madeBy = caller.kind === 'agent' ? caller.id : 'you';
       const madeByName = caller.kind === 'agent' ? caller.name : 'you';
       return says('prepared', { action: id, digest }, [
-        { sql: 'DELETE FROM effects_text_actions WHERE expires_at <= ?', values: [at] },
-        stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM effects_text_actions) < ?', [TEXT_ACTION_LIMIT]),
+        { sql: 'DELETE FROM effects_text_actions WHERE decision IS NULL AND expires_at <= ?', values: [at] },
+        stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM effects_text_actions WHERE decision IS NULL AND expires_at > ?) < ?', [at, TEXT_ACTION_LIMIT]),
         { sql: `INSERT INTO effects_text_actions (id, made_by, made_by_name, payload, digest, made_at, expires_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)`, values: [id, madeBy, madeByName, payloadJson, digest, at, expiresAt] },
       ]);

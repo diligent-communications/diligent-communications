@@ -1,5 +1,6 @@
 import { checkInput } from '../../../contracts/operation.ts';
 import type { Call, Operation, Work, Write } from '../../../contracts/operation.ts';
+import { BODY_LIMIT } from './body.ts';
 import { isRecord } from '../../../contracts/record-fields.ts';
 import { isId } from '../../../contracts/who.ts';
 import { smsOutbox, smsSendOperation } from '../../effects/src/sms.ts';
@@ -11,7 +12,9 @@ import type { Store } from '../../store/src/store.ts';
 
 export const LOCAL_SMS_INSPECT = 'local_sms_inspect';
 export const LOCAL_SMS_REPLACE = 'local_sms_replace';
-const proofInput = { proof: { kind: 'text', required: true, max: 16_384, meaning: 'The exact local editor record as JSON.' } } as const;
+// The local editor record can carry one full set of approved PDFs, so it may
+// be as large as the Host's request body limit allows.
+const proofInput = { proof: { kind: 'text', required: true, max: BODY_LIMIT, meaning: 'The exact local editor record as JSON.' } } as const;
 const inspectOperation = {
   name: LOCAL_SMS_INSPECT, part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
   meaning: 'Verify the local simulated approval or read its exact replacement receipt.',
@@ -72,9 +75,18 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     return { writes, choices: answer.choices };
   }
 
+  function approvalIdentityOf(value: unknown): { intent: string; request_id: string } | null {
+    return isRecord(value) && Object.keys(value).length === 2 &&
+      typeof value.intent === 'string' && typeof value.request_id === 'string'
+      ? { intent: value.intent, request_id: value.request_id } : null;
+  }
+
   async function attest(call: Call, scope: Mount, approval: unknown, observed?: unknown, purpose: 'status' | 'route' | 'historical-route' = 'status',
     live?: NonNullable<Awaited<ReturnType<typeof liveSource>>>) {
-    const inspected = await outbox.inspectApproval(call, approval, scope.original, live?.writes ?? [], purpose, observed);
+    const identity = approvalIdentityOf(approval);
+    const inspected = identity === null
+      ? await outbox.inspectApproval(call, approval, scope.original, live?.writes ?? [], purpose, observed)
+      : await outbox.inspectStoredApproval(call, identity, scope.original, live?.writes ?? [], purpose, observed);
     const leaf = inspected.answer.target;
     if (inspected.answer.result !== 'verified' || !isRecord(leaf)) return inspected;
     const exact = same(scope.target, leaf);
@@ -94,8 +106,9 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     const envelope = checkInput(replaceOperation, proof.request);
     if (!envelope.ok) return { answer: refusal('invalid_input') };
     const evidence = parseProof(envelope.input.proof);
-    if (!evidence || evidence.session !== session || !isRecord(evidence.input) ||
-        evidence.input.request_id !== envelope.input.request_id || !same(evidence.input, proof.approval)) {
+    const expected = proof.approval ?? evidence?.input;
+    if (!evidence || evidence.session !== session || !isRecord(evidence.input) || !isRecord(expected) ||
+        evidence.input.request_id !== envelope.input.request_id || !same(evidence.input, expected)) {
       return { answer: refusal('not_allowed') };
     }
     if (!mountOf(evidence.scope)) return { answer: refusal('not_allowed') };

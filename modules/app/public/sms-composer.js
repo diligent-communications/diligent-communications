@@ -1803,9 +1803,14 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const previous = (current.completed ?? []).filter(({ approval }) => keyOf(approval) !== keyOf(accepted));
       const next = { ...current, active: null, completed: [...previous, { approval: accepted, terminal: status }] };
       // A successor read does not reveal its words. Only clear the exact
-      // consumed local draft when this editor can identify its own send.
-      return terminal === accepted.input.intent && sameDraft(draft, consumedDraft(accepted))
-        ? withDraft(next, slot, { version: crypto.randomUUID(), text: '', conflicts: draft.conflicts }) : next;
+      // consumed local draft and its files when this editor can identify its
+      // own send. Other drafts and threads keep their files untouched.
+      if (terminal !== accepted.input.intent || !sameDraft(draft, consumedDraft(accepted))) return next;
+      return withFiles(
+        withDraft(next, slot, { version: crypto.randomUUID(), text: '', conflicts: draft.conflicts }),
+        slot,
+        [],
+      );
     });
     if (!live()) return;
     if (!finalized) {

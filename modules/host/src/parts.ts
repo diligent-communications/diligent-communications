@@ -20,7 +20,7 @@ import { preparedWork } from '../../effects/src/prepared.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
 import { smsOutbox, smsWork } from '../../effects/src/sms.ts';
-import { smsDeviceWork } from '../../effects/src/sms-device.ts';
+import { smsDeviceKeptChecks, smsDeviceWork } from '../../effects/src/sms-device.ts';
 import { textActionWork } from '../../effects/src/text-actions.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
@@ -75,7 +75,10 @@ export type CalendarFor = (connections: Connections) => CalendarConnection;
 export const noCalendarFor: CalendarFor = () => noCalendarYet;
 
 export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
-  return { text_add: textIntake(store).keptCheck, ...callKeptChecks(store), ...briefKeptChecks(store) };
+  return {
+    text_add: textIntake(store).keptCheck, ...smsDeviceKeptChecks(),
+    ...callKeptChecks(store), ...briefKeptChecks(store),
+  };
 }
 
 // The work of every listed operation, with access's own as given. `reader`

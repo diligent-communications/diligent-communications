@@ -16,6 +16,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 
 /**
@@ -63,54 +64,57 @@ class OkHttpOutboundTransport(
         call(origin, token, OutboundOperations.ACK, JsonCodec.obj(
             "intent" to JsonValue.Str(job.intent), "attempt" to JsonValue.Str(job.attempt),
             "digest" to JsonValue.Str(job.acknowledgement()),
-        )) { answer -> kept(answer, "pickup") }
+        )) { answer -> OutboundAnswer.Ok(JsonCodec.encode(answer)) }
 
     override suspend fun claim(origin: InstallOrigin, token: String, intent: String, attempt: String): OutboundAnswer<String> =
         call(origin, token, OutboundOperations.CLAIM,
             JsonCodec.obj("intent" to JsonValue.Str(intent), "attempt" to JsonValue.Str(attempt))) { answer ->
-            kept(answer, "journal")
+            OutboundAnswer.Ok(JsonCodec.encode(answer))
         }
 
     override suspend fun handoff(origin: InstallOrigin, token: String, intent: String, attempt: String): OutboundAnswer<String> =
         call(origin, token, OutboundOperations.HANDOFF,
             JsonCodec.obj("intent" to JsonValue.Str(intent), "attempt" to JsonValue.Str(attempt))) { answer ->
-            kept(answer, "pickup")
+            OutboundAnswer.Ok(JsonCodec.encode(answer))
         }
 
     override suspend fun settle(origin: InstallOrigin, token: String, intent: String, attempt: String, phone: String,
         line: String, parts: List<ReceiptPart>?): OutboundAnswer<String> {
         val evidence = parts?.let { list ->
-            JsonCodec.obj(
-                "line" to JsonValue.Str(line), "phone" to JsonValue.Str(phone),
+            JsonCodec.encode(JsonCodec.obj(
+                "intent" to JsonValue.Str(intent), "line" to JsonValue.Str(line),
+                "attempt" to JsonValue.Str(attempt), "phone" to JsonValue.Str(phone),
                 "parts" to JsonValue.Arr(list.map { part ->
                     JsonCodec.obj("index" to JsonValue.Num(part.index.toString()), "send" to JsonValue.Str(part.send),
                         "delivery" to JsonValue.Bool(part.delivery))
                 }),
-            )
+            ))
         }
         return call(origin, token, OutboundOperations.SETTLE, JsonCodec.obj(
-            "intent" to JsonValue.Str(intent), "attempt" to JsonValue.Str(attempt), "evidence" to evidence,
-        )) { answer -> kept(answer, "status") }
+            "intent" to JsonValue.Str(intent), "attempt" to JsonValue.Str(attempt),
+            "evidence" to evidence?.let { JsonValue.Str(it) },
+        )) { answer -> OutboundAnswer.Ok(JsonCodec.encode(answer)) }
     }
 
     override suspend fun disposition(origin: InstallOrigin, token: String, intent: String, attempt: String): OutboundAnswer<String> =
         call(origin, token, OutboundOperations.DISPOSITION,
             JsonCodec.obj("intent" to JsonValue.Str(intent), "attempt" to JsonValue.Str(attempt))) { answer ->
-            when (val value = answer.stringOrNull("disposition")) {
-                "keep", "retire" -> OutboundAnswer.Ok(value)
+            when (answer.stringOrNull("result")) {
+                "kept" -> OutboundAnswer.Ok("keep")
+                "retired" -> OutboundAnswer.Ok("retire")
                 else -> OutboundAnswer.Unknown
             }
         }
 
-    // The install's answer, kept whole as the phone's proof of what it said.
-    private fun kept(answer: JsonValue.Obj, field: String): OutboundAnswer<String> {
-        val value = answer.fields[field] as? JsonValue.Obj ?: return OutboundAnswer.Unknown
-        return OutboundAnswer.Ok(JsonCodec.encode(value))
-    }
-
     private suspend fun <T> call(origin: InstallOrigin, token: String, operation: String, body: JsonValue.Obj,
         read: (JsonValue.Obj) -> OutboundAnswer<T>): OutboundAnswer<T> {
-        val bodyBytes = JsonCodec.encode(body).toByteArray(Charsets.UTF_8)
+        val fields = LinkedHashMap(body.fields)
+        if (operation in REQUEST_ID_OPERATIONS) {
+            val intent = (fields["intent"] as? JsonValue.Str)?.value ?: return OutboundAnswer.Unknown
+            val attempt = (fields["attempt"] as? JsonValue.Str)?.value ?: return OutboundAnswer.Unknown
+            fields["request_id"] = JsonValue.Str(requestIdFor(operation, intent, attempt))
+        }
+        val bodyBytes = JsonCodec.encode(JsonValue.Obj(fields)).toByteArray(Charsets.UTF_8)
         if (bodyBytes.size > MAX_BODY_BYTES) return OutboundAnswer.Unknown
         val request = Request.Builder()
             .url(origin.operationUrl(operation))
@@ -131,7 +135,7 @@ class OkHttpOutboundTransport(
                         return OutboundAnswer.Unknown
                     }
                     val result = answer.stringOrNull("result") ?: return OutboundAnswer.Unknown
-                    if (result == "ok") read(answer)
+                    if (result in acceptedResults(operation)) read(answer)
                     else OutboundAnswer.Refused(result, answer.stringOrNull("description") ?: "")
                 }
             }
@@ -200,5 +204,35 @@ class OkHttpOutboundTransport(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_BODY_BYTES = 65_536
         private const val MAX_RESPONSE_BYTES = 262_144
+
+        // Each mutation of one attempt carries one stable request identity, so a
+        // retry after a lost answer is the kept answer of the same request.
+        private val REQUEST_ID_OPERATIONS = setOf(
+            OutboundOperations.RESERVE,
+            OutboundOperations.ACK,
+            OutboundOperations.CLAIM,
+            OutboundOperations.HANDOFF,
+            OutboundOperations.SETTLE,
+        )
+
+        private fun acceptedResults(operation: String): Set<String> = when (operation) {
+            OutboundOperations.PENDING -> setOf("listed")
+            OutboundOperations.RESERVE -> setOf("reserved")
+            OutboundOperations.READ -> setOf("read")
+            OutboundOperations.ACK -> setOf("adopted")
+            OutboundOperations.CLAIM -> setOf("claimed")
+            OutboundOperations.HANDOFF -> setOf("handed_off")
+            OutboundOperations.SETTLE -> setOf("settled")
+            OutboundOperations.DISPOSITION -> setOf("kept", "retired")
+            else -> emptySet()
+        }
+
+        private fun requestIdFor(operation: String, intent: String, attempt: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(
+                "diligent-android-outbound-v1\u0000$operation\u0000$intent\u0000$attempt".toByteArray(Charsets.UTF_8),
+            )
+            val hex = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+            return "android-$hex"
+        }
     }
 }

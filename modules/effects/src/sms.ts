@@ -750,7 +750,9 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     if (!enabled || call.caller.kind !== 'you' || kept.result !== 'accepted') return 'ok';
     const checkedInput = checkInput(SEND, call.input);
     if (!checkedInput.ok) return 'ok';
-    const intent = selectedInput(checkedInput.input);
+    const attachments = attachmentsOf(checkedInput.input.attachments);
+    if (attachments === null) return 'ok';
+    const intent = selectedInput(checkedInput.input, attachments);
     if (!intent) return 'ok';
     const s = await snapshot(intent.id);
     if (!s) return 'ok';
@@ -1153,33 +1155,24 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
   // Inspection proves the saved approval and current sender access. Live
   // source guards, when needed for navigation or a new approval, are supplied
   // by the caller independently of the historical destination revision.
-  async function inspectApproval(call: Call, approval: unknown, mount: SmsOriginalBinding, guards: readonly Write[],
-    purpose: 'status' | 'route' | 'historical-route', observed?: unknown): Promise<Outcome> {
-    const checkedInput = checkInput(SEND, approval);
-    if (!enabled || call.caller.kind !== 'you' || !checkedInput.ok) return { answer: answer('unavailable') };
-    const input = checkedInput.input;
-    const attachments = attachmentsOf(input.attachments);
-    const intent = attachments === null ? null : selectedInput(input, attachments);
-    if (!intent || input.confirm !== true || input.retry_of !== undefined || input.attempt !== undefined) {
-      return { answer: answer('unavailable') };
-    }
+  async function inspectSnapshot(call: Call, intentId: string, s: Snapshot | null, requestId: string, replaces: string | null,
+    mount: SmsOriginalBinding, guards: readonly Write[], purpose: 'status' | 'route' | 'historical-route',
+    observed: unknown, fingerprintIntent: SmsIntent | null): Promise<Outcome> {
     const historical = purpose === 'historical-route';
-    if (!historical) {
-      const refreshed = await work.text_send_status!({ ...call, input: { intent: intent.id } });
-      if (refreshed.answer.result !== 'found') return { answer: answer('unavailable') };
-    }
-    const s = await snapshot(intent.id, intent.id);
     const admitted = s?.requestedAttempt;
     const savedLink = stillTrue(`SELECT 1 WHERE
       (SELECT predecessor FROM effects_sms_replacements WHERE intent = ?) IS ?`,
-      [intent.id, typeof input.replaces === 'string' ? input.replaces : null]);
+      [intentId, replaces]);
     const [replacement] = await store.rows<{ predecessor: string }>(
-      'SELECT predecessor FROM effects_sms_replacements WHERE intent = ?', intent.id);
+      'SELECT predecessor FROM effects_sms_replacements WHERE intent = ?', intentId);
     if (s?.original && (s.original.key !== mount.key || s.original.line !== mount.line)) return { answer: answer('not_allowed') };
-    if (!s || !admitted || admitted.request_id !== input.request_id || admitted.predecessor !== '' ||
-        (replacement?.predecessor ?? null) !== (input.replaces ?? null) ||
+    if (!s || !admitted || admitted.request_id !== requestId || admitted.predecessor !== '' ||
+        (replacement?.predecessor ?? null) !== replaces ||
         (!historical && s.replacedBy !== null) || s.original?.key !== mount.key || s.original.line !== mount.line ||
-        await matchOf('approval', [s.row.salt, intent], s.row.fingerprint) !== s.row.fingerprint) return { answer: answer('changed_since') };
+        (fingerprintIntent !== null &&
+          await matchOf('approval', [s.row.salt, fingerprintIntent], s.row.fingerprint) !== s.row.fingerprint)) {
+      return { answer: answer('changed_since') };
+    }
     const original = s.selection.origin;
     const target = original.kind === 'conversation' ? { ...original, line: mount.line } : original;
     if (historical) {
@@ -1189,7 +1182,7 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
         answer: { result: 'verified', description: 'The saved approval and original were verified.', target },
         writes: [...guards, ...sender.value, attemptGuard(admitted), savedLink],
         finalCheck: stillTrue('SELECT 1 FROM effects_sms_outbox WHERE intent = ? AND selection = ? AND fingerprint = ?',
-          [intent.id, s.row.selection, s.row.fingerprint]),
+          [intentId, s.row.selection, s.row.fingerprint]),
       };
     }
     const projection = statusAnswer(s);
@@ -1215,13 +1208,60 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
       WHERE selection = ? AND status = ? AND stop IS ? AND cutoff_closed IS ? AND approval_closure IS ?
         AND blocking_intent IS ? AND CASE WHEN blocking_intent IS NULL THEN 0 ELSE COALESCE(handed_off, 0) END = ?
         AND replaced_by IS NULL AND retry IS ?`,
-    [intent.id, intent.id, s.row.selection, s.row.status, s.row.stop, s.row.cutoff_closed, s.row.approval_closure,
+    [intentId, intentId, s.row.selection, s.row.status, s.row.stop, s.row.cutoff_closed, s.row.approval_closure,
       s.hold?.intent ?? null, s.hold?.handed_off ? 1 : 0, s.retry === null ? null : encode(s.retry)]);
     return {
       answer: { result: 'verified', description: 'The local approval was verified at the host.', snapshot: projection, target },
       writes: [...guards, ...sender.value, ...timeGuards, attemptGuard(admitted), savedLink],
       finalCheck: stillCurrent,
     };
+  }
+
+  async function inspectApproval(call: Call, approval: unknown, mount: SmsOriginalBinding, guards: readonly Write[],
+    purpose: 'status' | 'route' | 'historical-route', observed?: unknown): Promise<Outcome> {
+    const checkedInput = checkInput(SEND, approval);
+    if (!enabled || call.caller.kind !== 'you' || !checkedInput.ok) return { answer: answer('unavailable') };
+    const input = checkedInput.input;
+    const attachments = attachmentsOf(input.attachments);
+    const intent = attachments === null ? null : selectedInput(input, attachments);
+    if (!intent || input.confirm !== true || input.retry_of !== undefined || input.attempt !== undefined) {
+      return { answer: answer('unavailable') };
+    }
+    const historical = purpose === 'historical-route';
+    if (!historical) {
+      const refreshed = await work.text_send_status!({ ...call, input: { intent: intent.id } });
+      if (refreshed.answer.result !== 'found') return { answer: answer('unavailable') };
+    }
+    const s = await snapshot(intent.id, intent.id);
+    return inspectSnapshot(call, intent.id, s, String(input.request_id),
+      typeof input.replaces === 'string' ? input.replaces : null, mount, guards, purpose, observed, intent);
+  }
+
+  // The previous approval can be named by its existing durable identity
+  // instead of resending its PDF bytes. The attempt row proves that identity,
+  // and the live snapshot proves its current status and freshness.
+  async function inspectStoredApproval(call: Call, identity: unknown, mount: SmsOriginalBinding, guards: readonly Write[],
+    purpose: 'status' | 'route' | 'historical-route', observed?: unknown): Promise<Outcome> {
+    if (!enabled || call.caller.kind !== 'you' || !isRecord(identity) ||
+        Object.keys(identity).length !== 2 || typeof identity.intent !== 'string' ||
+        typeof identity.request_id !== 'string' || !isId(identity.intent) ||
+        !/^[A-Za-z0-9._:-]{8,100}$/.test(identity.request_id)) {
+      return { answer: answer('unavailable') };
+    }
+    const historical = purpose === 'historical-route';
+    if (!historical) {
+      const refreshed = await work.text_send_status!({ ...call, input: { intent: identity.intent } });
+      if (refreshed.answer.result !== 'found') return { answer: answer('unavailable') };
+    }
+    const [attempt] = await store.rows<{ attempt: string }>(
+      "SELECT attempt FROM effects_sms_attempts WHERE intent = ? AND request_id = ? AND predecessor = ''",
+      identity.intent, identity.request_id);
+    if (attempt === undefined) return { answer: answer('changed_since') };
+    const s = await snapshot(identity.intent, attempt.attempt);
+    const [replacement] = await store.rows<{ predecessor: string }>(
+      'SELECT predecessor FROM effects_sms_replacements WHERE intent = ?', identity.intent);
+    return inspectSnapshot(call, identity.intent, s, identity.request_id, replacement?.predecessor ?? null,
+      mount, guards, purpose, observed, null);
   }
 
   function fromDecision(s: Snapshot, a: AttemptRow) {
@@ -1804,19 +1844,49 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
     const terminal = status.state === 'stopped' || status.state === 'expired' || status.state === 'confirmation_needed' ||
       status.state === 'cancelled' || s.hold !== null ||
       (status.pickup?.attempt === a.attempt && (status.state === 'not_sent' || status.state === 'sent' || status.state === 'delivered'));
-    if (terminal || a.retired_version !== null ||
+    let adoptedUnclaimedExpired = false;
+    if (a.pickup !== null && a.journal !== null &&
+        (s.row.cutoff_closed !== null || s.row.approval_closure !== null)) {
+      try {
+        adoptedUnclaimedExpired = read<SmsSubmissionJournal>(a.journal).state === 'open';
+      } catch {
+        adoptedUnclaimedExpired = false;
+      }
+    }
+    if (terminal || a.retired_version !== null || adoptedUnclaimedExpired ||
         (a.pickup === null && (s.row.cutoff_closed !== null || (a.job === null && a.payload === null)))) return 'retire';
     return a.pickup === null ? null : 'keep';
   }
 
   async function phoneDisposition(id: string, key: string, phone: string): Promise<Result<'keep' | 'retire'>> {
     if (!enabled) return no('unavailable');
-    const s = await snapshot(id, key);
+    let s = await snapshot(id, key);
     if (!s) return no('not_found');
-    const a = s.requestedAttempt;
+    let a = s.requestedAttempt;
     if (!a || s.fence.phone !== phone) return no('refused');
     const closure = observeSnapshotCutoff(s, await verifiedContinuity());
     if (closure !== undefined && await closeExpiredIfObserved(s, closure) === 'clash') return no('changed_since');
+    // An adopted attempt that was never claimed must not keep the phone's
+    // saved copy or the approval alive after its pickup window. Close the
+    // open journal as unsubmitted and let the phone retire its copy.
+    const afterObserve = await snapshot(id, key);
+    if (afterObserve !== null) {
+      s = afterObserve;
+      a = s.requestedAttempt ?? a;
+    }
+    if (a.journal !== null && (closure !== undefined || s.row.cutoff_closed !== null) &&
+        (s.status.state === 'sending' || s.status.state === 'unknown')) {
+      let open = false;
+      try {
+        open = read<SmsSubmissionJournal>(a.journal).state === 'open';
+      } catch {
+        open = false;
+      }
+      if (open) {
+        const closed = await settleAttempt(s, a, { kind: 'close_unsubmitted' }, now());
+        if (closed.result === 'ok') return ok('retire');
+      }
+    }
     const saved = savedPhoneFate(s, a);
     if (saved !== null) return ok(saved);
     let withheld: Problem = 'changed_since';
@@ -2233,7 +2303,8 @@ export function smsOutbox(store: Store, simulation?: SmsSimulation) {
   const onKeptReplay = { text_send: keptReplay } as const;
 
   return {
-    work, onKeptReplay, keptFingerprint, inspectApproval: track(inspectApproval), sendReplacement: track(send),
+    work, onKeptReplay, keptFingerprint, inspectApproval: track(inspectApproval),
+    inspectStoredApproval: track(inspectStoredApproval), sendReplacement: track(send),
     pending: track(pending), reserve: track(reserve), verifyActiveReservation: track(verifyActiveReservation),
     verifyReservation: track(verifyReservation), adopt: track(adopt), claim: track(claim), settle: track(settle),
     handoff: track(beginSubmission), activeJob: track(activeJob),

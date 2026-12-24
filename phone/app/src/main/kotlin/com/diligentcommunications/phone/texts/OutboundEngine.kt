@@ -38,6 +38,7 @@ class OutboundEngine(
     private val radio: OutboundRadio,
     private val clock: () -> Long = System::currentTimeMillis,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val allowLoopbackHttp: Boolean = false,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val runLock = Mutex()
@@ -83,7 +84,15 @@ class OutboundEngine(
     private suspend fun runOnce() {
         val pairing = pairingStore.load() as? LoadedPairing.Paired ?: return note("not_paired")
         if (TextCaptureEngine.textsDoor(pairing.state) != null) return note("held")
-        val origin = InstallOrigin.parse(pairing.state.installOrigin).getOrElse { return note("invalid_origin") }
+        // Permission is checked before any work is claimed or handed off, so a
+        // missing grant leaves the install's job waiting and recoverable. An
+        // already-handed-off attempt can still report its receipt.
+        val currentJournal = journal.load()
+        val needsRadio = currentJournal.receipt == null &&
+            (currentJournal.job == null || currentJournal.job.stage != OutboundStage.CLAIMED || !currentJournal.job.handoffSaved)
+        if (needsRadio && !radio.canSendText()) return note("permission")
+        val origin = InstallOrigin.parse(pairing.state.installOrigin, allowLoopbackHttp = allowLoopbackHttp)
+            .getOrElse { return note("invalid_origin") }
         val token = pairing.token
 
         // One step at a time, until a step needs a later answer or nothing is left.
@@ -172,6 +181,10 @@ class OutboundEngine(
     /** True when the attempt is settled. */
     private suspend fun submit(origin: InstallOrigin, token: String, job: OutboundJob, saved: SavedJob): Boolean {
         if (!saved.handoffSaved) {
+            if (!radio.canSendText()) {
+                note("permission")
+                return false
+            }
             // The durable mark goes first: a restart after this line never hands off again.
             save { it.copy(job = saved.copy(handoffSaved = true)) }
             when (val answer = transport.handoff(origin, token, job.intent, job.attempt)) {
@@ -266,7 +279,6 @@ class OutboundEngine(
             is OutboundAnswer.Ok -> {
                 val next = answer.value.firstOrNull()
                 if (next == null) {
-                    note("idle")
                     false
                 } else {
                     reserve(origin, token, next, pairing)

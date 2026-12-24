@@ -1,9 +1,10 @@
 import { DOOR_OFF } from '../../../contracts/operation.ts';
-import type { Operation, Work } from '../../../contracts/operation.ts';
+import type { KeptAnswerCheck, Operation, Work } from '../../../contracts/operation.ts';
 import { SMS_MAX_PARTS } from '../../../contracts/sms-send.ts';
 import type { SmsReservedJob } from '../../../contracts/sms-send.ts';
 import { isId } from '../../../contracts/who.ts';
 import type { Caller } from '../../../contracts/who.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { smsOutbox } from './sms.ts';
 
 type SmsOutbox = ReturnType<typeof smsOutbox>;
@@ -151,6 +152,21 @@ export const smsDeviceOperations: readonly Operation[] = [
   textSendPendingOperation, textSendReserveOperation, textSendReadOperation, textSendAckOperation,
   textSendClaimOperation, textSendHandoffOperation, textSendSettleOperation, textSendDispositionOperation,
 ];
+
+// A kept handoff answer is a receipt of the one irreversible handoff, not
+// another authorization. A repeat with the same request ID is explicitly
+// refused; the install's status and attempt status remain readable.
+export function smsDeviceKeptChecks(): Readonly<Record<string, KeptAnswerCheck>> {
+  return {
+    text_send_handoff: async () => ({
+      guard: stillTrue('SELECT 1', []),
+      refusal: {
+        result: 'refused',
+        description: 'The one carrier handoff was already recorded. This reply is its kept receipt, not a new handoff.',
+      },
+    }),
+  };
+}
 
 function answer(operation: Operation, result: string, extra: Record<string, unknown> = {}) {
   const description = (operation.results as Record<string, string>)[result] ?? 'The install answered.';
