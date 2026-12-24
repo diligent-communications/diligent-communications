@@ -115,6 +115,7 @@ export function partsWork(
     ...briefWork(store, {
       projectHistory: projectLinkHistoryOf(store, projectEnds(store)),
       sentReplyReceipt: (original) => sentReplyReceipt(store, original),
+      agentRegistered: (agent) => access.agentRegistered(agent),
     }),
     ...linksWork(store),
     ...peopleWork(store),

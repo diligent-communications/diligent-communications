@@ -310,3 +310,145 @@ test('a saved answer is not given again once the authority is taken away', async
   assert.deepEqual((await actor.call(setup.door, 'matter_set_state', change)).answer, made);
   assert.deepEqual(await detail(setup, target), after);
 });
+
+test('a granted agent\'s stale edit and state change answer changed_since with the current matter, and a kept replay repeats it', async () => {
+  const setup = await setUp();
+  const [actor] = await actAgents(setup, ['Fixture actor']);
+  assert.ok(actor);
+  assert.equal((await allow(setup, actor.id, true, 0)).result, 'saved');
+  const target = setup.brief.matters.water!;
+  const before = await detail(setup, target);
+  assert.equal((await setup.door.run(you, 'matter_edit', { matter: target, version: before.matter.version, title: 'Owner moved it first', request_id: id() })).answer.result, 'changed');
+  const current = await detail(setup, target);
+  assert.equal(current.matter.version, before.matter.version + 1);
+
+  const staleEdit = { matter: target, version: before.matter.version, title: 'Stale title', request_id: id() };
+  const edit = (await actor.call(setup.door, 'matter_edit', staleEdit)).answer;
+  assert.equal(edit.result, 'changed_since');
+  assert.deepEqual(edit.matter, current.matter);
+  assert.deepEqual((await actor.call(setup.door, 'matter_edit', staleEdit)).answer, edit);
+
+  const staleState = { matter: target, to: 'dismissed', version: before.matter.version, request_id: id() };
+  const state = (await actor.call(setup.door, 'matter_set_state', staleState)).answer;
+  assert.equal(state.result, 'changed_since');
+  assert.deepEqual(state.matter, current.matter);
+  assert.deepEqual((await actor.call(setup.door, 'matter_set_state', staleState)).answer, state);
+  assert.deepEqual(await detail(setup, target), current);
+
+  // The owner's stale reads keep their ordinary answers.
+  assert.equal((await setup.door.run(you, 'matter_edit', { matter: target, version: before.matter.version, title: 'Owner stale', request_id: id() })).answer.result, 'changed_since');
+  assert.equal((await setup.door.run(you, 'matter_set_state', { matter: target, to: 'dismissed', version: before.matter.version, request_id: id() })).answer.result, 'changed_since');
+
+  // One line under the agent for each stale answer, on the matter.
+  const activity = (await setup.door.run(you, 'activity_list', { limit: 100 })).answer as Answer & { entries: { operation: string; who: string; on: string | null; result: string }[] };
+  assert.deepEqual(
+    activity.entries.filter(({ who }) => who === `agent:${actor.id}`).map(({ operation, on, result }) => ({ operation, on, result })),
+    [
+      { operation: 'matter_set_state', on: `matter:${target}`, result: 'changed_since' },
+      { operation: 'matter_edit', on: `matter:${target}`, result: 'changed_since' },
+    ],
+  );
+});
+
+test('authority taken away while a stale edit or state change is in flight stops it', async () => {
+  const setup = await setUp();
+  const [actor] = await actAgents(setup, ['Fixture actor']);
+  assert.ok(actor);
+  assert.equal((await allow(setup, actor.id, true, 0)).result, 'saved');
+  const target = setup.brief.matters.water!;
+  const before = await detail(setup, target);
+  assert.equal((await setup.door.run(you, 'matter_edit', { matter: target, version: before.matter.version, title: 'Owner moved it first', request_id: id() })).answer.result, 'changed');
+  const current = await detail(setup, target);
+
+  let revision = 1;
+  const cases = [
+    { operation: 'matter_edit', input: { matter: target, version: before.matter.version, title: 'Held stale edit', request_id: id() } },
+    { operation: 'matter_set_state', input: { matter: target, to: 'dismissed', version: before.matter.version, request_id: id() } },
+  ] as const;
+  for (const one of cases) {
+    const hold = setup.hold();
+    const held = actor.call(setup.held, one.operation, one.input);
+    await hold.reached;
+    const revoked = await allow(setup, actor.id, false, revision);
+    assert.equal(revoked.result, 'saved');
+    revision += 1;
+    hold.release();
+    assert.equal((await held).answer.result, 'not_allowed', one.operation);
+    assert.deepEqual(await detail(setup, target), current);
+    const again = await allow(setup, actor.id, true, revision);
+    assert.equal(again.result, 'saved');
+    revision += 1;
+  }
+
+  // Only the two refusals were recorded under the agent, with no stale answer.
+  const activity = (await setup.door.run(you, 'activity_list', { limit: 100 })).answer as Answer & { entries: { operation: string; who: string; on: string | null; result: string }[] };
+  assert.deepEqual(
+    activity.entries.filter(({ who }) => who === `agent:${actor.id}`).map(({ operation, on, result }) => ({ operation, on, result })),
+    [
+      { operation: 'matter_set_state', on: null, result: 'not_allowed' },
+      { operation: 'matter_edit', on: null, result: 'not_allowed' },
+    ],
+  );
+});
+
+test('brief_authority_set accepts only a registered agent and leaves historical rows as recorded', async () => {
+  const setup = await setUp();
+  const [actor] = await actAgents(setup, ['Fixture actor']);
+  assert.ok(actor);
+  const rows = async () => setup.store.rows<{ agent: string; allowed: number; revision: number; set_at: string }>('SELECT agent, allowed, revision, set_at FROM brief_agent_authority ORDER BY agent');
+  const listed = async () => (await setup.door.run(you, 'brief_authority_list', {})).answer as Answer & { authorities: { agent: string; allowed: boolean; revision: number; set_at: string }[] };
+  assert.deepEqual(await rows(), []);
+
+  // Malformed IDs and absent registered records are refused without a row.
+  for (const bad of ['Not an agent ID', 'agent:abcdef0123456789', '../abcdef0123456789', 'ABCDEF0123456789']) {
+    assert.equal((await allow(setup, bad, true, 0)).result, 'invalid_input', bad);
+    assert.deepEqual(await rows(), [], bad);
+  }
+  const absent = 'abcdef0123456789';
+  const absentRequest = id();
+  const first = await allow(setup, absent, true, 0, absentRequest);
+  assert.equal(first.result, 'unknown_agent');
+  assert.equal(first.description, 'No agent has that ID.');
+  assert.deepEqual(await allow(setup, absent, true, 0, absentRequest), first);
+  assert.equal((await allow(setup, absent, false, 4)).result, 'unknown_agent');
+  assert.deepEqual(await rows(), []);
+
+  // Historical rows stay readable and are never rewritten for an absent or malformed target.
+  const at = '2026-01-02T03:04:05.000Z';
+  await setup.store.land([
+    { sql: 'INSERT INTO brief_agent_authority (agent, allowed, revision, set_at) VALUES (?, ?, ?, ?)', values: [absent, 1, 2, at] },
+    { sql: 'INSERT INTO brief_agent_authority (agent, allowed, revision, set_at) VALUES (?, ?, ?, ?)', values: ['legacy target!', 0, 3, at] },
+  ]);
+  const historical = [
+    { agent: absent, allowed: true, revision: 2, set_at: at },
+    { agent: 'legacy target!', allowed: false, revision: 3, set_at: at },
+  ];
+  assert.deepEqual((await listed()).authorities, historical);
+  assert.deepEqual(await rows(), [
+    { agent: absent, allowed: 1, revision: 2, set_at: at },
+    { agent: 'legacy target!', allowed: 0, revision: 3, set_at: at },
+  ]);
+  assert.equal((await allow(setup, absent, false, 2)).result, 'unknown_agent');
+  assert.equal((await allow(setup, 'legacy target!', true, 3)).result, 'invalid_input');
+  assert.deepEqual((await listed()).authorities, historical);
+
+  // A valid registered agent keeps the ordinary grant, conflict, repeat and revoke behavior.
+  const grantRequest = id();
+  const saved = await allow(setup, actor.id, true, 0, grantRequest);
+  assert.equal(saved.result, 'saved');
+  assert.equal((saved.authority as { revision: number }).revision, 1);
+  assert.deepEqual(await allow(setup, actor.id, true, 0, grantRequest), saved);
+  assert.equal((await allow(setup, actor.id, true, 0)).result, 'changed_since');
+  assert.equal((await allow(setup, actor.id, true, 1)).result, 'already_so');
+  const revoked = await allow(setup, actor.id, false, 1);
+  assert.equal(revoked.result, 'saved');
+  assert.equal((await allow(setup, actor.id, false, 2)).result, 'already_so');
+  const stored = await rows();
+  assert.deepEqual(stored.filter(({ agent }) => agent !== actor.id), [
+    { agent: absent, allowed: 1, revision: 2, set_at: at },
+    { agent: 'legacy target!', allowed: 0, revision: 3, set_at: at },
+  ]);
+  const actorRow = stored.find(({ agent }) => agent === actor.id);
+  assert.ok(actorRow);
+  assert.deepEqual([actorRow.allowed, actorRow.revision], [0, 2]);
+});

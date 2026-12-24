@@ -384,6 +384,7 @@ export async function callMatters(store: Store, messages: readonly string[]): Pr
 export type BriefReads = {
   projectHistory?: (matter: string) => Promise<HistoryLine[]>;
   sentReplyReceipt?: (original: { account: string; thread: string; parent: string }) => Promise<string | undefined>;
+  agentRegistered?: (agent: string) => Promise<Write | null>;
 };
 
 export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record<string, Work>> {
@@ -620,6 +621,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return {
           on,
           answer: { result: 'changed_since', description: `Someone changed this first. The matter is now at version ${matter.version}.`, matter },
+          ...(guard.length === 0 ? {} : { writes: guard }),
         };
       }
       if (typeof input.due === 'string' && input.due !== '' && !isDate(input.due)) {
@@ -692,7 +694,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return unknownMatter();
       }
       if (input.version !== undefined && matter.version !== input.version) {
-        return dispositionChanged(matter);
+        return { ...dispositionChanged(matter), ...(guard.length === 0 ? {} : { writes: guard }) };
       }
       const on = `matter:${matter.id}`;
       const to = input.to as MatterState;
@@ -819,6 +821,16 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
 
     async brief_authority_set({ input, now }) {
       const agent = String(input.agent);
+      if (!isId(agent)) {
+        return invalid('`agent` must be the ID of a registered agent, as agent_list shows it.');
+      }
+      // Only a registered agent record can be given authority. Historical rows
+      // stay readable in the list, but an absent or malformed target is never
+      // written, even to revoke it.
+      const registered = await reads.agentRegistered?.(agent);
+      if (registered === undefined || registered === null) {
+        return { answer: { result: 'unknown_agent', description: 'No agent has that ID.' } };
+      }
       const allowed = input.allowed === true;
       const row = await authorityRow(store, agent);
       const revision = row?.revision ?? 0;
@@ -839,7 +851,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
         return {
           on,
           answer: { result: 'already_so', description: 'The agent already had that Brief authority.', authority: authorityOf(row) },
-          writes: [stillTrue('SELECT 1 WHERE coalesce((SELECT revision FROM brief_agent_authority WHERE agent = ?), 0) = ?', [agent, revision])],
+          writes: [registered, stillTrue('SELECT 1 WHERE coalesce((SELECT revision FROM brief_agent_authority WHERE agent = ?), 0) = ?', [agent, revision])],
         };
       }
       const at = now.toISOString();
@@ -852,6 +864,7 @@ export function briefWork(store: Store, reads: BriefReads = {}): Readonly<Record
           authority: after,
         },
         writes: [
+          registered,
           stillTrue('SELECT 1 WHERE coalesce((SELECT revision FROM brief_agent_authority WHERE agent = ?), 0) = ?', [agent, revision]),
           {
             sql: `INSERT INTO brief_agent_authority (agent, allowed, revision, set_at) VALUES (?, ?, ?, ?)

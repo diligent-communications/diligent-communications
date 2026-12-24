@@ -327,7 +327,7 @@ export const briefOperations: readonly Operation[] = [
   {
     name: 'brief_authority_set',
     part: 'brief',
-    meaning: 'Give or take away one agent\'s authority to use ordinary Brief actions on this install: dismiss, restore or reopen a matter, and edit its title, notes, due date, kind or lane. Give the revision shown, or 0 for an agent that has none.',
+    meaning: 'Give or take away one registered agent\'s authority to use ordinary Brief actions on this install: dismiss, restore or reopen a matter, and edit its title, notes, due date, kind or lane. Give the revision shown, or 0 for an agent that has none.',
     level: 'you',
     changes: true,
     request_id: true,
@@ -340,6 +340,7 @@ export const briefOperations: readonly Operation[] = [
       saved: 'The agent\'s Brief authority was saved.',
       already_so: 'The agent already had that authority. Nothing was changed.',
       changed_since: 'The Brief authority changed first. Read it again.',
+      unknown_agent: 'No agent has that ID.',
     },
   },
 ];

@@ -1711,7 +1711,16 @@ const PROBES: readonly Probe[] = [
   { operation: 'settings_set', why: 'the mail signature', input: () => ({ mail_signature: 'Kind regards' }), result: 'changed', changes: false },
   { operation: 'brief_list', result: 'brief', changes: false },
   { operation: 'brief_authority_list', result: 'listed', changes: false },
-  { operation: 'brief_authority_set', input: () => ({ agent: 'abcdef0123456789', allowed: true, revision: 0 }), result: 'saved', changes: false },
+  {
+    operation: 'brief_authority_set',
+    input: async (it) => {
+      const created = await run(it.setup.door, you, 'agent_create', { name: 'Fixture Brief authority target', level: 'read' });
+      assert.equal(created.result, 'created');
+      return { agent: (created.agent as { id: string }).id, allowed: true, revision: 0 };
+    },
+    result: 'saved',
+    changes: false,
+  },
   { operation: 'matter_get', input: (it) => ({ matter: it.fence }), result: 'matter', changes: false },
   { operation: 'matter_search', input: () => ({ words: 'fence' }), result: 'found', changes: false },
   {

@@ -274,7 +274,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     field_change: ['you', true, 'already_so changed name_taken too_many unknown_field'],
     matter_field_set: ['you', true, 'already_so changed unknown_field unknown_matter'],
     brief_authority_list: ['read', false, 'listed'],
-    brief_authority_set: ['you', true, 'already_so changed_since saved'],
+    brief_authority_set: ['you', true, 'already_so changed_since saved unknown_agent'],
     link_accept_person: ['you', true, 'accepted already_so unknown_link'],
     link_remove_person: ['you', true, 'already_so removed unknown_link'],
     person_get: ['read', false, 'person unknown_person'],

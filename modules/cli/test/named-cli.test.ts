@@ -323,6 +323,7 @@ test('a named Act agent with Brief authority dismisses, restores, reopens and ed
   }
   assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', request_id: madeUp('no-version') })).result, 'invalid_input');
   assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version - 1, title: 'Stale', request_id: madeUp('stale') })).result, 'changed_since');
+  assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', version: afterEdit.matter.version - 1, request_id: madeUp('stale-state') })).result, 'changed_since');
   assert.deepEqual(await detail(), afterEdit);
 
   // Another Act agent has no authority of its own.
@@ -340,6 +341,9 @@ test('a named Act agent with Brief authority dismisses, restores, reopens and ed
   assert.equal((await bridge.call('matter_set_state', dismiss)).result, 'not_allowed');
   assert.equal((await direct.call('matter_set_state', dismiss)).result, 'not_allowed');
   assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version, title: 'After revocation', request_id: madeUp('after') })).result, 'not_allowed');
+  // A stale version is refused too once the authority is gone.
+  assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version - 1, title: 'Stale after revocation', request_id: madeUp('stale-after') })).result, 'not_allowed');
+  assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', version: afterEdit.matter.version - 1, request_id: madeUp('stale-state-after') })).result, 'not_allowed');
   assert.deepEqual(await detail(), afterEdit);
 
   // Done and its exact Undo stay the Act operations they were, authority or not.
