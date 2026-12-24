@@ -540,7 +540,7 @@ export type SmsStatus = Readonly<SmsAcceptance & {
   version: number;
   approval_closure?: SmsApprovalClosure;
 } & (
-  | { state: 'queued' | 'expired' | 'confirmation_needed' | 'stopped'; pickup: null; receipt: null; conflict: null }
+  | { state: 'queued' | 'expired' | 'confirmation_needed' | 'stopped' | 'cancelled'; pickup: null; receipt: null; conflict: null }
   | { state: 'sending'; pickup: SmsPickup; receipt: null; conflict: null }
   | { state: Exclude<ReceiptState, 'not_sent'>; pickup: SmsPickup; receipt: SmsReceipt; conflict: null }
   | { state: 'not_sent'; pickup: SmsPickup; receipt: SmsReceipt; conflict: null; closed_at: string }
@@ -574,7 +574,8 @@ export function isSmsStatus(value: unknown): value is SmsStatus {
       (value.state !== 'conflict' && value.conflict !== null)) {
     return false;
   }
-  if (value.state === 'queued' || value.state === 'expired' || value.state === 'confirmation_needed' || value.state === 'stopped') {
+  if (value.state === 'queued' || value.state === 'expired' || value.state === 'confirmation_needed' || value.state === 'stopped' ||
+      value.state === 'cancelled') {
     return value.pickup === null && value.receipt === null &&
       (value.state === 'confirmation_needed' ? hasClosure : value.state !== 'expired' || hasClosure || at >= expires);
   }
@@ -778,10 +779,11 @@ function permitsAttemptChange(previous: SmsStatus, next: SmsStatus, transition: 
 // Ordinary progress, including the first adoption from queued to sending.
 // A change between two pickups uses the retry or older-conflict edge above.
 const STATUS_TRANSITIONS: Readonly<Record<SmsStatus['state'], readonly SmsStatus['state'][]>> = {
-  queued: ['queued', 'expired', 'confirmation_needed', 'stopped', 'sending'],
+  queued: ['queued', 'expired', 'confirmation_needed', 'stopped', 'cancelled', 'sending'],
   expired: ['expired'],
   confirmation_needed: ['confirmation_needed'],
   stopped: ['stopped'],
+  cancelled: ['cancelled'],
   sending: ['sending', 'unknown', 'not_sent', 'partial', 'awaiting_send_confirmation', 'sent', 'delivered', 'conflict'],
   unknown: ['unknown', 'not_sent', 'partial', 'awaiting_send_confirmation', 'sent', 'delivered', 'conflict'],
   not_sent: ['not_sent', 'conflict'],

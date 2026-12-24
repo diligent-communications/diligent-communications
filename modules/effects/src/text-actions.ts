@@ -280,9 +280,11 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       }
       // One intent and one request ID for this proposal: a repeated decision
       // finds the same attempt instead of sending a second text.
+      // text_send takes attachments as the same JSON list the owner reviewed.
       const intent = `textaction${row.id.replaceAll('-', '')}`;
-      const send = await outbox.work.text_send!({ caller, now,
-        input: { ...payload, intent, request_id: `text-action.${row.id}`, confirm: true } });
+      const sendInput: Record<string, unknown> = { ...payload, intent, request_id: `text-action.${row.id}`, confirm: true };
+      if (payload.attachments !== undefined) sendInput.attachments = JSON.stringify(payload.attachments);
+      const send = await outbox.work.text_send!({ caller, now, input: sendInput });
       if (send.answer.result !== 'accepted') return send;
       // The outbox writes land with the decision, in one transaction: the
       // text is never queued without its decision nor decided without it.

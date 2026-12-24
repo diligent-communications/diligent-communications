@@ -122,7 +122,7 @@ const EMPTY = { drafts: {}, active: null };
 const EMPTY_DRAFT = { version: null, text: '', conflicts: [] };
 const sessionDrafts = new WeakMap();
 const KEPT_REFUSAL = new Set(['refused', 'text_too_large', 'attachments_refused']);
-const REPLACEABLE = new Set(['expired', 'confirmation_needed', 'stopped', 'not_sent']);
+const REPLACEABLE = new Set(['expired', 'confirmation_needed', 'stopped', 'cancelled', 'not_sent']);
 const COMPLETE = new Set(['sent', 'delivered']);
 
 const SOURCE_NOTE = {
@@ -149,6 +149,7 @@ const STATUS_NOTE = {
   stopped: 'Sending stopped before pickup.',
   expired: 'The 15-minute pickup window elapsed.',
   confirmation_needed: 'The time remaining for pickup could not be verified.',
+  cancelled: 'This unclaimed text was cancelled. The phone cannot pick it up.',
 };
 
 function originInput(origin) {
@@ -444,6 +445,10 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   // One exact agent proposal for this scope, read from the install. It is
   // never kept in this browser as an approval: only the install decides.
   let waiting = null;
+  // After the owner approves a named proposal, the queued intent is kept so
+  // this editor can show its status and cancel it while it is still unclaimed.
+  let namedIntent = null;
+  let namedStatus = null;
 
   const live = () => !dead && isCurrent();
   const update = (change, onCommit) => store.update(key, (current) => change(current ?? EMPTY), onCommit);
@@ -1138,16 +1143,75 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     }
     box.append(el('p', 'Approving sends exactly this payload through the shared outbox. Denying sends nothing.'));
     const decide = (decision) => act(async () => {
+      const proposal = waiting;
       const answer = await call('text_action_decide', {
-        action: waiting.action, digest: waiting.digest, decision, request_id: crypto.randomUUID(),
+        action: proposal.action, digest: proposal.digest, decision, request_id: crypto.randomUUID(),
       });
       notice = answer?.description ?? '';
       if (['accepted', 'denied', 'already_decided', 'changed_since', 'unknown_action'].includes(answer?.result)) waiting = null;
+      if (answer?.result === 'accepted' && id(answer.status?.intent)) {
+        namedIntent = answer.status.intent;
+        record = await update((current) => ({ ...current, namedIntent }));
+        await refreshNamedStatus();
+      }
     });
     const row = el('div', '', { class: 'sms-composer-actions' });
     row.append(button('Approve text', decide('approve'), true), button('Deny text', decide('deny')));
     box.append(row);
     body.append(box);
+  }
+
+  async function refreshNamedStatus() {
+    if (!namedIntent || !live()) return;
+    const answer = await invoke('text_send_status', { intent: namedIntent });
+    if (!live()) return;
+    namedStatus = answer?.result === 'found' ? answer : null;
+    if (namedStatus) notice = statusWords(namedStatus);
+    else if (answer?.result === 'not_found') notice = 'The install could not find the status of this approved text.';
+  }
+
+  async function cancelIntent(intent) {
+    const answer = await invoke('text_send_cancel', { intent, request_id: crypto.randomUUID() });
+    notice = answer?.description ?? 'The text could not be cancelled.';
+    return answer;
+  }
+
+  function canCancel(answer) {
+    return answer?.status?.state === 'queued' && answer.status.pickup === null && answer.hold === null;
+  }
+
+  function formatTime(value) {
+    if (typeof value !== 'string' || !value) return '';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  }
+
+  function statusTimeFields(answer) {
+    const current = answer?.status;
+    if (!current) return [];
+    const fields = [];
+    if (current.accepted_at) fields.push(['Approved', formatTime(current.accepted_at)]);
+    if (current.at) fields.push(['Last status change', formatTime(current.at)]);
+    if (current.receipt) {
+      fields.push(['Receipt recorded', formatTime(current.receipt.at)],
+        ['Attempt ID', current.receipt.attempt], ['Phone outcome', statusWords(answer)]);
+    }
+    return fields;
+  }
+
+  function drawNamedQueued(actions) {
+    if (!namedIntent || record.active) return;
+    body.append(el('p', namedStatus ? statusWords(namedStatus) : 'Checking the approved text…'));
+    if (namedStatus?.status) {
+      body.append(details([['Sending line ID', namedStatus.status.line], ...statusTimeFields(namedStatus)]));
+    }
+    actions.append(button('Check status', act(refreshNamedStatus)));
+    if (canCancel(namedStatus)) {
+      actions.append(button('Cancel text', act(async () => {
+        await cancelIntent(namedIntent);
+        await refreshNamedStatus();
+      })));
+    }
   }
 
   function draw() {
@@ -1163,6 +1227,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     body.replaceChildren();
     drawWaiting();
     const actions = el('div', '', { class: 'sms-composer-actions' });
+    if (!waiting && !review && !recoveredDraft) drawNamedQueued(actions);
     if (recoveredDraft) {
       drawSavedDraft(actions);
     } else if (review) {
@@ -1191,10 +1256,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
           const saved = el('details', '', { class: 'sms-composer-saved-approval' });
           saved.append(el('summary', receipt ? 'Approved text and receipt' : 'Approved text'),
             el('p', active.input.text, { class: 'sms-composer-words' }));
-          if (receipt) {
-            saved.append(details([['Receipt recorded', new Date(receipt.at).toLocaleString()],
-              ['Attempt ID', receipt.attempt], ['Phone outcome', statusWords(status)]]));
-          }
+          const timing = statusTimeFields(status);
+          if (timing.length) saved.append(details(timing));
           body.append(saved);
         }
       }
@@ -1204,6 +1267,12 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         body.append(details(fields));
       }
       actions.append(button('Check status', act(refreshStatus)));
+      if (statusRead && canCancel(status) && displayedIntent) {
+        actions.append(button('Cancel text', act(async () => {
+          await cancelIntent(displayedIntent);
+          await refreshStatus();
+        })));
+      }
       if (!active.accepted) {
         body.append(el('p', dispatchOf(active)
           ? 'The original request was approved for dispatch. Later draft edits are kept separately.'
@@ -1580,7 +1649,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const snapshot = review;
     if (!snapshot) return;
     if (snapshot.request) { await confirmRequest(snapshot); return; }
-    if (!reviewable(snapshot.text)) return;
+    if (!sendable(snapshot.text, snapshot.attachments ?? [])) return;
     const previous = record.active;
     if (replacement) {
       await refreshStatus();
@@ -1621,11 +1690,16 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     record = await update((current) => {
       const draft = draftIn(current, slot);
       const expected = replacement ? keyOf(previous) : null;
-      return live() && keyOf(current.active) === expected && (!replacement || same(current.active?.input, previous?.input)) &&
-        !draft.conflicts.length && !failedFor(slot).length &&
-        sameDraft(draft, snapshot) ? { ...current, active } : current;
+      if (!live() || keyOf(current.active) !== expected || (replacement && !same(current.active?.input, previous?.input)) ||
+          draft.conflicts.length || failedFor(slot).length || !sameDraft(draft, snapshot)) return current;
+      const { namedIntent: _oldNamed, ...rest } = current;
+      return { ...rest, active };
     });
     const claimed = keyOf(record.active) === input.intent;
+    if (claimed) {
+      namedIntent = null;
+      namedStatus = null;
+    }
     review = null;
     replacement = null;
     chooseReplacementLine = false;
@@ -1847,8 +1921,10 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   const ready = act(async () => {
     record = await read();
     if (!live()) return;
+    namedIntent = id(record.namedIntent) ? record.namedIntent : null;
     if (record.active) await refreshStatus();
     else await checkSource();
+    if (namedIntent && !record.active) await refreshNamedStatus();
     await refreshProposals();
   }, () => null)();
   return { ready, destroy, focus: () => { if (live()) title.focus(); } };

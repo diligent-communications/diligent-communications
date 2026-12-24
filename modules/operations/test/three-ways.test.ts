@@ -261,6 +261,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'text_send',
     'text_send_ack',
     'text_send_attempt_status',
+    'text_send_cancel',
     'text_send_claim',
     'text_send_disposition',
     'text_send_handoff',

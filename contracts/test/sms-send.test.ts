@@ -705,6 +705,10 @@ test('a status update uses the original acceptance and keeps the exact committed
   assert.deepEqual(reconcileSmsStatus(null, queued, queued), { result: 'accepted', status: queued });
   assert.deepEqual(reconcileSmsStatus(queued, current, queued), { result: 'accepted', status: current });
   assert.deepEqual(reconcileSmsStatus(queued, expired, queued), { result: 'accepted', status: expired });
+  const cancelled = { ...queued, state: 'cancelled', at: pickup.claimed_at, version: 2 };
+  assert.equal(isSmsStatus(cancelled), true);
+  assert.deepEqual(reconcileSmsStatus(queued, cancelled, queued), { result: 'accepted', status: cancelled });
+  assert.deepEqual(reconcileSmsStatus(cancelled, { ...queued, version: 3 }, queued), { result: 'conflict' });
   assert.deepEqual(reconcileSmsStatus(queued, afterCutoff, queued), { result: 'refresh' });
   assert.deepEqual(reconcileSmsStatus(current, afterCutoff, queued), { result: 'accepted', status: afterCutoff });
   assert.deepEqual(reconcileSmsStatus(expired, afterCutoff, queued), { result: 'conflict' });

@@ -6068,9 +6068,14 @@ function smsReplyControl(input) {
       const live = () => smsMount === opened && current();
       opened.editor = mountSmsComposer(slot, {
         scope, store: drafts, resolve, isCurrent: live, proposals: true,
-        call: (operation, data) => operation === 'text_send_status' ? drafts.readSmsStatus(scope.key, scope, data.intent)
+        call: (operation, data) => operation === 'text_send_status' ? (async () => {
+          const local = await drafts.readSmsStatus(scope.key, scope, data.intent);
+          // A named approval is kept by the install, not as a local draft.
+          return local.result === 'unavailable' ? scoped(operation, data, live) : local;
+        })()
           // The waiting-proposal operations are ordinary owner calls, not SMS editor reads.
-          : operation.startsWith('text_action_') ? send(operation, data) : scoped(operation, data, live),
+          : operation.startsWith('text_action_') || operation === 'text_send_cancel' ? send(operation, data)
+          : scoped(operation, data, live),
         openOriginal(_original, target) {
           if (!live()) return;
           const destination = target.kind === 'conversation'

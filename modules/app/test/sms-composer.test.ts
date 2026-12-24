@@ -209,12 +209,18 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, 
   let failStatus = false;
   let source = async (scope: Scope): Promise<unknown> => eligible(scope);
   const answerFor = (input: Input) => ({ intent: input.intent, line: input.line, phone: input.phone,
-    sender_binding: input.sender_binding, state, version, expires_at: '2026-01-02T03:19:00.000Z' });
+    sender_binding: input.sender_binding, state, version, expires_at: '2026-01-02T03:19:00.000Z',
+    accepted_at: '2026-01-02T03:04:00.000Z', at: '2026-01-02T03:04:00.000Z', pickup: null });
   let operation: Call = async (name, input) => {
     if (name === 'text_action_list') return { result: 'listed', actions: waitingList };
     if (name === 'text_action_get') return waitingDetail ?? { result: 'unknown_action' };
     if (name === 'text_action_decide') {
       decisions.push(structuredClone(input));
+      const intent = typeof decideAnswer.status === 'object' && decideAnswer.status !== null
+        ? (decideAnswer.status as Input).intent : undefined;
+      if (decideAnswer.result === 'accepted' && typeof intent === 'string') {
+        saved.set(intent, { intent, line: recipient.line, phone: recipient.phone, sender_binding: recipient.sender_binding });
+      }
       return decideAnswer;
     }
     assert.ok(input.intent);
@@ -223,6 +229,18 @@ function rig({ sortFields = false, guardedRelease = true, guardedFamily = true, 
       return { result: 'accepted', status: answerFor(input) };
     }
     if (name === 'text_send_origin') return { result: 'found', origin: brief };
+    if (name === 'text_send_cancel') {
+      const approval = saved.get(input.intent);
+      if (!approval) return { result: 'not_found' };
+      if (state !== 'queued') {
+        return { result: 'found', status: answerFor(approval), approval_closure: closure, deadline_elapsed: false,
+          retry_window_closed: false, replaced_by: null, hold, retry };
+      }
+      state = 'cancelled';
+      version += 1;
+      return { result: 'cancelled', description: 'The unclaimed text was cancelled. The phone cannot pick it up.',
+        status: answerFor(approval) };
+    }
     assert.equal(name, 'text_send_status');
     const approval = saved.get(input.intent);
     return failStatus ? { result: 'unavailable' } : approval
@@ -5363,4 +5381,59 @@ test('a waiting agent proposal is shown exactly and only the owner decision subm
   assert.equal(r.decides()[0].decision, 'approve');
   assert.equal(typeof r.decides()[0].request_id, 'string');
   assert.equal(screen.host.textContent.includes('Waiting for your approval'), false);
+});
+
+test('a queued ordinary text and a named approval can be cancelled while unclaimed', async () => {
+  const ordinary = rig();
+  const editor = await ordinary.open('Rows');
+  await editor.type('Please cancel this.');
+  await editor.press('Review text');
+  await editor.press('Send');
+  const expectedApproved = new Date('2026-01-02T03:04:00.000Z').toLocaleString();
+  assert.ok(editor.host.textContent.includes(expectedApproved));
+  assert.ok(editor.find('Cancel text'));
+  await editor.press('Cancel text');
+  assert.match(editor.notice(), /cancelled/);
+  assert.equal(editor.find('Cancel text'), undefined);
+
+  const named = rig({ proposals: true });
+  const action = 'a'.repeat(36);
+  const digest = 'b'.repeat(64);
+  const intent = 'namedqueuedintent';
+  named.waiting([{ action, digest, origin: 'conversation', thread: smsExample.thread }], {
+    result: 'action', action, digest, by: 'Fixture preparer', origin: 'conversation',
+    line: recipient.line, to: recipient.to, text: 'The prepared words.',
+  });
+  named.decideAnswer({ result: 'accepted', description: 'The owner approved this exact text and it was queued.',
+    status: { intent, state: 'queued' } });
+  const screen = await named.open('Rows');
+  await screen.press('Approve text');
+  assert.match(screen.host.textContent, /Queued/);
+  assert.ok(screen.host.textContent.includes(expectedApproved), 'named approval formats Approved time identically');
+  assert.equal(screen.host.textContent.includes('2026-01-02T03:04:00.000Z'), false, 'raw ISO string is not mixed with local time');
+  assert.ok(screen.find('Cancel text'));
+  await screen.press('Cancel text');
+  assert.match(screen.notice(), /cancelled/);
+  named.state('sending');
+  const claimed = rig();
+  const claimedScreen = await claimed.open('Rows');
+  await claimedScreen.type('Already claimed.');
+  await claimedScreen.press('Review text');
+  await claimedScreen.press('Send');
+  claimed.state('sending');
+  await claimedScreen.press('Check status');
+  assert.equal(claimedScreen.find('Cancel text'), undefined);
+  assert.match(claimedScreen.notice(), /picked up/);
+
+  // PDF-only send without words is also admitted by the composer.
+  const pdfOnly = rig();
+  const pdfScreen = await pdfOnly.open('Rows');
+  const bytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const pdf = new File([bytes], 'only.pdf', { type: 'application/pdf' });
+  await pdfScreen.host.querySelector('input[type="file"]')!.fire('change', { target: { files: [pdf] } });
+  await pdfScreen.press('Review text');
+  await pdfScreen.press('Send');
+  assert.equal(pdfOnly.sent().length, 1);
+  assert.equal(pdfOnly.sent()[0].text, '');
+  assert.ok(pdfOnly.sent()[0].attachments);
 });
