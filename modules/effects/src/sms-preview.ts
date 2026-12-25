@@ -6,7 +6,7 @@ export type LocalSms = SmsSimulation & { preview: Work };
 const idField = (meaning: string, max = 64) => ({ kind: 'text', meaning, max, required: false } as const);
 export const smsPreviewOperation = {
   name: 'text_send_preview', part: 'effects', level: 'you', changes: false, request_id: false,
-  meaning: 'Check the exact recipient and line for a reply on the local simulated phone.',
+  meaning: 'Check the exact recipient and line for a reply on a paired sending phone.',
   input: {
     origin: { kind: 'choice', meaning: 'The source of this reply.', required: true, choices: ['conversation', 'brief_text', 'call'] },
     line: idField('The original Texts line.'), thread: idField('The exact Texts thread.', 200),
@@ -20,5 +20,5 @@ export const smsPreviewOperation = {
 } as const satisfies Operation;
 
 export const previewSms: Work = async () => ({
-  answer: { result: 'unavailable', description: 'No local SMS simulator is enabled.' },
+  answer: { result: 'unavailable', description: 'Outbound text sending is unavailable on this install.' },
 });

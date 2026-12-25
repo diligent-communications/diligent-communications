@@ -27,6 +27,7 @@ export const textActionStep = [
   'CREATE INDEX effects_text_actions_expiry ON effects_text_actions (expires_at)',
 ] as const;
 
+const SCRUBBED_PAYLOAD = '{}';
 const ACTION_ID = /^[0-9a-f-]{36}$/;
 const actionId = { kind: 'text', required: true, max: 36, meaning: 'The proposed text ID from text_action_prepare or text_action_list.' } as const;
 const origin = { kind: 'choice', required: true, choices: ['conversation', 'brief_text', 'call'],
@@ -146,9 +147,23 @@ function waiting(row: Row | undefined, now: Date): boolean {
   return row !== undefined && row.decision === null && row.expires_at > now.toISOString();
 }
 
+// Clear every private payload that is decided or past its 15-minute window.
+// The row stays as history with valid JSON, so later json_extract reads are safe.
+export function textActionSweepWrite(at: string): Write {
+  return {
+    sql: `UPDATE effects_text_actions SET payload = ? WHERE payload <> ? AND (decision IS NOT NULL OR expires_at <= ?)`,
+    values: [SCRUBBED_PAYLOAD, SCRUBBED_PAYLOAD, at],
+  };
+}
+
+export async function sweepTextActions(store: Store, now: Date): Promise<void> {
+  await store.land([textActionSweepWrite(now.toISOString())]);
+}
+
 export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms): Readonly<Record<string, Work>> {
   return {
     async text_action_prepare({ caller, input, now }) {
+      await sweepTextActions(store, now);
       if (sms === undefined) return says('unavailable');
       const text = typeof input.text === 'string' ? input.text : '';
       const files = filesOf(input.attachments);
@@ -214,7 +229,6 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const madeBy = caller.kind === 'agent' ? caller.id : 'you';
       const madeByName = caller.kind === 'agent' ? caller.name : 'you';
       return says('prepared', { action: id, digest }, [
-        { sql: 'DELETE FROM effects_text_actions WHERE decision IS NULL AND expires_at <= ?', values: [at] },
         stillTrue('SELECT 1 WHERE (SELECT COUNT(*) FROM effects_text_actions WHERE decision IS NULL AND expires_at > ?) < ?', [at, TEXT_ACTION_LIMIT]),
         { sql: `INSERT INTO effects_text_actions (id, made_by, made_by_name, payload, digest, made_at, expires_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)`, values: [id, madeBy, madeByName, payloadJson, digest, at, expiresAt] },
@@ -222,15 +236,19 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
     },
 
     async text_action_list({ caller, now }) {
+      await sweepTextActions(store, now);
       const mine = caller.kind === 'agent';
       const rows = await store.rows<Pick<Row, 'id' | 'made_at' | 'expires_at' | 'digest' | 'made_by_name'> & {
         origin: string | null; line: string | null; to: string | null; thread: string | null;
         message: string | null; matter: string | null; call: string | null }>(
         `SELECT id, made_at, expires_at, digest, made_by_name,
-           json_extract(payload, '$.origin') AS origin, json_extract(payload, '$.line') AS line,
-           json_extract(payload, '$.to') AS "to", json_extract(payload, '$.thread') AS thread,
-           json_extract(payload, '$.message') AS message, json_extract(payload, '$.matter') AS matter,
-           json_extract(payload, '$.call') AS call
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.origin') AS origin,
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.line') AS line,
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.to') AS "to",
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.thread') AS thread,
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.message') AS message,
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.matter') AS matter,
+           json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.call') AS call
          FROM effects_text_actions
          WHERE expires_at > ? AND decision IS NULL AND (made_by = ? OR ? = 0)
          ORDER BY made_at, id LIMIT ?`,
@@ -241,6 +259,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
     },
 
     async text_action_get({ caller, input, now }) {
+      await sweepTextActions(store, now);
       if (typeof input.action !== 'string' || !ACTION_ID.test(input.action)) return says('unknown_action');
       const [row] = await store.rows<Row>('SELECT * FROM effects_text_actions WHERE id = ?', input.action);
       if (!waiting(row, now) || (caller.kind === 'agent' && row!.made_by !== caller.id)) return says('unknown_action');
@@ -261,6 +280,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       if (caller.kind !== 'you') {
         return { answer: { result: 'not_allowed', description: 'Only the person decides a proposed text.' } };
       }
+      await sweepTextActions(store, now);
       if (typeof input.action !== 'string' || !ACTION_ID.test(input.action)) return says('unknown_action');
       if (typeof input.digest !== 'string' || (input.decision !== 'approve' && input.decision !== 'deny')) {
         return { answer: { result: 'invalid_input', description: 'Give the displayed digest and approve or deny.' } };
@@ -275,8 +295,8 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       if (input.decision === 'deny') {
         return says('denied', { action: row.id }, [
           stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL', [row.id]),
-          { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ? WHERE id = ? AND decision IS NULL',
-            values: ['denied', at, row.id] },
+          { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, payload = ? WHERE id = ? AND decision IS NULL',
+            values: ['denied', at, SCRUBBED_PAYLOAD, row.id] },
         ]);
       }
       let payload: Payload;
@@ -298,8 +318,8 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       return { ...send, writes: [
         ...(send.writes ?? []),
         stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL', [row.id]),
-        { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, submitted_intent = ? WHERE id = ? AND decision IS NULL',
-          values: ['approved', at, intent, row.id] },
+        { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, submitted_intent = ?, payload = ? WHERE id = ? AND decision IS NULL',
+          values: ['approved', at, intent, SCRUBBED_PAYLOAD, row.id] },
       ] };
     },
   };

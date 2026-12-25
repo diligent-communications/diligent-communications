@@ -19,7 +19,9 @@ import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { pruneCalls } from '../../sources/src/call-add.ts';
 import { prunePreparedReplies } from '../../effects/src/prepared.ts';
 import { eraseAllRecovery, eraseRecoveryForMailbox, RECOVERY_UNAVAILABLE, replyRecovery, replyRecoveryOperations } from '../../effects/src/reply-recovery.ts';
+import { productionSmsFor } from '../../effects/src/sms-host.ts';
 import type { LocalSms } from '../../effects/src/sms-preview.ts';
+import { sweepTextActions } from '../../effects/src/text-actions.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
 import type { CallReader } from '../../sources/src/reader.ts';
 import { openStore } from '../../store/src/store.ts';
@@ -41,7 +43,7 @@ const COOKIE_SECONDS = 400 * 86_400;
 const VIEW_SESSION_HEADER = 'x-diligent-view-session';
 const SMS_VIEW_READS = new Set(['whoami', 'matter_get', 'text_thread', 'call_get', 'call_list',
   'text_send_preview', 'text_send_status', 'text_send_origin', 'text_send_attempt_status']);
-type SmsFor = (store: Awaited<ReturnType<typeof openStore>>) => LocalSms | undefined | Promise<LocalSms | undefined>;
+type SmsFor = (store: Awaited<ReturnType<typeof openStore>>, env: Env) => LocalSms | undefined | Promise<LocalSms | undefined>;
 
 async function smsViewSession(session: string): Promise<string> {
   const bytes = new TextEncoder().encode(`diligent-sms-view:${session}`);
@@ -208,7 +210,8 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   const key = await readKey(env.SIGN_IN_KEY);
   const connections = openConnections({ store, key, google, returnTo: `${url.origin}${RETURN_PATH}`,
     onDisconnect: eraseRecoveryForMailbox, sessionStanding: access.sessionStanding, contactsReturn });
-  const sms = THIS_PC.includes(url.hostname) ? await smsFor(store) : undefined;
+  const sms = await smsFor(store, env);
+  const localSms = sms?.localSimulation === true;
   const viewSession = request.headers.get(VIEW_SESSION_HEADER);
   const doorFor = (automaticDirectFeeder?: string, ownerViewGuard?: Write, ownerBrowser = false) => openDoor({
     store,
@@ -216,14 +219,14 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       operations: [
         ...(ownerBrowser ? screenReplyOperations : operationList),
         ...addedOperations,
-        ...(sms === undefined ? [] : localSmsOperations),
+        ...(localSms ? localSmsOperations : []),
       ],
     } : {}),
     work: {
       ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key)),
       ...(added === undefined ? {} : added.work(store, connections, env)),
       ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
-      ...(sms === undefined ? {} : localSmsWork(store, sms, viewSession)),
+      ...(localSms ? localSmsWork(store, sms!, viewSession) : {}),
     },
     ownerViewGuard,
     keptChecks: partsKeptChecks(store),
@@ -297,8 +300,8 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     return json(400, refusal('invalid_input', `The input must be JSON, sent as application/json. ${TOO_LARGE}`));
   }
   const { caller, seen, standing, deviceKind } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
-  const localSms = name === LOCAL_SMS_INSPECT || name === LOCAL_SMS_REPLACE;
-  if (localSms && (sms === undefined || caller.kind !== 'you' || viewSession === null || viewSession === 'read')) {
+  const localSmsOperation = name === LOCAL_SMS_INSPECT || name === LOCAL_SMS_REPLACE;
+  if (localSmsOperation && (!localSms || caller.kind !== 'you' || viewSession === null || viewSession === 'read')) {
     return json(200, refusal('not_allowed'));
   }
   if (name === LOCAL_SMS_REPLACE && !localSmsReplacementSession(input, viewSession)) {
@@ -310,7 +313,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   if (sms !== undefined && name === 'text_send' && viewSession === 'read') {
     return json(200, refusal('not_allowed', 'A browser reply needs its current editor session.'));
   }
-  const bind = sms !== undefined && viewSession !== null && (SMS_VIEW_READS.has(name) || localSms || name === 'text_send');
+  const bind = sms !== undefined && viewSession !== null && (SMS_VIEW_READS.has(name) || localSmsOperation || name === 'text_send');
   const bound = bind && caller.kind === 'you' ? await smsViewSession(caller.session) : null;
   if (bind && bound === null) return json(200, refusal(caller.kind === 'nobody' ? 'not_signed_in' : 'not_allowed'));
   if (bound !== null && viewSession !== 'read' && viewSession !== bound) {
@@ -338,7 +341,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     return fileFrame(ran.answer, file);
   }
   const headers: Record<string, string> = ran.session === undefined ? {} : { 'set-cookie': cookieHeader(ran.session, url) };
-  if (sms !== undefined && caller.kind === 'you') headers['x-diligent-local-sms'] = 'simulated';
+  if (localSms && caller.kind === 'you') headers['x-diligent-local-sms'] = 'simulated';
   if (bound !== null) headers[VIEW_SESSION_HEADER] = bound;
   return json(200, ran.answer, headers);
 }
@@ -388,7 +391,7 @@ export type ReaderFor = (connections: Connections) => Reader | CallReader;
 // given: no setting, variable or header chooses them. An entry that names no
 // Google has none, and one that names no calendar has none: no account, so no
 // calendar write.
-export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = () => undefined, recoveryClock?: string, contactsFor: ContactsFor = () => noContactsPage, added?: AddedOperations): ExportedHandler<InstallEnv> {
+export function program(readerFor: ReaderFor, google: Google = noGoogleYet, calendarFor: CalendarFor = noCalendarFor, githubFor: GitHubFor = () => null, smsFor: SmsFor = productionSmsFor, recoveryClock?: string, contactsFor: ContactsFor = () => noContactsPage, added?: AddedOperations): ExportedHandler<InstallEnv> {
   return {
     async fetch(request, env, ctx): Promise<Response> {
       // Cloudflare attaches the full request address to custom log rows.
@@ -430,6 +433,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       try {
         const store = await openStore(env.DB, PART_TABLES);
         await prunePreparedReplies(store, new Date(controller.scheduledTime));
+        await sweepTextActions(store, new Date(controller.scheduledTime));
         await pruneCalls(store, new Date(controller.scheduledTime));
         await replyRecovery(store, recoveryClock).prune();
         const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });

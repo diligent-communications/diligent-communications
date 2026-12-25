@@ -83,11 +83,13 @@ export type SmsSenderCheckResult =
 export type SmsSenderCheck = (approved: SmsSendingIdentity) => Promise<SmsSenderCheckResult>;
 type TrackInstall = <Args extends unknown[], Value>(action: (...args: Args) => Promise<Value>) => (...args: Args) => Promise<Value>;
 export type SmsSimulation = {
-  localSimulation: true;
+  // True only for the disposable local simulator. The hosted production
+  // adapter sets it false so simulator-only surfaces stay off the Worker.
+  localSimulation: boolean;
   check: SmsEligibility;
   checkSender?: SmsSenderCheck;
   clock?: SmsClock;
-  // The simulator keeps this install key outside the database across reopen.
+  // The adapter keeps this install key outside the database across reopen.
   matchKey?: CryptoKey;
   trackInstall?: TrackInstall;
 };
@@ -95,7 +97,7 @@ export type SmsSimulation = {
 const inputText = (meaning: string, required = true, max = 64) => ({ kind: 'text', meaning, required, max } as const);
 const SEND: Operation = {
   name: 'text_send', level: 'you', part: 'effects', changes: true, request_id: true,
-  meaning: 'Queue one confirmed text on the simulated paired line.',
+  meaning: 'Queue one confirmed text on the paired sending line.',
   input: {
     intent: inputText('Stable reviewed intent ID.'), line: inputText('The selected sending line.'),
     phone: inputText('The reviewed paired phone ID.'), sender_binding: inputText('The reviewed sending binding.'),
@@ -111,7 +113,7 @@ const SEND: Operation = {
     confirm: { kind: 'yes_no', required: true, meaning: 'The person confirmed this exact text and destination.' },
   },
   results: { accepted: 'The approved intent was recorded.', refused: 'The selection or attempt could not be authorized.',
-    unavailable: 'Simulated text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.',
+    unavailable: 'Text sending is unavailable.', text_too_large: 'The reviewed text exceeds the UTF-8 byte limit.',
     attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.' },
   refusals: ['refused', 'text_too_large', 'attachments_refused'],
   not_kept: ['unavailable'],
@@ -139,7 +141,7 @@ const CANCEL: Operation = {
   input: { intent: inputText('Stable intent ID.') },
   results: { cancelled: 'The unclaimed text was cancelled. The phone cannot pick it up.',
     found: 'The saved text status was read.', not_found: 'No approved text matched.',
-    unavailable: 'Simulated text sending is unavailable.' },
+    unavailable: 'Text sending is unavailable.' },
   not_kept: ['unavailable'],
 };
 export const smsOperations: readonly Operation[] = [SEND, STATUS, ORIGIN, ATTEMPT_STATUS, CANCEL];
@@ -274,7 +276,7 @@ function answer(result: string, status?: SmsStatus): Answer {
     accepted: 'The approved text intent was recorded.', found: 'The saved text status was read.',
     cancelled: 'The unclaimed text was cancelled. The phone cannot pick it up.',
     not_found: 'No approved text matched.', refused: 'The text selection or attempt could not be authorized.',
-    unavailable: 'Simulated text sending is unavailable.', changed_since: 'The approved text changed first.',
+    unavailable: 'Text sending is unavailable.', changed_since: 'The approved text changed first.',
     invalid_input: 'The text approval is incomplete or invalid.', not_allowed: 'This operation requires the person.',
     request_id_reused: 'This request or intent has a different approval.',
     attachments_refused: 'An attachment is not an allowed PDF, or the set is over its count or size limit.',
@@ -344,7 +346,8 @@ function addOverflowFloor(floors: OverflowFloor[], r: number, e: number): void {
 }
 
 export function smsOutbox(store: Store, simulation?: SmsSimulation) {
-  const enabled = simulation?.localSimulation === true && typeof simulation.check === 'function';
+  const enabled = simulation !== undefined && typeof simulation.localSimulation === 'boolean' &&
+    typeof simulation.check === 'function';
   const track: TrackInstall = simulation?.trackInstall ?? ((action) => action);
   const now = () => (simulation?.clock?.now() ?? new Date()).toISOString();
   const beforeQuery = (cutoff: string) => simulation?.clock?.beforeQuery(cutoff) ??
