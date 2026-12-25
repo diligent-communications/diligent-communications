@@ -172,7 +172,7 @@ function originInput(origin) {
 // The waiting proposal the list row names belongs to this editor's exact
 // original. A conversation includes its captured line boundary; callers and
 // Brief texts may still name an independently chosen outgoing line.
-function sameProposalScope(scope, one) {
+export function sameProposalScope(scope, one) {
   const origin = scope?.origin;
   if (!origin || !one || one.origin !== origin.kind) return false;
   if (origin.kind === 'conversation') {
@@ -185,7 +185,7 @@ function sameProposalScope(scope, one) {
 
 const id = (value) => typeof value === 'string' && ID.test(value);
 export function smsPreviewScope(answer, input) {
-  if ((answer.result !== 'eligible' && answer.result !== 'no_line') || !id(answer.key) || !id(answer.sourceLine)) return null;
+  if (!['eligible', 'no_line', 'group'].includes(answer.result) || !id(answer.key) || !id(answer.sourceLine)) return null;
   const origin = originInput(answer.origin);
   if (origin?.origin !== input.origin) return null;
   if (input.origin === 'conversation' && answer.sourceLine !== input.line) return null;

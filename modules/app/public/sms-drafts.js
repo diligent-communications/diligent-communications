@@ -10,7 +10,26 @@ function canonical(value) {
 
 const exact = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 
-export function smsDraftStore(win, viewSession, isCurrent, inspect, replace, databaseName = 'diligent-simulated-sms-drafts') {
+export const SMS_DRAFT_DATABASE = 'diligent-sms-drafts';
+export const SIMULATED_SMS_DRAFT_DATABASE = 'diligent-simulated-sms-drafts';
+
+// Remove a whole SMS draft database, including records from a prior sign-in
+// whose in-memory store handle no longer exists in this tab.
+export function wipeSmsDrafts(win, databaseName = SMS_DRAFT_DATABASE) {
+  const indexedDB = win?.indexedDB;
+  if (!indexedDB) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.deleteDatabase(databaseName);
+      request.onsuccess = () => resolve(true);
+      request.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export function smsDraftStore(win, viewSession, isCurrent, inspect, replace, databaseName = SIMULATED_SMS_DRAFT_DATABASE) {
   const indexedDB = win.indexedDB;
   const locks = win.navigator?.locks;
   if (!indexedDB || !locks) return null;

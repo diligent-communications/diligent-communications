@@ -22,7 +22,7 @@ function matchesWidth(query: string, width: number) {
 }
 
 async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>, cookie: string,
-  hash: string, width: number) {
+  hash: string, width: number, indexedDB = standInIndexedDB()) {
   const html = await readFile(htmlPath, 'utf8');
   // The stand-in page sends to options.origin. The bridge hands each request to
   // the test harness so the Worker sees the non-local https://diligent.example
@@ -40,7 +40,7 @@ async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>,
     const page = await openPage({
       html, script: scriptUrl, origin: HOSTED, hash,
       media: (query) => matchesWidth(query, width),
-      window: { indexedDB: standInIndexedDB(), navigator: { locks: standInWebLocks() } },
+      window: { indexedDB, navigator: { locks: standInWebLocks() } },
       headers: () => ({ origin: HOSTED, 'sec-fetch-site': 'same-origin', cookie }),
     });
     return {
@@ -274,5 +274,86 @@ test('the hosted production entry shows the owner SMS composer at both widths', 
         await denyPage.close();
       }
     });
+  }
+});
+
+test('the hosted composer still shows a waiting proposal when the paired phone is off', async (t) => {
+  const f = await startHostedScreen(t, 'phone off');
+  const thread = 'hosted-phone-off-thread';
+  const message = await f.seedText(thread, 'Please review this while my phone is off.', 'hosted-phone-off-source');
+  const matter = 'hostedoffmatter';
+  await f.linkMatter(matter, message, 'Hosted phone off proposal', 'Please review this while my phone is off.');
+  const created = await f.owner.call('agent_create', { name: 'Hosted phone off agent', level: 'prepare' });
+  assert.equal(created.result, 'created', JSON.stringify(created));
+  const agentId = String((created.agent as { id: string }).id);
+  const raised = await f.owner.call('agent_set', { agent: agentId, level: 'act' });
+  assert.equal(raised.result, 'act_granted', JSON.stringify(raised));
+  const words = 'Review this proposal after the phone is turned off.';
+  const prepared = await hostedPost(f.install, 'text_action_prepare', {
+    request_id: crypto.randomUUID(),
+    origin: 'brief_text', matter, message, text: words,
+  }, { authorization: `Bearer ${String(raised.token)}` });
+  assert.equal(prepared.result, 'prepared', JSON.stringify(prepared));
+  await f.db.prepare('UPDATE access_devices SET is_on = 0').run();
+
+  const mounted = await openHostedPage(f.install, f.cookie, `#/matter/${matter}`, 390);
+  try {
+    const { page } = mounted;
+    await page.until(() => page.document.querySelector('.message .sms-reply button') !== null, 'off-phone reply control');
+    await page.document.querySelector('.message .sms-reply button')!.fire('click');
+    await page.idle();
+    assert.ok(page.document.querySelector('.sms-composer'),
+      'the composer opens to review a waiting proposal even when no paired line is available');
+    await page.until(() => page.document.querySelector('.sms-waiting')?.textContent.includes(words) === true,
+      'the waiting proposal while the phone is off');
+    assert.ok(page.requests.some(({ operation }) => operation === 'text_action_list'));
+    assert.ok(page.requests.some(({ operation }) => operation === 'text_action_get'));
+    await press(page, 'Deny text');
+    await page.until(() => page.document.querySelector('.sms-composer-status')?.textContent.includes('denied') === true,
+      'the denied answer while the phone is off');
+    const row = (await f.db.prepare('SELECT decision, payload FROM effects_text_actions WHERE id = ?')
+      .bind(String(prepared.action)).all<{ decision: string; payload: string }>()).results[0]!;
+    assert.equal(row.decision, 'denied');
+    assert.equal(row.payload, '{}');
+    assert.equal(page.requests.some(({ operation }) => operation.startsWith('local_sms_')), false);
+  } finally {
+    await mounted.close();
+  }
+});
+
+test('signing out from a fresh hosted tab deletes the SMS draft store', async (t) => {
+  const f = await startHostedScreen(t, 'fresh sign out');
+  const indexedDB = standInIndexedDB();
+  const priorKey = 'prior-session:original';
+  indexedDB.databases.set('diligent-sms-drafts', new Map([[priorKey, {
+    id: priorKey,
+    data: {
+      drafts: { '["party","+13605550131","line"]': { version: 'saved-version', text: 'Private hosted draft with a PDF.', conflicts: [] } },
+      attachments: { '["party","+13605550131","line"]': [{ name: 'private.pdf', mime: 'application/pdf', size: 10, digest: 'a'.repeat(64), data: 'cHJpdmF0ZQ' }] },
+      active: null,
+    },
+  }]]));
+  indexedDB.databases.set('diligent-simulated-sms-drafts', new Map([['prior-simulator-session:original', {
+    id: 'prior-simulator-session:original', data: { drafts: {}, active: null },
+  }]]));
+
+  const fresh = await openHostedPage(f.install, f.cookie, '#/settings', 1440, indexedDB);
+  try {
+    const { page } = fresh;
+    await page.until(() => page.document.querySelector('[data-view="settings"] form[data-operation="sign_out"]') !== null,
+      'sign out form');
+    await page.idle();
+    await page.document.querySelector('[data-view="settings"] form[data-operation="sign_out"]')!.fire('submit');
+    await page.until(() => page.requests.some(({ operation }) => operation === 'sign_out'), 'sign out request');
+    await page.idle();
+    assert.equal(page.requests.some(({ operation }) => operation.startsWith('local_sms_')), false);
+    assert.equal(indexedDB.databases.has('diligent-sms-drafts'), false,
+      'the prior hosted session draft, recipient and PDF bytes are removed');
+    assert.equal(indexedDB.databases.has('diligent-simulated-sms-drafts'), false,
+      'the prior simulator draft database is removed too');
+    assert.ok(indexedDB.deleted.includes('diligent-sms-drafts'));
+    assert.ok(indexedDB.deleted.includes('diligent-simulated-sms-drafts'));
+  } finally {
+    await fresh.close();
   }
 });

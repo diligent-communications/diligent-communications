@@ -143,6 +143,27 @@ test('hosted production entry previews a reply on a non-local hostname and refus
   assert.equal(replace.answer.result, 'not_allowed', JSON.stringify(replace.answer));
 });
 
+test('hosted production preview reports group for conflicting counterpart evidence', async (t) => {
+  const f = await startHosted(t);
+  const paired = await f.pair('Hosted conflict phone');
+  const thread = 'hosted-conflict-thread';
+  const at = new Date(Date.now() - 1_000).toISOString();
+  assert.equal((await f.deviceCall(paired.token, 'text_add', {
+    line: paired.line, provider_id: 'hosted-conflict-1', thread, via: 'sms', direction: 'in',
+    happened_at: at, with: recipient, sender: recipient, words: 'First counterpart.', attachments: 0,
+  })).answer.result, 'added');
+  assert.equal((await f.deviceCall(paired.token, 'text_add', {
+    line: paired.line, provider_id: 'hosted-conflict-2', thread, via: 'sms', direction: 'in',
+    happened_at: at, with: '+13605550132', sender: '+13605550132', words: 'Second counterpart.', attachments: 0,
+  })).answer.result, 'added');
+  const preview = await f.ownerCall('text_send_preview', { origin: 'conversation', thread, line: paired.line });
+  assert.equal(preview.answer.result, 'group', JSON.stringify(preview.answer));
+  const prepared = await f.ownerCall('text_action_prepare', {
+    origin: 'conversation', line: paired.line, thread, text: 'Which counterpart?',
+  });
+  assert.equal(prepared.answer.result, 'group', JSON.stringify(prepared.answer));
+});
+
 test('hosted production entry sends once, replays, refuses changes and closes after the pickup window', async (t) => {
   const f = await startHosted(t);
   const paired = await f.pair('Hosted sender');

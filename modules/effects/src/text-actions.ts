@@ -294,7 +294,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const at = now.toISOString();
       if (input.decision === 'deny') {
         return says('denied', { action: row.id }, [
-          stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL', [row.id]),
+          stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ?', [row.id, row.payload]),
           { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, payload = ? WHERE id = ? AND decision IS NULL',
             values: ['denied', at, SCRUBBED_PAYLOAD, row.id] },
         ]);
@@ -317,7 +317,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       // text is never queued without its decision nor decided without it.
       return { ...send, writes: [
         ...(send.writes ?? []),
-        stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL', [row.id]),
+        stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ?', [row.id, row.payload]),
         { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, submitted_intent = ?, payload = ? WHERE id = ? AND decision IS NULL',
           values: ['approved', at, intent, SCRUBBED_PAYLOAD, row.id] },
       ] };

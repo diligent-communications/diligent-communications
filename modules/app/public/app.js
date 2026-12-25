@@ -6,8 +6,8 @@
 
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
-import { mountSmsComposer, smsPreviewScope } from './sms-composer.js';
-import { smsDraftStore } from './sms-drafts.js';
+import { mountSmsComposer, sameProposalScope, smsPreviewScope } from './sms-composer.js';
+import { SIMULATED_SMS_DRAFT_DATABASE, SMS_DRAFT_DATABASE, smsDraftStore, wipeSmsDrafts } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { makeContactsView } from './contacts.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
@@ -904,9 +904,13 @@ function latest(token) {
 function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false } = {}) {
   closeAttachmentAccess();
   retireSmsMount();
-  smsDrafts?.store.retire();
+  const retiringSmsDrafts = smsDrafts?.store.retire();
   smsDrafts = null;
   simulatedSms = false;
+  void Promise.resolve(retiringSmsDrafts).catch(() => {}).finally(() => {
+    void wipeSmsDrafts(window, SMS_DRAFT_DATABASE);
+    void wipeSmsDrafts(window, SIMULATED_SMS_DRAFT_DATABASE);
+  });
   drawn.latest += 1;
   drawn.session += 1;
   // What was taken away is this session, unless a new one began: then there is
@@ -6132,8 +6136,8 @@ function retireSmsMount() {
 function smsReplyControl(input) {
   if (!window.navigator?.locks) return null;
   const custody = simulatedSms
-    ? { inspect: 'local_sms_inspect', replace: 'local_sms_replace', database: 'diligent-simulated-sms-drafts' }
-    : { inspect: 'sms_inspect', replace: 'sms_replace', database: 'diligent-sms-drafts' };
+    ? { inspect: 'local_sms_inspect', replace: 'local_sms_replace', database: SIMULATED_SMS_DRAFT_DATABASE }
+    : { inspect: 'sms_inspect', replace: 'sms_replace', database: SMS_DRAFT_DATABASE };
   const host = el('div', { class: 'sms-reply' });
   const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply by text' });
   const result = el('div', { role: 'status' });
@@ -6177,9 +6181,15 @@ function smsReplyControl(input) {
         smsDrafts = { proof, store };
       }
       const drafts = smsDrafts.store;
-      if (lookup.result === 'no_line' && !(await drafts.read(scope.key).catch(() => null))?.active) {
-        if (current()) result.textContent = lookup.description;
-        return;
+      if (['no_line', 'group'].includes(lookup.result) && !(await drafts.read(scope.key).catch(() => null))?.active) {
+        const proposed = await send('text_action_list', {});
+        if (!current()) return;
+        const waitingForScope = Array.isArray(proposed?.actions) &&
+          proposed.actions.some((one) => sameProposalScope(scope, one));
+        if (!waitingForScope) {
+          result.textContent = lookup.description;
+          return;
+        }
       }
       if (!current()) return;
       result.textContent = '';

@@ -3,7 +3,7 @@ import { SMS_PICKUP_WINDOW_MS, smsNumberOf } from '../../../contracts/sms-send.t
 import type { SmsFile, SmsSendingIdentity } from '../../../contracts/sms-send.ts';
 import { recheckSavedSmsPhone, savedSmsPhones } from '../../people/src/saved-sms-phones.ts';
 import { callReplySource, textReplySource } from '../../sources/src/reply-source.ts';
-import { stillTrue } from '../../store/src/store.ts';
+import { stillTrue, storeScope } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import type { SmsClock, SmsEligibility, SmsSelection, SmsSenderCheck } from './sms.ts';
 import type { LocalSms } from './sms-preview.ts';
@@ -13,6 +13,9 @@ import type { LocalSms } from './sms-preview.ts';
 // readable by any other isolate serving the same database.
 export const HOSTED_SMS_SENDER_BINDING = 'diligenthost';
 export const HOSTED_SMS_CLOCK_EPOCH = 'd1wallclock';
+export const HOSTED_SMS_CLOCK_TOLERANCE_MS = 250;
+
+const observedDatabaseTime = new WeakMap<object, number>();
 
 const wallMilliseconds = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const wallText = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -179,6 +182,9 @@ export async function smsPreview(store: Store, senderBinding: string, input: Rec
   const { origin } = selection;
   const { original, evidence } = found;
   const scope = { key: original.key, sourceLine: original.line, origin };
+  if (evidence.status === 'ambiguous') {
+    return { answer: { ...scope, result: 'group', description: 'The original has no single verified counterpart.' } };
+  }
   const choices = await smsChoicesFor(store, senderBinding, origin, found, selection.line);
   if (!choices.length) {
     return { answer: { ...scope, result: 'no_line', description: 'The original, number or paired sending line could not be verified.' } };
@@ -204,16 +210,18 @@ export async function smsMatchKey(secret: string | undefined): Promise<CryptoKey
 }
 
 // The hosted clock trusts the database's wall clock, read in the same SQL
-// snapshot as the approval rows it compares. The epoch is fixed, so an
-// approval created in one Worker request can be picked up by another isolate.
-// It cannot prove that the wall clock never stepped backwards or sideways: a
-// row whose epoch differs or whose elapsed value regresses is closed as
-// time_unverified by the existing state machine.
+// snapshot as the approval rows it compares, and cross-checks it against the
+// Worker clock and earlier readings of the same database. The epoch is fixed,
+// so an approval created in one Worker request can be picked up by another
+// isolate. A detected backward step fails closed as time_unverified; it cannot
+// prove monotonicity if every clock steps backwards together.
 export function hostedSmsClock(store: Store): SmsClock {
   // Anchor generated timestamps to the last database clock reading in this
   // request. The database's millisecond is truncated, so generated times never
   // run ahead of the SQL clock that the landing guards compare against.
   let anchor: { elapsed: number; system: number } | null = null;
+  let previous: number | null = null;
+  const scope = storeScope(store);
   return {
     now: () => {
       if (anchor !== null) {
@@ -227,9 +235,18 @@ export function hostedSmsClock(store: Store): SmsClock {
     wallQuery: statement(`SELECT ${wallText}`),
     beforeQuery: (cutoff) => statement(`SELECT 1 WHERE ${wallText} < ?`, cutoff),
     async continuity() {
+      const workerBefore = Date.now();
       const [reading] = await store.rows<{ elapsed: number | null }>(`SELECT ${wallMilliseconds} AS elapsed`);
       if (!reading || typeof reading.elapsed !== 'number' || !Number.isSafeInteger(reading.elapsed) ||
           reading.elapsed < 0 || reading.elapsed > Number.MAX_SAFE_INTEGER - SMS_PICKUP_WINDOW_MS) return null;
+      const highWater = Math.max(previous ?? -Infinity, observedDatabaseTime.get(scope) ?? -Infinity);
+      if (reading.elapsed < highWater) return null;
+      // A real epoch-millisecond reading far behind the Worker clock means the
+      // database clock stepped backwards; never extend the pickup window.
+      if (reading.elapsed > 1_000_000_000_000 &&
+          reading.elapsed < workerBefore - HOSTED_SMS_CLOCK_TOLERANCE_MS) return null;
+      previous = reading.elapsed;
+      observedDatabaseTime.set(scope, Math.max(reading.elapsed, observedDatabaseTime.get(scope) ?? reading.elapsed));
       anchor = { elapsed: reading.elapsed, system: Date.now() };
       return {
         epoch: HOSTED_SMS_CLOCK_EPOCH,
