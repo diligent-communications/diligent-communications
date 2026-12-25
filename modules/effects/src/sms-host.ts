@@ -14,7 +14,7 @@ import type { LocalSms } from './sms-preview.ts';
 export const HOSTED_SMS_SENDER_BINDING = 'diligenthost';
 export const HOSTED_SMS_CLOCK_EPOCH = 'd1wallclock';
 
-const wallMilliseconds = "CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER)";
+const wallMilliseconds = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const wallText = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const statement = (sql: string, ...values: (string | number | null)[]): Write => ({ sql, values });
 
@@ -210,14 +210,27 @@ export async function smsMatchKey(secret: string | undefined): Promise<CryptoKey
 // row whose epoch differs or whose elapsed value regresses is closed as
 // time_unverified by the existing state machine.
 export function hostedSmsClock(store: Store): SmsClock {
+  // Anchor generated timestamps to the last database clock reading in this
+  // request. The database's millisecond is truncated, so generated times never
+  // run ahead of the SQL clock that the landing guards compare against.
+  let anchor: { elapsed: number; system: number } | null = null;
   return {
-    now: () => new Date(),
+    now: () => {
+      if (anchor !== null) {
+        const since = Date.now() - anchor.system;
+        if (since >= 0) return new Date(anchor.elapsed + since);
+      }
+      // Before the first continuity read, stay one millisecond behind the
+      // Worker clock rather than risk outrunning the database clock.
+      return new Date(Date.now() - 1);
+    },
     wallQuery: statement(`SELECT ${wallText}`),
     beforeQuery: (cutoff) => statement(`SELECT 1 WHERE ${wallText} < ?`, cutoff),
     async continuity() {
       const [reading] = await store.rows<{ elapsed: number | null }>(`SELECT ${wallMilliseconds} AS elapsed`);
       if (!reading || typeof reading.elapsed !== 'number' || !Number.isSafeInteger(reading.elapsed) ||
           reading.elapsed < 0 || reading.elapsed > Number.MAX_SAFE_INTEGER - SMS_PICKUP_WINDOW_MS) return null;
+      anchor = { elapsed: reading.elapsed, system: Date.now() };
       return {
         epoch: HOSTED_SMS_CLOCK_EPOCH,
         elapsedMs: reading.elapsed,

@@ -12,20 +12,34 @@ import type { Store } from '../../store/src/store.ts';
 
 export const LOCAL_SMS_INSPECT = 'local_sms_inspect';
 export const LOCAL_SMS_REPLACE = 'local_sms_replace';
-// The local editor record can carry one full set of approved PDFs, so it may
-// be as large as the Host's request body limit allows.
-const proofInput = { proof: { kind: 'text', required: true, max: BODY_LIMIT, meaning: 'The exact local editor record as JSON.' } } as const;
-const inspectOperation = {
-  name: LOCAL_SMS_INSPECT, part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
-  meaning: 'Verify the local simulated approval or read its exact replacement receipt.',
+export const SMS_INSPECT = 'sms_inspect';
+export const SMS_REPLACE = 'sms_replace';
+// The editor record can carry one full set of approved PDFs, so it may be as
+// large as the Host's request body limit allows.
+const proofInput = { proof: { kind: 'text', required: true, max: BODY_LIMIT, meaning: 'The exact editor record as JSON.' } } as const;
+const inspectFields = {
+  part: 'effects', level: 'you', changes: false, request_id: false, bookkeeping: true,
   input: proofInput,
   results: { verified: 'The approval was verified at the time of the check.', changed_since: 'The approval or source changed.' },
+} as const;
+const inspectOperation = {
+  ...inspectFields, name: SMS_INSPECT,
+  meaning: 'Verify an approved text or read its exact replacement receipt.',
 } as const satisfies Operation;
 const replaceOperation = {
+  ...smsSendOperation, name: SMS_REPLACE, input: proofInput,
+  meaning: 'Record a separately confirmed text for the exact closed approval.',
+} satisfies Operation;
+const localInspectOperation = {
+  ...inspectFields, name: LOCAL_SMS_INSPECT,
+  meaning: 'Verify the local simulated approval or read its exact replacement receipt.',
+} as const satisfies Operation;
+const localReplaceOperation = {
   ...smsSendOperation, name: LOCAL_SMS_REPLACE, input: proofInput,
   meaning: 'Record a separately confirmed simulated text for the exact closed approval.',
 } satisfies Operation;
-export const localSmsOperations = [inspectOperation, replaceOperation] as const;
+export const smsCustodyOperations = [inspectOperation, replaceOperation] as const;
+export const localSmsOperations = [localInspectOperation, localReplaceOperation] as const;
 
 function parseProof(value: unknown) {
   try {
@@ -51,7 +65,8 @@ function same(left: unknown, right: unknown): boolean {
 
 const destinationFields = ['line', 'phone', 'sender_binding', 'to', 'revision'] as const;
 
-export function localSmsWork(store: Store, sms: LocalSms, session: string | null): Record<string, Work> {
+export function localSmsWork(store: Store, sms: LocalSms, session: string | null,
+  names: { inspect: string; replace: string } = { inspect: LOCAL_SMS_INSPECT, replace: LOCAL_SMS_REPLACE }): Record<string, Work> {
   const outbox = smsOutbox(store, sms);
   function mountOf(scope: unknown) {
     if (!isRecord(scope) || !isRecord(scope.origin) || typeof scope.key !== 'string' || !isId(scope.sourceLine)) return null;
@@ -113,7 +128,7 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
     }
     if (!mountOf(evidence.scope)) return { answer: refusal('not_allowed') };
     const request = String(envelope.input.request_id);
-    const fingerprint = await outbox.keptFingerprint(request, fingerprintInput(LOCAL_SMS_REPLACE, 'you', envelope.input));
+    const fingerprint = await outbox.keptFingerprint(request, fingerprintInput(names.replace, 'you', envelope.input));
     const kept = await readExactKeptAnswer(store, request, fingerprint);
     // An absent record is ambiguous. A dispatch may still be in flight,
     // so this read never calls the admission operation or releases custody.
@@ -241,5 +256,5 @@ export function localSmsWork(store: Store, sms: LocalSms, session: string | null
       { original: scope.original, guards: [...(verified.writes ?? []), verified.finalCheck] });
   };
 
-  return { [LOCAL_SMS_INSPECT]: inspect, [LOCAL_SMS_REPLACE]: Object.assign(replace, { [KEPT_FINGERPRINT]: outbox.keptFingerprint }) };
+  return { [names.inspect]: inspect, [names.replace]: Object.assign(replace, { [KEPT_FINGERPRINT]: outbox.keptFingerprint }) };
 }

@@ -6130,7 +6130,10 @@ function retireSmsMount() {
 }
 
 function smsReplyControl(input) {
-  if (!simulatedSms || !window.navigator?.locks) return null;
+  if (!window.navigator?.locks) return null;
+  const custody = simulatedSms
+    ? { inspect: 'local_sms_inspect', replace: 'local_sms_replace', database: 'diligent-simulated-sms-drafts' }
+    : { inspect: 'sms_inspect', replace: 'sms_replace', database: 'diligent-sms-drafts' };
   const host = el('div', { class: 'sms-reply' });
   const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply by text' });
   const result = el('div', { role: 'status' });
@@ -6164,10 +6167,11 @@ function smsReplyControl(input) {
       if (smsDrafts?.proof !== proof) {
         smsDrafts?.store.retire();
         const store = smsDraftStore(window, proof, ownerCurrent,
-          (data) => scoped('local_sms_inspect', { proof: JSON.stringify(data) }, ownerCurrent),
-          (data, live) => scoped('local_sms_replace', data, live));
+          (data) => scoped(custody.inspect, { proof: JSON.stringify(data) }, ownerCurrent),
+          (data, live) => scoped(custody.replace, data, live),
+          custody.database);
         if (store === null) {
-          result.textContent = 'This browser could not open the simulated reply store.';
+          result.textContent = 'This browser could not open the text draft store.';
           return;
         }
         smsDrafts = { proof, store };

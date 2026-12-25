@@ -1,5 +1,7 @@
-// Only the disposable SMS host enables this store. The Web Lock orders
-// cooperating tabs through the IndexedDB commit observer.
+// The SMS composer's private draft store. It keeps drafts and the active
+// approval envelope; the Host verifies every observation through its custody
+// operations. The Web Lock orders cooperating tabs through the IndexedDB
+// commit observer.
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value === null || typeof value !== 'object') return value;
@@ -8,13 +10,12 @@ function canonical(value) {
 
 const exact = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 
-export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
+export function smsDraftStore(win, viewSession, isCurrent, inspect, replace, databaseName = 'diligent-simulated-sms-drafts') {
   const indexedDB = win.indexedDB;
   const locks = win.navigator?.locks;
   if (!indexedDB || !locks) return null;
 
   const prefix = `${viewSession}:`;
-  const databaseName = 'diligent-simulated-sms-drafts';
   let retired = false;
   const active = () => !retired && isCurrent();
   const open = () => new Promise((resolve, reject) => {

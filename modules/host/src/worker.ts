@@ -32,7 +32,7 @@ import { isRecord } from '../../../contracts/record-fields.ts';
 import type { Reader } from '../../../contracts/source-message.ts';
 import { OPERATION_PATH, RETURN_PATH, SESSION_COOKIE, THIS_PC } from './addresses.ts';
 import { BODY_LIMIT, readBody } from './body.ts';
-import { LOCAL_SMS_INSPECT, LOCAL_SMS_REPLACE, localSmsOperations, localSmsReplacementSession, localSmsWork } from './local-sms.ts';
+import { LOCAL_SMS_INSPECT, LOCAL_SMS_REPLACE, SMS_INSPECT, SMS_REPLACE, localSmsOperations, localSmsReplacementSession, localSmsWork, smsCustodyOperations } from './local-sms.ts';
 import { PART_TABLES, noCalendarFor, partsKeptChecks, partsWork } from './parts.ts';
 import type { CalendarFor } from './parts.ts';
 import { trialTallies } from './trial-tallies.ts';
@@ -219,6 +219,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       operations: [
         ...(ownerBrowser ? screenReplyOperations : operationList),
         ...addedOperations,
+        ...(sms === undefined ? [] : smsCustodyOperations),
         ...(localSms ? localSmsOperations : []),
       ],
     } : {}),
@@ -226,6 +227,8 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
       ...partsWork(store, access, readerFor(connections), connections, seeSentMessageId, calendarFor(connections), githubFor(env), automaticDirectFeeder, sms, recoveryClock, contactsFor(connections, key)),
       ...(added === undefined ? {} : added.work(store, connections, env)),
       ...(ownerBrowser ? replyRecovery(store, recoveryClock).work : {}),
+      ...(sms === undefined ? {} : localSmsWork(store, sms,
+        viewSession, { inspect: SMS_INSPECT, replace: SMS_REPLACE })),
       ...(localSms ? localSmsWork(store, sms!, viewSession) : {}),
     },
     ownerViewGuard,
@@ -301,10 +304,12 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   }
   const { caller, seen, standing, deviceKind } = await access.identify({ session: sessionCookie(request), token: bearer(request) });
   const localSmsOperation = name === LOCAL_SMS_INSPECT || name === LOCAL_SMS_REPLACE;
-  if (localSmsOperation && (!localSms || caller.kind !== 'you' || viewSession === null || viewSession === 'read')) {
+  const custodyOperation = localSmsOperation || name === SMS_INSPECT || name === SMS_REPLACE;
+  if (custodyOperation && (sms === undefined || (localSmsOperation && !localSms) ||
+      caller.kind !== 'you' || viewSession === null || viewSession === 'read')) {
     return json(200, refusal('not_allowed'));
   }
-  if (name === LOCAL_SMS_REPLACE && !localSmsReplacementSession(input, viewSession)) {
+  if ((name === LOCAL_SMS_REPLACE || name === SMS_REPLACE) && !localSmsReplacementSession(input, viewSession)) {
     return json(200, refusal('not_allowed', 'This replacement belongs to another editor session.'));
   }
   if (sms !== undefined && name === 'text_send' && isRecord(input) && Object.hasOwn(input, 'replaces')) {
@@ -313,7 +318,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
   if (sms !== undefined && name === 'text_send' && viewSession === 'read') {
     return json(200, refusal('not_allowed', 'A browser reply needs its current editor session.'));
   }
-  const bind = sms !== undefined && viewSession !== null && (SMS_VIEW_READS.has(name) || localSmsOperation || name === 'text_send');
+  const bind = sms !== undefined && viewSession !== null && (SMS_VIEW_READS.has(name) || custodyOperation || name === 'text_send');
   const bound = bind && caller.kind === 'you' ? await smsViewSession(caller.session) : null;
   if (bind && bound === null) return json(200, refusal(caller.kind === 'nobody' ? 'not_signed_in' : 'not_allowed'));
   if (bound !== null && viewSession !== 'read' && viewSession !== bound) {
