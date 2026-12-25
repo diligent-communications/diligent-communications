@@ -6,6 +6,16 @@ import { isId } from './who.ts';
 export const SMS_PICKUP_WINDOW_MS = 15 * 60 * 1_000;
 export const SMS_MAX_TEXT_BYTES = 2_048;
 export const SMS_MAX_PARTS = 32;
+// A picture text carries at most this many files, each and all together no
+// larger than this. The door reads a 65,536-byte body, so the base64url form of
+// the largest allowed set, with the longest text beside it, must fit there.
+export const SMS_MAX_FILES = 2;
+export const SMS_MAX_FILE_BYTES = 16_384;
+export const SMS_MAX_FILES_BYTES = 32_768;
+export const SMS_FILE_MIME = 'application/pdf';
+// The longest base64url of the files allowed together, and room for their
+// JSON names, digests, MIME and size fields.
+export const SMS_MAX_ATTACHMENTS_TEXT = 44_800;
 
 export type SmsSendingIdentity = Readonly<{
   line: string;
@@ -38,6 +48,9 @@ export type SmsIntent = Readonly<SmsSendingIdentity & {
   text: string;
   origin: SmsOrigin;
   revision: string;
+  // The ordered files of a picture text, absent when there are none, so an
+  // earlier approval of words alone keeps its exact fingerprint.
+  attachments?: readonly SmsFile[];
 }>;
 
 function isSmsOrigin(value: unknown): value is SmsOrigin {
@@ -64,9 +77,82 @@ function isSmsOrigin(value: unknown): value is SmsOrigin {
 const SMS_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 const utf8 = new TextEncoder();
 
-function isSmsText(value: unknown): value is string {
+export function isSmsText(value: unknown): value is string {
   return isText(value) && value.length <= SMS_MAX_TEXT_BYTES && utf8.encode(value).length <= SMS_MAX_TEXT_BYTES &&
     value.trim() !== '' && !SMS_TEXT_CONTROL.test(value);
+}
+
+// One ordered attachment of an approved text. `data` is the exact bytes, as
+// unpadded base64url; `digest` is their SHA-256 in lowercase hex and `size`
+// their count. Only a PDF travels, and `smsFileBytes` checks that it reads as
+// one, at its start and end, without trusting the name or MIME alone.
+export type SmsFile = Readonly<{
+  name: string;
+  mime: typeof SMS_FILE_MIME;
+  size: number;
+  digest: string;
+  data: string;
+}>;
+
+const FILE_FIELDS = ['name', 'mime', 'size', 'digest', 'data'] as const;
+const BASE64URL = /^[A-Za-z0-9_-]*$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+// The exact bytes of a checked file, or null when it is not one.
+export function smsFileBytes(value: unknown): Uint8Array | null {
+  if (!isRecord(value) || !hasFields(value, FILE_FIELDS) || value.mime !== SMS_FILE_MIME ||
+      typeof value.name !== 'string' || value.name.length === 0 || value.name.length > 120 ||
+      /[\u0000-\u001f\u007f]/.test(value.name) ||
+      typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size <= 0 ||
+      value.size > SMS_MAX_FILE_BYTES ||
+      typeof value.digest !== 'string' || !SHA256_HEX.test(value.digest) ||
+      typeof value.data !== 'string' || !BASE64URL.test(value.data) ||
+      value.data.length !== Math.ceil((value.size * 4) / 3)) {
+    return null;
+  }
+  let binary: string;
+  try {
+    const plain = value.data.replaceAll('-', '+').replaceAll('_', '/');
+    binary = atob(plain + '='.repeat((4 - (plain.length % 4)) % 4));
+  } catch {
+    return null;
+  }
+  if (binary.length !== value.size) {
+    return null;
+  }
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const head = new TextDecoder().decode(bytes.subarray(0, 5));
+  const tail = new TextDecoder().decode(bytes.subarray(Math.max(0, bytes.length - 64)));
+  return head === '%PDF-' && tail.includes('%%EOF') ? bytes : null;
+}
+
+export function isSmsFile(value: unknown): value is SmsFile {
+  return smsFileBytes(value) !== null;
+}
+
+// An ordered set of files, none over the limits of all of them together.
+export function areSmsFiles(value: unknown): value is readonly SmsFile[] {
+  return Array.isArray(value) && value.length <= SMS_MAX_FILES && value.every(isSmsFile) &&
+    value.reduce((total, file) => total + file.size, 0) <= SMS_MAX_FILES_BYTES;
+}
+
+// The exact ordered files, byte for byte and in order.
+export function sameSmsFiles(first: readonly SmsFile[], next: readonly SmsFile[]): boolean {
+  return first.length === next.length && first.every((file, index) => {
+    const other = next[index]!;
+    return file.name === other.name && file.mime === other.mime && file.size === other.size &&
+      file.digest === other.digest && file.data === other.data;
+  });
+}
+
+// The bytes must be the ones the approval named, not merely some PDF.
+export async function smsFileDigestMatches(file: SmsFile): Promise<boolean> {
+  const bytes = smsFileBytes(file);
+  if (bytes === null) {
+    return false;
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') === file.digest;
 }
 
 const NANP_DIAL_STRING = /^(?:(?:\+|(?:011|00) ?)?1[ .-]?)?(?:\d{10}|\d{3}([ .-])\d{3}\1\d{4}|\(\d{3}\) ?\d{3}[ .-]?\d{4})$/;
@@ -91,18 +177,26 @@ export function smsNumberOf(value: unknown): string | null {
   return canonical.startsWith('+1') && !/^\+1[2-9]\d{9}$/.test(canonical) ? null : canonical;
 }
 
+const INTENT_FIELDS = ['id', ...SENDING_IDENTITY_FIELDS, 'to', 'text', 'origin', 'revision'] as const;
+
 export function isSmsIntent(value: unknown): value is SmsIntent {
-  return isRecord(value) && hasFields(value, ['id', ...SENDING_IDENTITY_FIELDS, 'to', 'text', 'origin', 'revision']) &&
-    isId(value.id) && hasSendingIdentity(value) && isId(value.revision) &&
-    typeof value.to === 'string' && smsNumberOf(value.to) === value.to &&
-    isSmsText(value.text) && isSmsOrigin(value.origin);
+  if (!isRecord(value) ||
+      !hasFields(value, Object.hasOwn(value, 'attachments') ? [...INTENT_FIELDS, 'attachments'] : INTENT_FIELDS) ||
+      !isId(value.id) || !hasSendingIdentity(value) || !isId(value.revision) ||
+      typeof value.to !== 'string' || smsNumberOf(value.to) !== value.to || !isSmsOrigin(value.origin)) {
+    return false;
+  }
+  const files = value.attachments ?? [];
+  return areSmsFiles(files) && (files.length > 0 || !Object.hasOwn(value, 'attachments')) &&
+    (isSmsText(value.text) || (value.text === '' && files.length > 0));
 }
 
 // Compare two checked intents. The original request ID is checked at the door.
 export function isSameSmsIntent(first: SmsIntent, next: SmsIntent): boolean {
   if (first.id !== next.id || first.line !== next.line || first.phone !== next.phone ||
       first.sender_binding !== next.sender_binding || first.to !== next.to ||
-      first.text !== next.text || first.revision !== next.revision) {
+      first.text !== next.text || first.revision !== next.revision ||
+      !sameSmsFiles(first.attachments ?? [], next.attachments ?? [])) {
     return false;
   }
   const a = first.origin;
@@ -139,13 +233,15 @@ function sameAcceptance(first: SmsAcceptance, next: SmsAcceptance): boolean {
     first.sender_binding === next.sender_binding && first.accepted_at === next.accepted_at;
 }
 
+export type SmsJobPart = string | SmsFile;
+
 export type SmsReservedJob = Readonly<SmsAcceptance & {
   attempt: string;
   retry_of: string | null;
   claimed_at: string;
   expires_at: string;
   to: string;
-  parts: readonly [string, ...string[]];
+  parts: readonly [SmsJobPart, ...SmsJobPart[]];
 }>;
 
 const RESERVED_JOB_FIELDS = [
@@ -171,15 +267,29 @@ export function isSmsReservedJob(value: unknown): value is SmsReservedJob {
     return false;
   }
   let text = '';
+  let files = 0;
+  let fileBytes = 0;
   for (let index = 0; index < value.parts.length; index++) {
     const part = Object.getOwnPropertyDescriptor(value.parts, index);
-    if (part === undefined || !Object.hasOwn(part, 'value') || !isText(part.value) ||
-        text.length + part.value.length > SMS_MAX_TEXT_BYTES) {
+    if (part === undefined || !Object.hasOwn(part, 'value')) {
       return false;
     }
-    text += part.value;
+    if (typeof part.value === 'string') {
+      // The words come first; a file after one and words after a file would be
+      // two orders of the same payload.
+      if (files > 0 || !isText(part.value) || text.length + part.value.length > SMS_MAX_TEXT_BYTES) {
+        return false;
+      }
+      text += part.value;
+    } else {
+      if (!isSmsFile(part.value) || files === SMS_MAX_FILES) {
+        return false;
+      }
+      files++;
+      fileBytes += part.value.size;
+    }
   }
-  return isSmsText(text);
+  return fileBytes <= SMS_MAX_FILES_BYTES && (files > 0 ? text === '' || isSmsText(text) : isSmsText(text));
 }
 
 // Effects supplies the stored approved intent, current handoff state and exact
@@ -194,9 +304,16 @@ export function reserveSmsJob(intent: SmsIntent, handoff: SmsHandoffState, attem
     return null;
   }
   const expires_at = new Date(Date.parse(accepted_at) + SMS_PICKUP_WINDOW_MS).toISOString();
+  // The phone supplies the split of the words it will hand to the carrier; the
+  // approved files follow it in their exact order.
   const job = { intent: acceptedIntent, line, phone, sender_binding, accepted_at, attempt, retry_of, claimed_at,
-    expires_at, to: intent.to, parts: [...parts] };
-  return isSmsReservedJob(job) && job.parts.join('') === intent.text ? job : null;
+    expires_at, to: intent.to, parts: [...parts, ...(intent.attachments ?? [])] };
+  if (!isSmsReservedJob(job)) {
+    return null;
+  }
+  const text = job.parts.filter((part): part is string => typeof part === 'string').join('');
+  const files = job.parts.filter((part): part is SmsFile => typeof part !== 'string');
+  return text === intent.text && sameSmsFiles(files, intent.attachments ?? []) ? job : null;
 }
 
 export type SmsJobAck = Readonly<{ intent: string; attempt: string; phone: string; digest: string }>;
@@ -423,7 +540,7 @@ export type SmsStatus = Readonly<SmsAcceptance & {
   version: number;
   approval_closure?: SmsApprovalClosure;
 } & (
-  | { state: 'queued' | 'expired' | 'confirmation_needed' | 'stopped'; pickup: null; receipt: null; conflict: null }
+  | { state: 'queued' | 'expired' | 'confirmation_needed' | 'stopped' | 'cancelled'; pickup: null; receipt: null; conflict: null }
   | { state: 'sending'; pickup: SmsPickup; receipt: null; conflict: null }
   | { state: Exclude<ReceiptState, 'not_sent'>; pickup: SmsPickup; receipt: SmsReceipt; conflict: null }
   | { state: 'not_sent'; pickup: SmsPickup; receipt: SmsReceipt; conflict: null; closed_at: string }
@@ -457,7 +574,8 @@ export function isSmsStatus(value: unknown): value is SmsStatus {
       (value.state !== 'conflict' && value.conflict !== null)) {
     return false;
   }
-  if (value.state === 'queued' || value.state === 'expired' || value.state === 'confirmation_needed' || value.state === 'stopped') {
+  if (value.state === 'queued' || value.state === 'expired' || value.state === 'confirmation_needed' || value.state === 'stopped' ||
+      value.state === 'cancelled') {
     return value.pickup === null && value.receipt === null &&
       (value.state === 'confirmation_needed' ? hasClosure : value.state !== 'expired' || hasClosure || at >= expires);
   }
@@ -661,10 +779,11 @@ function permitsAttemptChange(previous: SmsStatus, next: SmsStatus, transition: 
 // Ordinary progress, including the first adoption from queued to sending.
 // A change between two pickups uses the retry or older-conflict edge above.
 const STATUS_TRANSITIONS: Readonly<Record<SmsStatus['state'], readonly SmsStatus['state'][]>> = {
-  queued: ['queued', 'expired', 'confirmation_needed', 'stopped', 'sending'],
+  queued: ['queued', 'expired', 'confirmation_needed', 'stopped', 'cancelled', 'sending'],
   expired: ['expired'],
   confirmation_needed: ['confirmation_needed'],
   stopped: ['stopped'],
+  cancelled: ['cancelled'],
   sending: ['sending', 'unknown', 'not_sent', 'partial', 'awaiting_send_confirmation', 'sent', 'delivered', 'conflict'],
   unknown: ['unknown', 'not_sent', 'partial', 'awaiting_send_confirmation', 'sent', 'delivered', 'conflict'],
   not_sent: ['not_sent', 'conflict'],

@@ -379,11 +379,15 @@ for (const [label, setUp] of [
       assert.equal((await matterNow(id)).state, 'done');
       const undo = q(page, '[data-notice-undo]');
       assert.equal(undo.hidden, false, 'the notice offers Undo');
+      undo.focus();
       await undo.fire('click');
       await eventually(async () => (await matterNow(id)).state === was.state, 'the matter put back');
       const now = await matterNow(id);
       assert.deepEqual([now.state, now.snoozed_until], [was.state, was.snoozed_until]);
       await page.idle();
+      // The restored matter's ordinary Done, not Try again, continues.
+      assert.notEqual(page.document.activeElement, q(page, '[data-retry]'), 'focus leaves Try again');
+      assert.equal(page.document.activeElement, box.querySelector('.brief-done'), 'focus continues at the restored matter action');
     });
     await it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' });
   });
@@ -504,11 +508,16 @@ for (const [label, hash, setUp] of [
       // Undo puts it back as it was, and its row is drawn again.
       const undo = q(page, '[data-notice-undo]');
       assert.equal(undo.hidden, false, 'the notice offers Undo');
+      undo.focus();
       await undo.fire('click');
       await eventually(async () => (await matterNow(id)).state === was.state, 'the matter put back');
       await page.until(() => rowOf() !== undefined, 'its row back in the grid');
       assert.equal(stubTitles(page).filter((title) => title === was.title).length, 1);
       await page.idle();
+      // The restored row, not the broad region the change came from, continues.
+      assert.notEqual(page.document.activeElement, q(page, '[data-scroll="rows"]'), 'focus leaves the broad region');
+      assert.notEqual(page.document.activeElement, q(page, '[data-retry]'), 'focus leaves Try again');
+      assert.equal(page.document.activeElement, rowOf()!.querySelector('.row-title'), 'focus continues at the restored row');
       // The matter is open again for the tests after this one, whatever happened here.
     }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
   });
@@ -612,6 +621,7 @@ for (const heldRead of ['sort_status', 'settings_get', 'event_list', 'brief_list
       const notice = q(page, '[data-notice]');
       const note = q(page, '[data-notice-text]');
       const undo = q(page, '[data-notice-undo]');
+      const restoredRow = () => [...page.document.querySelectorAll('.stub-row')].find((one) => one.querySelector('.row-title')?.textContent === was.title);
       const held = page.hold(heldRead);
       try {
         const done = doneOf(page, was.title);
@@ -631,11 +641,12 @@ for (const heldRead of ['sort_status', 'settings_get', 'event_list', 'brief_list
         const doneReads = briefReads();
         undo.focus();
         await undo.fire('click');
-        assert.equal(page.document.activeElement, q(page, '[data-scroll="rows"]'), 'Undo returns focus to the scroll region');
         await eventually(async () => (await matterNow(id)).state === was.state, 'the Undo write confirms before release');
         await page.until(() => briefReads() > doneReads, 'the confirmed Undo starts its own Brief read');
         await page.until(() => stubTitles(page).includes(was.title) && count.textContent === before, 'the restored row and count before release');
         assert.equal(notice.hidden, true, 'using Undo dismisses the Done notice');
+        await page.until(() => page.document.activeElement === restoredRow()?.querySelector('.row-title'), 'Undo continues at the restored row');
+        assert.notEqual(page.document.activeElement, q(page, '[data-retry]'), 'Undo does not continue at Try again');
       } finally {
         held.release();
       }
@@ -643,8 +654,215 @@ for (const heldRead of ['sort_status', 'settings_get', 'event_list', 'brief_list
       assert.equal(stubTitles(page).filter((title) => title === was.title).length, 1);
       assert.equal(count.textContent, before);
       assert.equal(notice.hidden, true, 'the old read cannot replay Done');
-      assert.equal(page.document.activeElement, q(page, '[data-scroll="rows"]'), 'the old read cannot steal focus');
+      assert.equal(page.document.activeElement, restoredRow()?.querySelector('.row-title'), 'the old read cannot steal focus');
     }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
+  });
+}
+
+for (const wide of [false, true]) {
+  test(`Undo keeps focus on the restored row through a delayed lane redraw on ${wide ? 'a wide screen' : 'a phone'}, without stealing deliberate focus`, async () => {
+    const id = it.brief.matters.registration!;
+    const was = await matterNow(id);
+    const grid = stubGrid(WORKS);
+    await withPage('#/', { wide, grid }, async (page) => {
+      const rowOf = (): PageNode | undefined => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')?.textContent === was.title);
+      const repaintRow = (): void => {
+        const currentRow = rowOf();
+        const table = currentRow?.parent;
+        if (!table) return;
+        const fresh = (page.document as unknown as { createElement(tag: string): PageNode }).createElement('div');
+        fresh.setAttribute('class', 'stub-row tabulator-row');
+        const link = (page.document as unknown as { createElement(tag: string): PageNode }).createElement('a');
+        link.setAttribute('class', 'row-title');
+        link.setAttribute('href', `#/matter/${id}`);
+        link.textContent = was.title;
+        fresh.append(link);
+        table.replaceChildren(fresh);
+      };
+      await page.until(() => rowOf() !== undefined, 'the rows drawn in the grid');
+      await page.idle();
+
+      const done = rowOf()!.querySelector('.cell-done button')!;
+      await done.fire('click');
+      const notice = q(page, '[data-notice]');
+      const undo = q(page, '[data-notice-undo]');
+      await page.until(() => !notice.hidden && !undo.hidden && rowOf() === undefined, 'Done notice and row removed');
+
+      undo.focus();
+      await undo.fire('click');
+      await page.until(() => rowOf() !== undefined, 'restored row drawn');
+      await page.until(() => page.document.activeElement === rowOf()?.querySelector('.row-title'), 'initial restored-row focus');
+      const firstTitle = page.document.activeElement;
+
+      // Simulate dilli-grid ResizeObserver table.redraw(true) rebuilding the restored row's cells.
+      repaintRow();
+      assert.equal(page.document.activeElement, null, 'rebuilding cells temporarily drops focus');
+      await page.until(
+        () => page.document.activeElement !== null && page.document.activeElement !== firstTitle && page.document.activeElement === rowOf()?.querySelector('.row-title'),
+        'restored row regains focus after delayed cell rebuild',
+      );
+      assert.notEqual(page.document.activeElement, q(page, '[data-filter]'), 'focus does not fall back to filter');
+
+      // Moving focus deliberately to the filter stops following the restored row.
+      const filter = q(page, '[data-filter]');
+      filter.focus();
+      await page.document.fire('focusin', { target: filter });
+      repaintRow();
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      assert.equal(page.document.activeElement, filter, 'deliberate filter focus is preserved');
+      await page.idle();
+    }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
+  });
+}
+
+test('Undo in flight does not steal deliberate focus moved to the Brief filter', async () => {
+  const id = it.brief.matters.registration!;
+  const was = await matterNow(id);
+  const grid = stubGrid(WORKS);
+  await withPage('#/', { wide: false, grid }, async (page) => {
+    const rowOf = (): PageNode | undefined => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')?.textContent === was.title);
+    await page.until(() => rowOf() !== undefined, 'the rows drawn in the grid');
+    await page.idle();
+
+    await rowOf()!.querySelector('.cell-done button')!.fire('click');
+    const undo = q(page, '[data-notice-undo]');
+    await page.until(() => !undo.hidden && rowOf() === undefined, 'Done notice shown');
+
+    const heldUndo = page.hold('matter_set_state', 10_000, (input) => input.to === 'open');
+    try {
+      undo.focus();
+      await undo.fire('click');
+      await heldUndo.reached;
+      const filter = q(page, '[data-filter]');
+      filter.focus();
+      await page.document.fire('focusin', { target: filter });
+    } finally {
+      heldUndo.release();
+    }
+    await page.until(() => rowOf() !== undefined, 'restored row drawn');
+    await page.idle();
+    assert.equal(page.document.activeElement, q(page, '[data-filter]'), 'deliberate filter focus while Undo was in flight is preserved');
+  }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
+});
+
+test('phone Undo waits through a scrollbar-threshold refit redraw before placing focus on the restored row', async () => {
+  const id = it.brief.matters.registration!;
+  const was = await matterNow(id);
+  let renders = 0;
+  let releaseRefit: (() => void) | null = null;
+  let refitPending = false;
+  const grid = stubGrid({
+    mount: () => Promise.resolve(true),
+    render(paint) {
+      renders += 1;
+      if (refitPending) {
+        refitPending = false;
+        return new Promise<boolean>((resolve) => {
+          releaseRefit = () => {
+            paint();
+            resolve(true);
+          };
+        });
+      }
+      return Promise.resolve(true);
+    },
+    late: false,
+  });
+  let resizeCallback: (() => void) | null = null;
+  const FakeResizeObserver = class {
+    constructor(cb: () => void) {
+      resizeCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  await withPage('#/', { wide: false, grid, window: { ResizeObserver: FakeResizeObserver } }, async (page) => {
+    const kinds = q(page, '[data-kinds]') as PageNode & { clientWidth?: number };
+    kinds.clientWidth = 360;
+    const rowOf = (): PageNode | undefined => page.document.querySelectorAll('.stub-row').find((one) => one.querySelector('.row-title')?.textContent === was.title);
+    await page.until(() => rowOf() !== undefined, 'the rows drawn in the grid');
+    await page.idle();
+
+    await rowOf()!.querySelector('.cell-done button')!.fire('click');
+    const undo = q(page, '[data-notice-undo]');
+    await page.until(() => !undo.hidden && rowOf() === undefined, 'Done notice shown');
+
+    // When Undo restores the row, simulate the phone scrollbar returning and narrowing kinds.clientWidth.
+    kinds.clientWidth = 345;
+    refitPending = true;
+    const beforeUndoRenders = renders;
+    undo.focus();
+    await undo.fire('click');
+    await eventually(async () => (await matterNow(id)).state === was.state, 'Undo saved');
+    await page.until(() => renders > beforeUndoRenders, 'Undo render started');
+    // Trigger the ResizeObserver phone refit while the restored row is settling.
+    resizeCallback?.();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    releaseRefit?.();
+    await page.until(() => page.document.activeElement === rowOf()?.querySelector('.row-title'), 'restored row receives focus after refit settles');
+    assert.notEqual(page.document.activeElement, q(page, '[data-filter]'), 'focus does not fall back to the Brief filter');
+    await page.idle();
+  }).finally(() => it.atCommandLine.call('matter_set_state', { matter: id, to: 'open' }));
+});
+
+for (const wide of [false, true]) {
+  test(`Brief Try again restores rows and focuses the Brief rows control on ${wide ? 'a wide screen' : 'a phone'}, while stale or failed retries cannot steal newer focus`, async () => {
+    const grid = stubGrid(WORKS);
+    await withPage('#/', { wide, grid }, async (page) => {
+      const retry = q(page, '[data-retry]');
+      const rows = q(page, '[data-scroll="rows"]');
+      await page.until(() => page.document.querySelectorAll('.stub-row').length > 0, 'initial rows drawn');
+      await page.idle();
+
+      // Controlled isolated load failure on Waiting navigation.
+      page.rewrite('brief_list', () => ({ result: 'unavailable', description: 'Brief unavailable' }), { unsent: true });
+      page.go('#/?show=waiting');
+      await page.until(() => !retry.hidden, 'Try again shown after isolated load failure');
+      await page.idle();
+
+      // Ordinary Try again recovers rows and places keyboard focus on the Brief rows control.
+      retry.focus();
+      await retry.fire('click');
+      await page.until(() => retry.hidden && q(page, '[data-view="brief"]').hidden === false, 'Try again hidden after recovery');
+      await page.until(() => page.document.activeElement === rows, 'Brief rows control holds focus after Try again');
+
+      // A failed retry or a stale retry cannot steal newer deliberate focus.
+      page.rewrite('brief_list', () => ({ result: 'unavailable', description: 'Brief unavailable' }), { unsent: true, times: 2 });
+      page.go('#/');
+      await page.until(() => !retry.hidden, 'Try again shown again');
+      await page.idle();
+
+      const navWaiting = q(page, '[data-nav="waiting"]');
+      const heldFailed = page.hold('brief_list', 10_000);
+      try {
+        retry.focus();
+        await retry.fire('click');
+        await heldFailed.reached;
+        navWaiting.focus();
+        await page.document.fire('focusin', { target: navWaiting });
+      } finally {
+        heldFailed.release();
+      }
+      await page.idle();
+      assert.equal(retry.hidden, false, 'failed retry keeps Try again shown');
+      assert.equal(page.document.activeElement, navWaiting, 'failed retry does not steal newer focus');
+
+      // A slow retry superseded by deliberate focus move cannot steal focus when it succeeds.
+      const heldStale = page.hold('brief_list', 10_000);
+      try {
+        retry.focus();
+        await page.document.fire('focusin', { target: retry });
+        await retry.fire('click');
+        await heldStale.reached;
+        navWaiting.focus();
+        await page.document.fire('focusin', { target: navWaiting });
+      } finally {
+        heldStale.release();
+      }
+      await page.until(() => retry.hidden && page.document.querySelectorAll('.stub-row').length > 0, 'rows return');
+      await page.idle();
+      assert.equal(page.document.activeElement, navWaiting, 'stale retry does not steal newer focus');
+    });
   });
 }
 

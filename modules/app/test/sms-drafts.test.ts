@@ -59,3 +59,52 @@ test('a stalled Host request releases other SMS drafts and cannot publish after 
     });
   }
 });
+
+test('replacement proofs name the predecessor by identity and keep only the new bytes', async () => {
+  const win = { indexedDB: standInIndexedDB(), navigator: { locks: standInWebLocks() } };
+  const calls: { kind: 'inspect' | 'replace'; data: Record<string, unknown> }[] = [];
+  const inspect = async (data: Record<string, unknown>) => {
+    calls.push({ kind: 'inspect', data });
+    return { result: 'verified', snapshot: { status: { state: 'sent' } }, kept: { result: 'accepted' }, target: mount.origin };
+  };
+  const replace = async (data: Record<string, unknown>) => {
+    calls.push({ kind: 'replace', data });
+    return { result: 'accepted' };
+  };
+  const tab = smsDraftStore(win, 'owner-session', () => true, inspect, replace);
+  const choice = { party: 'sampleparty', to: '+13605550131', line: 'sampleline' };
+  const mount = { key: 'original', sourceLine: choice.line, origin: { kind: 'conversation', thread: 'samplethread' } };
+  const huge = 'a'.repeat(43_000);
+  const predecessorInput = {
+    intent: 'intentprevious', request_id: 'requestprevious', line: choice.line, phone: 'samplephone',
+    sender_binding: 'samplebinding', to: choice.to, revision: 'samplerevision', confirm: true,
+    text: 'Old text.', attachments: huge,
+  };
+  const input = {
+    intent: 'intentnew', request_id: 'requestnew', replaces: predecessorInput.intent, line: choice.line,
+    phone: 'samplephone', sender_binding: 'samplebinding', to: choice.to, revision: 'samplerevision',
+    confirm: true, text: 'New text.', attachments: huge,
+  };
+  const replacementProof = { scope: mount, choice, path: [{ intent: input.replaces, answer: {} }], source: {} };
+  const approval = {
+    input, choice, accepted: false, draftVersion: 'draftversion', replacementProof,
+    rollback: { accepted: true, input: predecessorInput },
+  };
+  const slot = JSON.stringify([choice.party, choice.to, choice.line]);
+  await tab.update(mount.key, () => ({
+    active: approval, drafts: { [slot]: { version: approval.draftVersion, text: input.text, conflicts: [] } },
+  }));
+
+  assert.equal((await tab.sendSmsReplacement(mount.key, input, replacementProof, () => true)).result, 'accepted');
+  const sent = calls.find((one) => one.kind === 'replace')!.data;
+  const sentProof = JSON.parse(String(sent.proof));
+  assert.deepEqual(sentProof.approval, { intent: predecessorInput.intent, request_id: predecessorInput.request_id });
+  assert.equal(sentProof.approval.attachments, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(sent)) < 65_536);
+
+  calls.length = 0;
+  assert.equal((await tab.readSmsReplacementDisposition(mount.key, input)).result, 'kept');
+  const inspectData = calls.find((one) => one.kind === 'inspect')!.data;
+  assert.equal(inspectData.approval, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify({ proof: JSON.stringify(inspectData) })) < 65_536);
+});

@@ -45,6 +45,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private val textsReadable = MutableStateFlow(false)
+    private val sendSmsAllowed = MutableStateFlow(false)
+    private var sendPromptedThisSession = false
+
+    /**
+     * Android's runtime grant of SEND_SMS, for the texts a person approved in Diligent.
+     * The app asks only when the person taps Allow sending, and never grants it itself.
+     */
+    private val sendSmsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        sendSmsAllowed.value = (application as DiligentPhoneApplication).outbound.canSendText()
+    }
+
+    private fun requestOrOpenSendSmsAccess() {
+        if (!sendPromptedThisSession) {
+            sendPromptedThisSession = true
+            sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+            return
+        }
+        // Android shows the request at most a few times: App info is where the person can allow it.
+        openAppDetailsSettings()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +81,8 @@ class MainActivity : ComponentActivity() {
             val textsState by texts.state.collectAsState()
             val textsRunning by texts.running.collectAsState()
             val canReadSms by textsReadable.collectAsState()
+            val canSendSms by sendSmsAllowed.collectAsState()
+            val outboundState by app.outbound.state.collectAsState()
             DiligentTheme {
                 DiligentPhoneApp(
                     snapshot = snapshot,
@@ -69,13 +93,16 @@ class MainActivity : ComponentActivity() {
                     onUnpair = { coordinator.unpair() },
                     onRequestNotifications = { requestOrOpenNotificationSettings() },
                     onOpenBatterySettings = { openAppBatterySettings() },
-                    texts = TextsView(state = textsState, canRead = canReadSms, running = textsRunning),
+                    texts = TextsView(state = textsState, canRead = canReadSms, running = textsRunning,
+                        canSend = canSendSms, canSendFiles = app.outbound.canSendFiles(),
+                        fileSupportReason = app.outbound.fileSupportReason(), outbound = outboundState),
                     onTextsTurnOn = { turnOnTexts() },
                     onTextsTurnOff = {
                         app.textWatch.stopWatching()
                         texts.turnOff()
                     },
                     onAllowSms = { requestOrOpenSmsAccess() },
+                    onAllowSend = { requestOrOpenSendSmsAccess() },
                     onSendTextsNow = { texts.launchSync() },
                 )
             }
@@ -87,11 +114,15 @@ class MainActivity : ComponentActivity() {
         val app = application as DiligentPhoneApplication
         app.coordinator.refreshHealth()
         app.texts.refresh()
+        app.outbound.refresh()
         textsReadable.value = app.texts.canRead()
+        sendSmsAllowed.value = app.outbound.canSendText()
         if (app.texts.state.value.consent) {
             if (textsReadable.value) app.textWatch.watch()
             app.texts.launchSync()
         }
+        // The outbound engine checks the pairing, the Texts door and its own saved work itself.
+        app.outbound.launchSync()
     }
 
     private fun turnOnTexts() {

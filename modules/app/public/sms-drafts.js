@@ -87,7 +87,10 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
         proof.path[0].intent !== predecessor.input.intent || predecessor.input.intent !== approval.input.replaces ||
         !exact(proof.choice, approval.choice)) return null;
     const draft = { version: approval.draftVersion ?? null, text: approval.input.text };
-    const evidence = { session: viewSession, scope: proof.scope, input: approval.input, approval: predecessor.input,
+    // The predecessor is named by its durable identity, never by resending its
+    // attachment bytes. The install looks the approval up and verifies freshness.
+    const evidence = { session: viewSession, scope: proof.scope, input: approval.input,
+      approval: { intent: predecessor.input.intent, request_id: predecessor.input.request_id },
       observed: proof.path[0].answer, source: proof.source, choice: proof.choice, draft };
     return { request_id: approval.input.request_id, proof: JSON.stringify(canonical(evidence)) };
   }
@@ -164,7 +167,7 @@ export function smsDraftStore(win, viewSession, isCurrent, inspect, replace) {
       if (!approval || approval.accepted || !exact(approval.input, input)) return unavailable;
       const request = replacementRequest(approval);
       if (!request) return unavailable;
-      const answer = await inspect({ purpose: 'disposition', approval: input, request });
+      const answer = await inspect({ purpose: 'disposition', request });
       return answer.result === 'verified' && await observeApproval(key, approval, () => true)
         ? { result: 'kept', input, answer: answer.kept } : unavailable;
     },

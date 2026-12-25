@@ -46,6 +46,7 @@ export type Access = {
   work: Readonly<Record<string, Work>>;
   sessionStanding: OwnerSession;
   prepareAgent(id: string): Promise<Write | null>;
+  agentRegistered(id: string): Promise<Write | null>;
   capture(lines: CaptureLines): Readonly<Record<string, Work>>;
   captureHealth: ReturnType<typeof captureHealthAccess> & { sessionHolds(session: string): Write };
 };
@@ -399,6 +400,10 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
     },
     async prepareAgent(id) {
       const query = "SELECT 1 FROM access_agents WHERE id = ? AND is_on = 1 AND level IN ('prepare', 'act')";
+      return (await store.rows(query, id)).length === 1 ? stillTrue(query, [id]) : null;
+    },
+    async agentRegistered(id) {
+      const query = 'SELECT 1 FROM access_agents WHERE id = ?';
       return (await store.rows(query, id)).length === 1 ? stillTrue(query, [id]) : null;
     },
     capture: (lines) => captureWork(store, lines),

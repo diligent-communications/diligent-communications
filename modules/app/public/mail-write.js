@@ -213,6 +213,11 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
   const waitingForFirstSave = (draft) => draft.prepared !== null && draft.id === null;
   const firstReply = (draft) => draft.id === null && draft.kind === 'reply' && draft.parent !== null &&
     draft.prepared === null && !draft.copyReply;
+  const canRecoverReplacement = (draft, attempt = draft.attempt) =>
+    attempt !== null && attempt.input?.guard_reply === 'guard' &&
+    (attempt.replacement === true || draft.sharedReply?.verifySent !== undefined);
+  const hostNotReachableFirstReply = (draft, attempt = draft.attempt) =>
+    attempt?.hostNotReachable === true && attempt.input?.guard_reply === 'guard' && !canRecoverReplacement(draft, attempt);
   const savedReply = (draft) => ({ kind: draft.kind, parent: draft.parent, originalSubject: draft.originalSubject, thread: draft.thread });
   const replyKey = (kind, thread, message) => `compose:${kind}:${thread}:${message}`;
   const sharedKey = (thread, message) => `brief-reply:${thread}:${message}`;
@@ -506,7 +511,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.block === 'reply_saved_edits' ? button('Save edits', () => void save(draft, true)) : null,
       firstReply(draft) && draft.block !== null && !STOP_SAVE.includes(draft.block) &&
         draft.block !== 'unavailable' && draft.block !== 'needs_sign_in' ? button('Retry save', () => void save(draft, true)) : null,
-      draft.block === 'reply_save_unknown' && draft.attempt !== null
+      draft.block === 'reply_save_unknown' && draft.attempt !== null && !hostNotReachableFirstReply(draft)
         ? button(draft.attempt.input.guard_reply ? 'Resume save' : 'Check save', () => void resumeSharedReply(draft, true)) : null,
       ['reply_discarded', 'reply_retired', 'reply_sent'].includes(draft.block) ? button('Save as new draft', () => {
         if (draft.confirming) return;
@@ -725,7 +730,10 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       draft.status = result === 'reply_save_unknown' ? WHY.reply_save_unknown : `Not saved · ${why ?? 'This draft could not be saved.'}`;
       const closing = draft.closing;
       draft.closing = false;
-      void remember(draft);
+      if (result === 'reply_save_unknown') {
+        await remember(draft);
+        if (lostSaveScope(draft)) return;
+      } else void remember(draft);
       if (closing && isOpen(draft)) {
         dismiss(draft);
         notice(draft.status);
@@ -831,6 +839,9 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
       if (shared !== undefined) await cache.remove('compose', account, shared.key);
       // A guarded preflight refusal can carry a more specific reason.
       return { ...answer, result: answer.result === 'refused' ? answer.reason ?? answer.result : answer.result };
+    }
+    if (answer.result === 'not_reachable' && !inspect && !canRecoverReplacement(draft, attempt)) {
+      attempt.hostNotReachable = true;
     }
     return unknown;
   }
@@ -1118,7 +1129,7 @@ export function mailWriter({ el, icon, call, scope, readParent, notice, readOnly
           if (options.block === 'reply_original_unavailable' || options.block === 'reply_save_unknown') options.status = WHY[options.block];
         }
         const draft = mount(area, options);
-        if (options.block === 'reply_save_unknown' && draft.attempt !== null) void resumeSharedReply(draft);
+        if (options.block === 'reply_save_unknown' && draft.attempt !== null && !hostNotReachableFirstReply(draft)) void resumeSharedReply(draft);
         return draft;
       }
       const [answer, parent] = await Promise.all([call('settings_get'), message === null ? null : readParent(thread, message.id)]);

@@ -8,16 +8,25 @@ Minimal Android capture companion app for [Diligent Communications](../README.md
 - **Sealed token storage:** Device tokens (`dld_...`) are sealed with an Android KeyStore AES-256-GCM key inside `noBackupFilesDir`, excluded from cloud backup and device transfer (`allowBackup="false"`).
 - **Check-in health:** Periodic 15-minute `JobScheduler` floor and manual **Check in now** calling `POST /api/capture_report` with `Authorization: Bearer <token>`, no redirects followed, and truthful P1 health readings (`sms_permission: false`, `call_log_permission: false`, live battery setting and standby bucket).
 - **Visible failure:** Immediate local notification on `switched_off` or `not_signed_in` refusal, stale warning after 3 hours without a noted check-in, offline retry state, clock-skew warning, and in-flight cancellation.
-- **Minimal permissions:** Declares `android.permission.INTERNET`, `android.permission.POST_NOTIFICATIONS` and, for P2, `android.permission.READ_SMS`. Does not request any other SMS or MMS permission, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
+- **Minimal permissions:** Declares `android.permission.INTERNET`, `android.permission.POST_NOTIFICATIONS`, `android.permission.ACCESS_NETWORK_STATE` and `android.permission.RECEIVE_BOOT_COMPLETED` (both for the scheduled jobs, granted at install), `android.permission.READ_SMS` for P2 and `android.permission.SEND_SMS` for P3. Does not request any other SMS or MMS permission, contacts, call log, microphone, camera, or default SMS/dialer/call-screening roles.
 
 ## Scope in P2
 
 - **Texts capture (SMS):** After the person turns texts capture on in the app and Android grants [`READ_SMS`](https://developer.android.com/reference/android/Manifest.permission#READ_SMS), new finished received and sent texts are read from [`Telephony.Sms`](https://developer.android.com/reference/android/provider/Telephony.Sms) and each is sent once through `POST /api/text_add`. Texts already on the phone are not sent. No [`RECEIVE_SMS`](https://developer.android.com/reference/android/Manifest.permission#RECEIVE_SMS): a content trigger on the SMS store catches both directions.
 - **Three separate gates:** `READ_SMS` is hard restricted, so it cannot be held until the installer on record allowlists it ([`setWhitelistedRestrictedPermissions`](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setWhitelistedRestrictedPermissions(java.util.Set))). Android's runtime permission prompt and the person's capture consent in the app are separate from that and from each other. The app works around none of them; when Android will not ask, it opens App info to allow SMS under Permissions.
+- **After a reboot:** capture that was on carries on after the first unlock without opening the app, from the same bookmarks; nothing older is sent.
 - **Texts door:** texts are read and sent only after a check-in Diligent noted for the current pairing says the Texts door is on.
 - **Not in P2:** picture messages (MMS) and the daily count (P3), chat (RCS), calls, people, sending texts and the default SMS role.
 
 See [CONTEXT.md](CONTEXT.md) for the bookmark, retry and state rules.
+
+## Scope in P3
+
+- **Approved outbound sending:** after the person approves one text in Diligent and grants `SEND_SMS`, the phone reserves the install's job, saves it and every file, acknowledges the exact saved payload, claims the submission, hands it to Android once, and reports what Android proved for each part. A restart after the handoff never sends again.
+- **PDF payloads:** up to two PDFs travel with one text, in order, each checked against its MIME, size, count and SHA-256 before it is saved. They are deleted when the install settles or discards the attempt.
+- **Picture texts are refused whole:** this build has no qualified MMS transport, so a job with a PDF is reported not sent. Nothing is dropped, converted to a link or sent as words alone.
+
+See [CONTEXT.md](CONTEXT.md) for the outbound lifecycle rules.
 
 ## Building and testing locally
 

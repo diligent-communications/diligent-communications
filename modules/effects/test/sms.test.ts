@@ -148,6 +148,7 @@ test('SMS upgrade is additive and only a guarded, exact owner request can queue 
   assert.equal((await disabled.run(smsOwner, 'text_send_attempt_status', { intent: smsExample.intent })).answer.result, 'unavailable');
   assert.equal((await disabled.run(smsOwner, 'text_send', smsExample)).answer.result, 'unavailable');
   assert.equal((await disabled.run(smsOwner, 'text_send_status', { intent: smsExample.intent })).answer.result, 'unavailable');
+  assert.equal((await disabled.run(smsOwner, 'text_send_cancel', { intent: smsExample.intent, request_id: 'cancel-off' })).answer.result, 'unavailable');
   assert.equal((await d.door.run({ kind: 'agent', id: 'agent1', name: 'Fabricated agent', level: 'act', on: true },
     'text_send', { ...smsExample, request_id: 'agent-denial' })).answer.result, 'not_allowed');
   assert.equal((await d.door.run({ kind: 'device', id: 'device1', on: true,
@@ -723,4 +724,33 @@ test('reservation and the owner retry retain both original clock bounds through 
   assert.deepEqual((await d.outbox.history(a.intent)).at(-1)?.status, closed);
   assert.deepEqual(await d.store.rows('SELECT cutoff_closed FROM effects_sms_outbox WHERE intent = ?', other.intent), [{ cutoff_closed: 1 }]);
   assert.deepEqual(await d.store.rows("SELECT request_id FROM operations_requests WHERE request_id = 'crossing-retry'"), []);
+});
+
+test('a PDF-only approval expires exactly once across kept text_send replays', async (t) => {
+  const d = await (await smsFixture(t)).start();
+  const bytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const file = {
+    name: 'only.pdf', mime: 'application/pdf', size: bytes.length,
+    digest: createHash('sha256').update(bytes).digest('hex'), data: Buffer.from(bytes).toString('base64url'),
+  };
+  const approval = { ...smsExample, text: '', attachments: JSON.stringify([file]), intent: 'pdfonly1', request_id: 'pdf-only-request-1' };
+  const first = await send(d, approval);
+  assert.equal(first.answer.result, 'accepted');
+  const at = '2026-01-02T03:19:00.000Z';
+  await d.time(at);
+
+  // The kept answer does not renew the approval: the first replay after expiry closes it once.
+  const replay = await send(d, approval);
+  assert.deepEqual(replay.answer, first.answer);
+  assert.deepEqual(await d.store.rows("SELECT version, json_extract(status, '$.state') AS state, cutoff_closed FROM effects_sms_outbox WHERE intent = 'pdfonly1'"),
+    [{ version: 2, state: 'expired', cutoff_closed: 1 }]);
+  const history = await d.outbox.history('pdfonly1');
+  assert.deepEqual(history.map(({ status }) => status.state), ['queued', 'expired']);
+  assert.deepEqual(history[1]?.status.approval_closure, { reason: 'elapsed', at });
+
+  // Another replay and a status read leave that one expiry and its history unchanged.
+  assert.deepEqual((await send(d, approval)).answer, first.answer);
+  const statusAnswer = (await d.door.run(smsOwner, 'text_send_status', { intent: 'pdfonly1' })).answer as { status?: { state?: string } };
+  assert.equal(statusAnswer.status?.state, 'expired');
+  assert.deepEqual((await d.outbox.history('pdfonly1')).map(({ status }) => status.state), ['queued', 'expired']);
 });

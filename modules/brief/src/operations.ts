@@ -110,8 +110,8 @@ export const briefOperations: readonly Operation[] = [
     name: 'matter_edit',
     part: 'brief',
     meaning:
-      'Change the title, notes, due date, kind or lane of a matter. Give the version of the matter that was shown. Each field changed is then the person\'s.',
-    level: 'you',
+      'Change the title, notes, due date, kind or lane of a matter. Give the version of the matter that was shown. Each field changed is then the person\'s. An agent needs the owner\'s Brief authority.',
+    level: 'act',
     changes: true,
     request_id: true,
     input: {
@@ -132,8 +132,8 @@ export const briefOperations: readonly Operation[] = [
   {
     name: 'matter_set_state',
     part: 'brief',
-    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open. Give the version shown to apply the change only to that version.',
-    level: 'you',
+    meaning: 'Mark a matter done, waiting, snoozed until a time, or dismissed, or reopen it with open. Give the version shown to apply the change only to that version; an agent must give it, and may only dismiss, restore or reopen. An agent needs the owner\'s Brief authority.',
+    level: 'act',
     changes: true,
     request_id: true,
     input: {
@@ -312,6 +312,35 @@ export const briefOperations: readonly Operation[] = [
       already_so: 'The field already held that. Nothing was changed.',
       unknown_matter: unknownMatter,
       unknown_field: 'No field has that ID.',
+    },
+  },
+  {
+    name: 'brief_authority_list',
+    part: 'brief',
+    meaning: 'The Brief authority the owner has given each agent: whether an agent may use ordinary Brief actions on this install, and the revision of that authority.',
+    level: 'read',
+    changes: false,
+    request_id: false,
+    input: {},
+    results: { listed: 'The Brief authority of each agent that has one.' },
+  },
+  {
+    name: 'brief_authority_set',
+    part: 'brief',
+    meaning: 'Give or take away one registered agent\'s authority to use ordinary Brief actions on this install: dismiss, restore or reopen a matter, and edit its title, notes, due date, kind or lane. Give the revision shown, or 0 for an agent that has none.',
+    level: 'you',
+    changes: true,
+    request_id: true,
+    input: {
+      agent: { kind: 'text', meaning: 'The ID of the agent, as agent_list shows it.', required: true, max: 64 },
+      allowed: { kind: 'yes_no', meaning: 'True gives the authority; false takes it away.', required: true },
+      revision: { kind: 'count', meaning: 'The revision shown by brief_authority_list, or 0 for an agent that has none.', required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
+    },
+    results: {
+      saved: 'The agent\'s Brief authority was saved.',
+      already_so: 'The agent already had that authority. Nothing was changed.',
+      changed_since: 'The Brief authority changed first. Read it again.',
+      unknown_agent: 'No agent has that ID.',
     },
   },
 ];

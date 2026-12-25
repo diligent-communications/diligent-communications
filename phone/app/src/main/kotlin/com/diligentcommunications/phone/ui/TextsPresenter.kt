@@ -1,5 +1,7 @@
 package com.diligentcommunications.phone.ui
 
+import com.diligentcommunications.phone.texts.OutboundStage
+import com.diligentcommunications.phone.texts.OutboundState
 import com.diligentcommunications.phone.texts.TextCaptureState
 import com.diligentcommunications.phone.texts.TextRunState
 import com.diligentcommunications.phone.wire.UtcTime
@@ -10,6 +12,13 @@ data class TextsView(
     /** Whether Android grants READ_SMS to this app now. */
     val canRead: Boolean = false,
     val running: Boolean = false,
+    /** Whether Android grants SEND_SMS to this app now. */
+    val canSend: Boolean = false,
+    /** Whether this build can carry a picture text to the carrier at all. */
+    val canSendFiles: Boolean = false,
+    val fileSupportReason: String? = null,
+    /** The outbound journal's last result, with no words or file bytes. */
+    val outbound: OutboundState = OutboundState(),
 )
 
 enum class TextsAction {
@@ -20,6 +29,9 @@ enum class TextsAction {
 
     /** Ask Android for READ_SMS, or open App info when Android will not ask. */
     ALLOW_SMS,
+
+    /** Ask Android for SEND_SMS, or open App info when Android will not ask. */
+    ALLOW_SEND,
 
     /** Send waiting texts now. */
     SEND_NOW,
@@ -114,6 +126,15 @@ object TextsPresenter {
         }
         val waiting = state.pending
         return when (state.lastRun) {
+            TextRunState.NO_PERMISSION -> TextsSummary(
+                headline = "Needs SMS access",
+                detail = "Android refused the last read of this phone's texts, so nothing more was read or sent. " +
+                    "Check that SMS is allowed under Permissions in App info." + oldestSuffix(state),
+                badge = "Blocked",
+                tone = StatusTone.DANGER,
+                action = TextsAction.ALLOW_SMS,
+                actionLabel = "Allow SMS access",
+            )
             TextRunState.WAITING -> TextsSummary(
                 headline = "Offline — ${count(waiting)} waiting",
                 detail = "Diligent did not answer the last text sent. Texts wait on this phone and are sent again, unchanged, " +
@@ -221,6 +242,35 @@ object TextsPresenter {
         )
     }
 
+    /**
+     * How sending approved texts stands, in the panel's words. It names no word,
+     * number or file of any text.
+     */
+    fun outboundLabel(texts: TextsView): String {
+        val outbound = texts.outbound
+        if (!texts.canSend) return "Needs SMS permission to send"
+        outbound.job?.let { saved ->
+            return when (saved.stage) {
+                OutboundStage.SAVED -> "Saved, acknowledging"
+                OutboundStage.ADOPTED -> "Adopted, claiming"
+                OutboundStage.CLAIMED -> if (saved.handoffSaved) "Handed to Android" else "Ready to hand off"
+            }
+        }
+        if (outbound.receipt != null) return "Waiting for Diligent to confirm"
+        if (outbound.freshApprovalNeeded) return "Expired: confirm the text again in Diligent"
+        return when (outbound.lastResult) {
+            null, "idle" -> "Nothing to send"
+            "sent" -> "Sent"
+            "not_sent" -> "Not sent"
+            "unknown" -> "Outcome unknown"
+            "expired" -> "Expired: confirm the text again in Diligent"
+            "waiting" -> "Waiting for Diligent"
+            "held" -> "On hold until the Texts door is on"
+            "not_paired" -> "Not paired"
+            else -> "Last result: ${outbound.lastResult}"
+        }
+    }
+
     fun waitingLabel(state: TextCaptureState): String {
         val oldest = state.oldestPendingMs
         return if (state.pending > 0L && oldest != null) {
@@ -235,6 +285,7 @@ object TextsPresenter {
         val action = when (summary.action) {
             TextsAction.TURN_ON -> ChecklistAction.TEXTS_TURN_ON
             TextsAction.ALLOW_SMS -> ChecklistAction.TEXTS_ALLOW_SMS
+            TextsAction.ALLOW_SEND -> ChecklistAction.NONE
             TextsAction.REPAIR -> ChecklistAction.REPAIR
             TextsAction.CHECK_IN -> ChecklistAction.CHECK_IN
             TextsAction.SEND_NOW, TextsAction.NONE -> ChecklistAction.NONE

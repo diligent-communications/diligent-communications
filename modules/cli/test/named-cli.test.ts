@@ -17,7 +17,7 @@ import { loadMadeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { THIS_PC } from '../../host/src/addresses.ts';
 import { madeUp, newFolder, REPOSITORY, sendHere, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
-import { commandLine, post, screen } from '../../host/test/helpers/ways.ts';
+import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Screen } from '../../host/test/helpers/ways.ts';
 import { BRIDGE_FILE } from '../src/bridge.ts';
 import { BRIDGE_COMMAND, run } from '../src/diligent.ts';
@@ -249,6 +249,111 @@ test('a named agent reads and acts through the ordinary command line exactly as 
   assert.equal(JSON.stringify(terminal.sent).includes(session), false);
   assert.equal(await readFile(path.join(home, 'session.json'), 'utf8'), sessionBefore);
   assert.equal([...terminal.said, ...terminal.printed].join('\n').includes(agent.token), false);
+});
+
+test('a named Act agent with Brief authority dismisses, restores, reopens and edits through the named command line and the bridge', async (t) => {
+  const name = 'Fictional Brief agent';
+  const agent = await makeAgent(name, 'act');
+  const home = newFolder('named-home');
+  await keepAgent(install.origin, home, agent.token);
+  const { matters } = await loadMadeUpBrief(await install.database(), 'you');
+  const matter = matters.registration!;
+  const detail = async () => {
+    const answer = await person.call('matter_get', { matter });
+    assert.equal(answer.result, 'matter');
+    return { matter: answer.matter as Matter, history: answer.history as HistoryLine[] };
+  };
+
+  // The owner gives this one agent Brief authority, on the revision it has: none.
+  const given = await person.call('brief_authority_set', { agent: agent.id, allowed: true, revision: 0, request_id: madeUp('authority') });
+  assert.equal(given.result, 'saved');
+  assert.equal((given.authority as { revision: number }).revision, 1);
+
+  const terminal = watched(home);
+  const bridge = await startBridge(home, name);
+  t.after(() => bridge.close());
+  const direct = await agentConnection(install, agent.token);
+  t.after(() => direct.close());
+  const named = async (operation: string, input: Record<string, unknown> = {}): Promise<Answer> => {
+    const before = terminal.printed.length;
+    const code = await terminal.run(['--agent', name, operation, ...Object.entries(input).flatMap(([field, value]) => [`--${field}`, String(value)])]);
+    assert.equal(code, 0, terminal.said.join(' '));
+    const answer: unknown = JSON.parse(terminal.printed[before]!);
+    assert.ok(isAnswer(answer));
+    return answer;
+  };
+
+  // Dismiss through the ordinary named command line, then the bridge replays it.
+  const before = await detail();
+  const dismiss = { matter, to: 'dismissed', version: before.matter.version, request_id: madeUp('dismiss') };
+  const dismissed = await named('matter_set_state', dismiss);
+  assert.equal(dismissed.result, 'changed');
+  assert.deepEqual(await bridge.call('matter_set_state', dismiss), dismissed);
+  const afterDismiss = await detail();
+  assert.equal(afterDismiss.matter.state, 'dismissed');
+  assert.deepEqual(afterDismiss.history[0], { at: afterDismiss.history[0]!.at, who: `agent:${agent.id}`, what: 'Dismissed.' });
+  assert.equal(afterDismiss.history.length, before.history.length + 1);
+
+  // Restore and reopen are the one ordinary open, through the bridge.
+  const reopened = await bridge.call('matter_set_state', { matter, to: 'open', version: afterDismiss.matter.version, request_id: madeUp('reopen') });
+  assert.equal(reopened.result, 'changed');
+  const afterReopen = await detail();
+  assert.equal(afterReopen.matter.state, 'open');
+  assert.deepEqual(afterReopen.history[0], { at: afterReopen.history[0]!.at, who: `agent:${agent.id}`, what: 'Reopened.' });
+
+  // Edit covers the owner's five fields, clearing notes and due as the owner may.
+  const edit = {
+    matter, version: afterReopen.matter.version, title: 'A title the agent set', notes: '', due: '', kind: 'do', lane: 'agent-lane', request_id: madeUp('edit'),
+  };
+  const edited = await bridge.call('matter_edit', edit);
+  assert.equal(edited.result, 'changed');
+  // The agent connection itself replays the same kept edit.
+  assert.deepEqual(await direct.call('matter_edit', edit), edited);
+  const afterEdit = await detail();
+  assert.equal(afterEdit.matter.title, 'A title the agent set');
+  assert.equal(afterEdit.matter.notes, '');
+  assert.equal(afterEdit.matter.due, null);
+  assert.equal(afterEdit.matter.kind, 'do');
+  assert.equal(afterEdit.matter.lane, 'agent-lane');
+
+  // Waiting, snooze and Done are not the agent's here, the version is required,
+  // and a stale one changes nothing.
+  for (const to of ['waiting', 'done'] as const) {
+    assert.equal((await bridge.call('matter_set_state', { matter, to, version: afterEdit.matter.version, request_id: madeUp(to) })).result, 'not_allowed');
+  }
+  assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', request_id: madeUp('no-version') })).result, 'invalid_input');
+  assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version - 1, title: 'Stale', request_id: madeUp('stale') })).result, 'changed_since');
+  assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', version: afterEdit.matter.version - 1, request_id: madeUp('stale-state') })).result, 'changed_since');
+  assert.deepEqual(await detail(), afterEdit);
+
+  // Another Act agent has no authority of its own.
+  const peerName = 'Fictional Brief peer';
+  const peer = await makeAgent(peerName, 'act');
+  const peerHome = newFolder('named-home');
+  await keepAgent(install.origin, peerHome, peer.token);
+  const peerBridge = await startBridge(peerHome, peerName);
+  t.after(() => peerBridge.close());
+  assert.equal((await peerBridge.call('matter_set_state', { matter, to: 'dismissed', version: afterEdit.matter.version, request_id: madeUp('peer') })).result, 'not_allowed');
+
+  // Taken away, the authority stops even a saved request.
+  const revoked = await person.call('brief_authority_set', { agent: agent.id, allowed: false, revision: 1, request_id: madeUp('revoke') });
+  assert.equal(revoked.result, 'saved');
+  assert.equal((await bridge.call('matter_set_state', dismiss)).result, 'not_allowed');
+  assert.equal((await direct.call('matter_set_state', dismiss)).result, 'not_allowed');
+  assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version, title: 'After revocation', request_id: madeUp('after') })).result, 'not_allowed');
+  // A stale version is refused too once the authority is gone.
+  assert.equal((await bridge.call('matter_edit', { matter, version: afterEdit.matter.version - 1, title: 'Stale after revocation', request_id: madeUp('stale-after') })).result, 'not_allowed');
+  assert.equal((await bridge.call('matter_set_state', { matter, to: 'dismissed', version: afterEdit.matter.version - 1, request_id: madeUp('stale-state-after') })).result, 'not_allowed');
+  assert.deepEqual(await detail(), afterEdit);
+
+  // Done and its exact Undo stay the Act operations they were, authority or not.
+  const done = await named('matter_done', { matter, version: afterEdit.matter.version, request_id: madeUp('done') });
+  assert.equal(done.result, 'changed');
+  const undo = await named('matter_undo_done', { matter, done_version: done.done_version, request_id: madeUp('undo') });
+  assert.equal(undo.result, 'changed');
+  const afterUndo = await detail();
+  assert.deepEqual(afterUndo.matter, { ...afterEdit.matter, version: afterEdit.matter.version + 2 });
+  assert.deepEqual(afterUndo.history[0], { at: afterUndo.history[0]!.at, who: `agent:${agent.id}`, what: 'Undid Done. Reopened.' });
 });
 
 test('Read and Prepare agents are refused an Act operation through the named command line', async () => {

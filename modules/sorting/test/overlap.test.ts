@@ -1710,6 +1710,17 @@ const PROBES: readonly Probe[] = [
   { operation: 'settings_set', input: () => ({ handover_level: 'reference' }), result: 'changed', changes: false },
   { operation: 'settings_set', why: 'the mail signature', input: () => ({ mail_signature: 'Kind regards' }), result: 'changed', changes: false },
   { operation: 'brief_list', result: 'brief', changes: false },
+  { operation: 'brief_authority_list', result: 'listed', changes: false },
+  {
+    operation: 'brief_authority_set',
+    input: async (it) => {
+      const created = await run(it.setup.door, you, 'agent_create', { name: 'Fixture Brief authority target', level: 'read' });
+      assert.equal(created.result, 'created');
+      return { agent: (created.agent as { id: string }).id, allowed: true, revision: 0 };
+    },
+    result: 'saved',
+    changes: false,
+  },
   { operation: 'matter_get', input: (it) => ({ matter: it.fence }), result: 'matter', changes: false },
   { operation: 'matter_search', input: () => ({ words: 'fence' }), result: 'found', changes: false },
   {
@@ -1949,6 +1960,7 @@ const PROBES: readonly Probe[] = [
   { operation: 'text_send_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_origin', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_attempt_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_cancel', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   // Organising mail changes Gmail, never a run or an outcome: a change that
   // moves a conversation is noticed by the next mail check, as any is.
   { operation: 'mail_change', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123', change: 'archive' }), result: 'unknown_account', changes: false },
@@ -2053,6 +2065,20 @@ const PROBES: readonly Probe[] = [
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
     result: 'dismissed', changes: false,
   },
+  // The paired phone's outbound calls need a device, so the person is answered not allowed.
+  { operation: 'text_send_pending', result: 'not_allowed', changes: false },
+  { operation: 'text_send_reserve', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_read', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_ack', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt', digest: 'a'.repeat(64) }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_claim', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_handoff', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_settle', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  { operation: 'text_send_disposition', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
+  // A proposed text needs an outbound adapter and an owner decision.
+  { operation: 'text_action_prepare', input: () => ({ origin: 'conversation', text: 'A fixture idea.' }), result: 'unavailable', changes: false },
+  { operation: 'text_action_list', result: 'listed', changes: false },
+  { operation: 'text_action_get', input: () => ({ action: '00000000-0000-4000-8000-000000000000' }), result: 'unknown_action', changes: false },
+  { operation: 'text_action_decide', input: () => ({ action: '00000000-0000-4000-8000-000000000000', digest: 'a'.repeat(64), decision: 'approve' }), result: 'unknown_action', changes: false },
 ];
 
 const CALENDAR_ACCOUNT = '0123456789abcdef';

@@ -136,8 +136,9 @@ export function openDoor(options: {
   }
   for (const name of Object.keys(keptChecks ?? {})) {
     const operation = operations.get(name);
-    if (operation?.device !== true || !operation.request_id) {
-      throw new Error(`The kept-answer check for ${name} needs a listed device operation with a request ID.`);
+    // A device replay, or an agent's at Act, is answered only after its own check.
+    if (!operation?.request_id || (operation.device !== true && operation.level !== 'act')) {
+      throw new Error(`The kept-answer check for ${name} needs a listed device operation or an Act one, with a request ID.`);
     }
   }
   // The device mark opens an operation to a device or the person, and to no

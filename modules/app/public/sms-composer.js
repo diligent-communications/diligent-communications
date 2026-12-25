@@ -121,8 +121,8 @@ const MAX_BYTES = 2048;
 const EMPTY = { drafts: {}, active: null };
 const EMPTY_DRAFT = { version: null, text: '', conflicts: [] };
 const sessionDrafts = new WeakMap();
-const KEPT_REFUSAL = new Set(['refused', 'text_too_large']);
-const REPLACEABLE = new Set(['expired', 'confirmation_needed', 'stopped', 'not_sent']);
+const KEPT_REFUSAL = new Set(['refused', 'text_too_large', 'attachments_refused']);
+const REPLACEABLE = new Set(['expired', 'confirmation_needed', 'stopped', 'cancelled', 'not_sent']);
 const COMPLETE = new Set(['sent', 'delivered']);
 
 const SOURCE_NOTE = {
@@ -149,6 +149,7 @@ const STATUS_NOTE = {
   stopped: 'Sending stopped before pickup.',
   expired: 'The 15-minute pickup window elapsed.',
   confirmation_needed: 'The time remaining for pickup could not be verified.',
+  cancelled: 'This unclaimed text was cancelled. The phone cannot pick it up.',
 };
 
 function originInput(origin) {
@@ -166,6 +167,20 @@ function originInput(origin) {
     return { origin: origin.kind, ...(origin.matter === undefined ? {} : { matter: origin.matter }), call: origin.call };
   }
   return null;
+}
+
+// The waiting proposal the list row names belongs to this editor's exact
+// original. A conversation includes its captured line boundary; callers and
+// Brief texts may still name an independently chosen outgoing line.
+function sameProposalScope(scope, one) {
+  const origin = scope?.origin;
+  if (!origin || !one || one.origin !== origin.kind) return false;
+  if (origin.kind === 'conversation') {
+    if (!id(scope.sourceLine) || one.line !== scope.sourceLine) return false;
+    return (one.thread != null && origin.thread === one.thread) || (one.message != null && origin.message === one.message);
+  }
+  if (origin.kind === 'brief_text') return one.matter === origin.matter && one.message === origin.message;
+  return one.call === origin.call;
 }
 
 const id = (value) => typeof value === 'string' && ID.test(value);
@@ -222,6 +237,21 @@ function withDraft(record, slot, draft) {
   return { ...record, drafts: { ...record.drafts, [slot]: draft } };
 }
 
+// The exact files kept with one draft slot. They live in the same durable
+// record as the words, beside them and never inside them.
+function filesIn(record, slot) {
+  const files = record?.attachments?.[slot];
+  return Array.isArray(files) ? files : [];
+}
+
+function withFiles(record, slot, files) {
+  const current = { ...(record?.attachments ?? {}) };
+  if (files.length) current[slot] = files;
+  else delete current[slot];
+  const { attachments: _old, ...rest } = record ?? {};
+  return Object.keys(current).length ? { ...rest, attachments: current } : rest;
+}
+
 function savedOrigin(input) {
   const { origin: kind, thread, message, matter, call } = input;
   if (kind === 'conversation') return thread === undefined ? { kind, message } : { kind, thread };
@@ -244,6 +274,53 @@ function textProblem(value) {
 }
 
 const reviewable = (value) => value.trim() && !textProblem(value);
+
+// Words alone need words; a picture text may have none beside its files.
+const sendable = (value, held) => reviewable(value) || (held.length > 0 && value === '');
+
+// A PDF attached to an approved text: the exact bytes and their identity.
+// The limits are the install's, and the same in the companion.
+export const PDF_MIME = 'application/pdf';
+export const MAX_PDF_FILES = 2;
+export const MAX_PDF_BYTES = 16_384;
+export const MAX_PDFS_BYTES = 32_768;
+
+// What is wrong with one chosen file, before its bytes are read.
+export function pdfChoiceProblem(file, held) {
+  if (!file || typeof file !== 'object') return 'Choose a PDF file.';
+  if (file.type !== PDF_MIME) return 'Only a PDF can be attached.';
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_PDF_BYTES) {
+    return `Each PDF must be ${MAX_PDF_BYTES.toLocaleString('en-US')} bytes or fewer.`;
+  }
+  if (held.length >= MAX_PDF_FILES) return `At most ${MAX_PDF_FILES} PDFs travel with one text.`;
+  if (held.reduce((total, one) => total + one.size, 0) + file.size > MAX_PDFS_BYTES) {
+    return `The PDFs together must be ${MAX_PDFS_BYTES.toLocaleString('en-US')} bytes or fewer.`;
+  }
+  return null;
+}
+
+// The exact held file from the chosen bytes, or a sentence saying why not.
+export async function readPdfChoice(file, held) {
+  const problem = pdfChoiceProblem(file, held);
+  if (problem) return { problem };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length !== file.size) return { problem: 'The file changed while it was read.' };
+  const head = new TextDecoder().decode(bytes.subarray(0, 5));
+  const tail = new TextDecoder().decode(bytes.subarray(Math.max(0, bytes.length - 64)));
+  if (head !== '%PDF-' || !tail.includes('%%EOF')) return { problem: 'That file does not read as a PDF.' };
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return {
+    file: {
+      name: file.name.slice(0, 120) || 'attachment.pdf',
+      mime: PDF_MIME,
+      size: bytes.length,
+      digest: [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+      data: btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, ''),
+    },
+  };
+}
 
 function checkedChoices(result, key, origin) {
   if (result?.result !== 'eligible') return { note: Object.hasOwn(SOURCE_NOTE, result?.result) ? result.result : 'unavailable' };
@@ -313,7 +390,18 @@ function consumedDraft(active) {
   return { text: active.input.text, version: decision ? decision.version : active.draftVersion ?? null };
 }
 
-export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal }) {
+function consumedFiles(active) {
+  const value = active?.input?.attachments;
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent, onClose, openOriginal, proposals = false }) {
   const key = scope.key;
   const origin = originInput(scope.origin);
   const lookup = { key, origin: { ...scope.origin }, ...(id(scope.sourceLine) && { sourceLine: scope.sourceLine }) };
@@ -363,8 +451,20 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   let save = Promise.resolve();
   const edits = new Map();
   const baselines = new Map();
+  const fileBaselines = new Map();
+  // The exact PDFs chosen for one draft slot are kept with the draft record,
+  // so a reload, another tab or a reconnect recovers the same pending files.
+  // They are part of the approval, never of the saved words.
+  const filesFor = (slot) => filesIn(record, slot);
   let render = 0;
   let notice = 'Checking the original and sending choices…';
+  // One exact agent proposal for this scope, read from the install. It is
+  // never kept in this browser as an approval: only the install decides.
+  let waiting = null;
+  // After the owner approves a named proposal, the queued intent is kept so
+  // this editor can show its status and cancel it while it is still unclaimed.
+  let namedIntent = null;
+  let namedStatus = null;
 
   const live = () => !dead && isCurrent();
   const update = (change, onCommit) => store.update(key, (current) => change(current ?? EMPTY), onCommit);
@@ -384,16 +484,19 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
 
   function storedDrafts() {
     const copies = new Map([...failed.values()].filter((copy) => copy.key === key).map((copy) => [copy.slot, copy]));
-    const keys = new Set([...Object.keys(record.drafts), ...copies.keys()]);
+    const keys = new Set([...Object.keys(record.drafts), ...Object.keys(record.attachments ?? {}), ...copies.keys()]);
     const options = [];
     for (const slot of keys) {
       const parsed = storedDraftKey(slot);
       if (!parsed) continue;
       const draft = draftIn(record, slot);
+      const files = filesIn(record, slot);
       const copy = copies.get(slot);
       const savedWords = copy?.text || draft.text || draft.conflicts[0]?.text;
-      if (savedWords || draft.conflicts.length || copy || parsed.namespace && parsed.namespace === draftFor) {
-        options.push({ ...parsed, slot, preview: savedWords?.trim().replace(/\s+/g, ' ').slice(0, 64) });
+      if (savedWords || files.length || draft.conflicts.length || copy || parsed.namespace && parsed.namespace === draftFor) {
+        const preview = savedWords?.trim().replace(/\s+/g, ' ').slice(0, 64)
+          || (files.length ? `${files.length} PDF${files.length === 1 ? '' : 's'}` : '');
+        options.push({ ...parsed, slot, preview });
       }
     }
     return options;
@@ -457,6 +560,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   function loadSlot(slot) {
     const draft = draftIn(record, slot);
     baselines.set(slot, draft);
+    fileBaselines.set(slot, filesIn(record, slot));
     let edit = edits.get(slot);
     // A recovered placeholder follows the exact failed copy, even when a
     // newer failure reuses its ID. Genuine input has its own edit baseline.
@@ -655,9 +759,46 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     input.disabled = busy;
     field.append(input);
     body.append(field);
+    const held = filesFor(slot);
+    if (held.length) {
+      const list = el('ul', '', { class: 'sms-attachments', 'aria-label': 'Attached PDFs' });
+      held.forEach((file, index) => {
+        const item = el('li', `${file.name} · application/pdf · ${file.size} bytes · ${file.digest.slice(0, 12)}…`);
+        item.append(button('Remove', act(async () => {
+          record = await update((current) => {
+            const remaining = filesIn(current, slot).filter((_, position) => position !== index);
+            return withFiles(current, slot, remaining);
+          });
+          fileBaselines.set(slot, filesIn(record, slot));
+        })));
+        list.append(item);
+      });
+      body.append(list);
+    }
+    const attachField = el('label', 'Attach PDF');
+    const attach = el('input', '', { type: 'file', accept: PDF_MIME, 'aria-label': 'Attach PDF' });
+    attach.disabled = busy;
+    attach.addEventListener('change', async (event) => {
+      if (stamp !== render || busy || !live()) return;
+      const chosen = event?.target?.files?.[0];
+      if (!chosen) return;
+      const read = await readPdfChoice(chosen, filesFor(slot));
+      if (!live() || stamp !== render) return;
+      if (read.problem) {
+        notice = read.problem;
+        say(notice);
+        return;
+      }
+      record = await update((current) => withFiles(current, slot, [...filesIn(current, slot), read.file]));
+      fileBaselines.set(slot, filesIn(record, slot));
+      notice = '';
+      redrawDraft();
+    });
+    attachField.append(attach);
+    body.append(attachField, el('p', 'PDF only: up to 2 files, 16,384 bytes each and 32,768 together.', { class: 'sms-attachment-limits' }));
     const check = canReview ? button('Review text', act(reviewDraft), true) : null;
     function enableReview() {
-      if (check) check.disabled = busy || !reviewable(words) || competingEdits(slot).length > 0 || failedFor(slot).length > 0;
+      if (check) check.disabled = busy || !sendable(words, filesFor(slot)) || competingEdits(slot).length > 0 || failedFor(slot).length > 0;
     }
     enableReview();
     input.addEventListener('focus', () => refreshCleanDraft(input, stamp, choice, slot));
@@ -693,12 +834,13 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const current = await read();
       if (!live() || stamp !== render || busy || edits.has(slot) || baselines.get(slot) !== baseline || input.value !== words) return;
       const previous = draftIn(record, slot);
+      const previousFiles = filesIn(record, slot);
       const earlier = choice && !replacement && replacementDrafts(choice);
       record = current;
-      if (!same(previous, draftIn(record, slot)) || failedFor(slot).length) {
+      if (!same(previous, draftIn(record, slot)) || !same(previousFiles, filesIn(record, slot)) || failedFor(slot).length) {
         const oldWords = words;
         loadSlot(slot);
-        if (words !== oldWords) notice = 'Loaded the latest draft from another view.';
+        if (words !== oldWords || !same(previousFiles, filesFor(slot))) notice = 'Loaded the latest draft from another view.';
         redrawDraft();
       } else if (earlier && !same(earlier, replacementDrafts(choice))) {
         redrawDraft();
@@ -899,6 +1041,15 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       await refreshStatus();
       return;
     }
+    const shownFiles = fileBaselines.get(slot);
+    if (shownFiles === undefined) {
+      fileBaselines.set(slot, filesFor(slot));
+    } else if (!same(shownFiles, filesFor(slot))) {
+      loadSlot(slot);
+      notice = 'The saved draft changed. Check the current words and attached PDFs before reviewing.';
+      redrawDraft();
+      return;
+    }
     let draft = draftIn(record, slot);
     let normalized = true;
     if (draft.text !== text && reviewable(text) && baseline && sameDraft(draft, baseline) && restoredText(draft.text) === text) {
@@ -909,6 +1060,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       await update((current) => {
         const saved = draftIn(current, slot);
         return live() && keyOf(current.active) === expected && sameDraft(saved, baseline) &&
+          same(filesIn(current, slot), fileBaselines.get(slot) ?? []) &&
           !saved.conflicts.length && !failedFor(slot).length ? withDraft(current, slot, next) : current;
       });
       record = await read();
@@ -923,8 +1075,9 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       notice = 'The saved draft changed. Check the current words before reviewing.';
       return;
     }
-    if (reviewable(text)) {
+    if (sendable(text, filesFor(slot))) {
       review = { choice, source: verified.source, text, origin, version: draft.version,
+        attachments: filesFor(slot).map((file) => ({ ...file })),
         predecessor: replacement ? status : null, replacementSource: replacement ? familySource : null };
       notice = '';
     }
@@ -991,6 +1144,112 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     actions.append(button(approval ? 'Back to status' : 'Back to editor', act(closeSavedDraft)));
   }
 
+  // One exact agent proposal for this conversation or matter, read from the
+  // install. It is never kept in this browser as an approval: only the install
+  // decides, and the decision names the digest shown here.
+  async function refreshProposals() {
+    if (!proposals || !live()) return;
+    const listed = await call('text_action_list', {});
+    if (!live()) return;
+    const actions = Array.isArray(listed?.actions) ? listed.actions : [];
+    const matching = actions.find((one) => sameProposalScope(scope, one));
+    if (!matching) {
+      if (waiting !== null) {
+        waiting = null;
+        draw();
+      }
+      return;
+    }
+    if (waiting?.action === matching.action && waiting?.digest === matching.digest) return;
+    const detail = await call('text_action_get', { action: matching.action });
+    if (!live() || detail?.result !== 'action') return;
+    waiting = detail;
+    draw();
+  }
+
+  function drawWaiting() {
+    if (!waiting) return;
+    const box = el('section', '', { class: 'sms-waiting', 'aria-label': 'Text waiting for your approval' });
+    box.append(el('h3', 'Waiting for your approval'));
+    box.append(el('p', `${waiting.by} proposes one exact text.`));
+    box.append(el('p', `To ${waiting.to} · sending line ID ${waiting.line}`));
+    if (waiting.text) box.append(el('p', waiting.text, { class: 'sms-composer-words' }));
+    for (const file of waiting.attachments ?? []) {
+      box.append(el('p', `${file.name} · ${file.mime} · ${file.size} bytes · ${file.digest}`, { class: 'sms-attachment-reviewed' }));
+    }
+    box.append(el('p', 'Approving sends exactly this payload through the shared outbox. Denying sends nothing.'));
+    const decide = (decision) => act(async () => {
+      const proposal = waiting;
+      const answer = await call('text_action_decide', {
+        action: proposal.action, digest: proposal.digest, decision, request_id: crypto.randomUUID(),
+      });
+      notice = answer?.description ?? '';
+      if (['accepted', 'denied', 'already_decided', 'changed_since', 'unknown_action'].includes(answer?.result)) waiting = null;
+      if (answer?.result === 'accepted' && id(answer.status?.intent)) {
+        namedIntent = answer.status.intent;
+        record = await update((current) => ({ ...current, namedIntent }));
+        await refreshNamedStatus();
+      }
+    });
+    const row = el('div', '', { class: 'sms-composer-actions' });
+    row.append(button('Approve text', decide('approve'), true), button('Deny text', decide('deny')));
+    box.append(row);
+    body.append(box);
+  }
+
+  async function refreshNamedStatus() {
+    if (!namedIntent || !live()) return;
+    const answer = await invoke('text_send_status', { intent: namedIntent });
+    if (!live()) return;
+    namedStatus = answer?.result === 'found' ? answer : null;
+    if (namedStatus) notice = statusWords(namedStatus);
+    else if (answer?.result === 'not_found') notice = 'The install could not find the status of this approved text.';
+  }
+
+  async function cancelIntent(intent) {
+    const answer = await invoke('text_send_cancel', { intent, request_id: crypto.randomUUID() });
+    notice = answer?.description ?? 'The text could not be cancelled.';
+    return answer;
+  }
+
+  function canCancel(answer) {
+    return answer?.status?.state === 'queued' && answer.status.pickup === null && answer.hold === null;
+  }
+
+  function formatTime(value) {
+    if (typeof value !== 'string' || !value) return '';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  }
+
+  function statusTimeFields(answer) {
+    const current = answer?.status;
+    if (!current) return [];
+    const fields = [];
+    if (current.accepted_at) fields.push(['Approved', formatTime(current.accepted_at)]);
+    if (current.at) fields.push(['Last status change', formatTime(current.at)]);
+    if (current.receipt) {
+      fields.push(['Receipt recorded', formatTime(current.receipt.at)],
+        ['Attempt ID', current.receipt.attempt], ['Phone outcome', statusWords(answer)]);
+    }
+    return fields;
+  }
+
+  function drawNamedQueued(actions) {
+    if (!namedIntent || record.active) return;
+    body.append(el('p', namedStatus ? statusWords(namedStatus) : 'Checking the approved text…'));
+    if (namedStatus?.status) {
+      body.append(details([['Sending line ID', namedStatus.status.line], ...statusTimeFields(namedStatus)]));
+    }
+    actions.append(button('Check status', act(refreshNamedStatus)));
+    if (canCancel(namedStatus)) {
+      actions.append(button('Cancel text', act(async () => {
+        await cancelIntent(namedIntent);
+        await refreshNamedStatus();
+      })));
+    }
+  }
+
   function draw() {
     if (!live()) return;
     const closeFocused = closeButton && doc.activeElement === closeButton;
@@ -1002,11 +1261,20 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       pendingEdit ? 'Earlier draft' : 'Replacement text approval' : actionName;
     say(notice);
     body.replaceChildren();
+    drawWaiting();
     const actions = el('div', '', { class: 'sms-composer-actions' });
+    if (!waiting && !review && !recoveredDraft) drawNamedQueued(actions);
     if (recoveredDraft) {
       drawSavedDraft(actions);
     } else if (review) {
       body.append(detail(review.choice, review.source), el('p', review.text, { class: 'sms-composer-words' }));
+      const reviewed = review.attachments ?? (() => {
+        try { return review.request?.attachments ? JSON.parse(review.request.attachments) : []; } catch { return []; }
+      })();
+      for (const file of reviewed) {
+        body.append(el('p', `${file.name} · ${file.mime} · ${file.size} bytes · ${file.digest}`,
+          { class: 'sms-attachment-reviewed' }));
+      }
       const send = review.request ? 'Send same request' : 'Send';
       const back = review.request ? 'Back to status' : 'Edit';
       const backAction = review.request ? act(backToStatus, () => body.querySelector('textarea') ?? title) : () => {
@@ -1024,10 +1292,8 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
           const saved = el('details', '', { class: 'sms-composer-saved-approval' });
           saved.append(el('summary', receipt ? 'Approved text and receipt' : 'Approved text'),
             el('p', active.input.text, { class: 'sms-composer-words' }));
-          if (receipt) {
-            saved.append(details([['Receipt recorded', new Date(receipt.at).toLocaleString()],
-              ['Attempt ID', receipt.attempt], ['Phone outcome', statusWords(status)]]));
-          }
+          const timing = statusTimeFields(status);
+          if (timing.length) saved.append(details(timing));
           body.append(saved);
         }
       }
@@ -1037,6 +1303,12 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
         body.append(details(fields));
       }
       actions.append(button('Check status', act(refreshStatus)));
+      if (statusRead && canCancel(status) && displayedIntent) {
+        actions.append(button('Cancel text', act(async () => {
+          await cancelIntent(displayedIntent);
+          await refreshStatus();
+        })));
+      }
       if (!active.accepted) {
         body.append(el('p', dispatchOf(active)
           ? 'The original request was approved for dispatch. Later draft edits are kept separately.'
@@ -1413,7 +1685,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const snapshot = review;
     if (!snapshot) return;
     if (snapshot.request) { await confirmRequest(snapshot); return; }
-    if (!reviewable(snapshot.text)) return;
+    if (!sendable(snapshot.text, snapshot.attachments ?? [])) return;
     const previous = record.active;
     if (replacement) {
       await refreshStatus();
@@ -1445,6 +1717,7 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     const input = {
       ...snapshot.origin, line, phone, sender_binding, to, revision, text: snapshot.text, confirm: true,
       intent: crypto.randomUUID().replaceAll('-', ''), request_id: crypto.randomUUID(),
+      ...(snapshot.attachments?.length ? { attachments: JSON.stringify(snapshot.attachments) } : {}),
       ...(replacement ? { replaces: replacement } : {}),
     };
     const active = { choice: match, source: snapshot.source, origin, input, draftVersion: snapshot.version, draftFor,
@@ -1453,11 +1726,17 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
     record = await update((current) => {
       const draft = draftIn(current, slot);
       const expected = replacement ? keyOf(previous) : null;
-      return live() && keyOf(current.active) === expected && (!replacement || same(current.active?.input, previous?.input)) &&
-        !draft.conflicts.length && !failedFor(slot).length &&
-        sameDraft(draft, snapshot) ? { ...current, active } : current;
+      if (!live() || keyOf(current.active) !== expected || (replacement && !same(current.active?.input, previous?.input)) ||
+          draft.conflicts.length || failedFor(slot).length || !sameDraft(draft, snapshot) ||
+          !same(filesIn(current, slot), snapshot.attachments ?? [])) return current;
+      const { namedIntent: _oldNamed, ...rest } = current;
+      return { ...rest, active };
     });
     const claimed = keyOf(record.active) === input.intent;
+    if (claimed) {
+      namedIntent = null;
+      namedStatus = null;
+    }
     review = null;
     replacement = null;
     chooseReplacementLine = false;
@@ -1561,9 +1840,17 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
       const previous = (current.completed ?? []).filter(({ approval }) => keyOf(approval) !== keyOf(accepted));
       const next = { ...current, active: null, completed: [...previous, { approval: accepted, terminal: status }] };
       // A successor read does not reveal its words. Only clear the exact
-      // consumed local draft when this editor can identify its own send.
-      return terminal === accepted.input.intent && sameDraft(draft, consumedDraft(accepted))
-        ? withDraft(next, slot, { version: crypto.randomUUID(), text: '', conflicts: draft.conflicts }) : next;
+      // consumed local draft and its files when this editor can identify its
+      // own send and neither its words nor its attachments changed since.
+      // Other drafts and threads keep their files untouched.
+      const sentFiles = consumedFiles(accepted);
+      if (terminal !== accepted.input.intent || sentFiles === null ||
+          !sameDraft(draft, consumedDraft(accepted)) || !same(filesIn(current, slot), sentFiles)) return next;
+      return withFiles(
+        withDraft(next, slot, { version: crypto.randomUUID(), text: '', conflicts: draft.conflicts }),
+        slot,
+        [],
+      );
     });
     if (!live()) return;
     if (!finalized) {
@@ -1679,8 +1966,11 @@ export function mountSmsComposer(host, { scope, resolve, store, call, isCurrent,
   const ready = act(async () => {
     record = await read();
     if (!live()) return;
+    namedIntent = id(record.namedIntent) ? record.namedIntent : null;
     if (record.active) await refreshStatus();
     else await checkSource();
+    if (namedIntent && !record.active) await refreshNamedStatus();
+    await refreshProposals();
   }, () => null)();
   return { ready, destroy, focus: () => { if (live()) title.focus(); } };
 }
