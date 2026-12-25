@@ -1,13 +1,11 @@
-import { acknowledgeSmsJob, smsFileBytes, smsNumberOf } from '../../../../contracts/sms-send.ts';
+import { acknowledgeSmsJob, smsFileBytes } from '../../../../contracts/sms-send.ts';
 import { isId } from '../../../../contracts/who.ts';
-import type { Write } from '../../../../contracts/operation.ts';
-import type { SmsFile, SmsReceiptEvidence, SmsSendingIdentity } from '../../../../contracts/sms-send.ts';
+import type { SmsFile, SmsReceiptEvidence } from '../../../../contracts/sms-send.ts';
 import { openAccess } from '../../../access/src/access.ts';
 import { smsOutbox } from '../../../effects/src/sms.ts';
-import type { SmsSelection } from '../../../effects/src/sms.ts';
+import type { SmsClock } from '../../../effects/src/sms.ts';
+import { smsAdapter } from '../../../effects/src/sms-host.ts';
 import type { LocalSms } from '../../../effects/src/sms-preview.ts';
-import { recheckSavedSmsPhone, savedSmsPhones } from '../../../people/src/saved-sms-phones.ts';
-import { callReplySource, textReplySource } from '../../../sources/src/reply-source.ts';
 import { openStore, stillTrue } from '../../../store/src/store.ts';
 import type { Store } from '../../../store/src/store.ts';
 import { THIS_PC } from '../../src/addresses.ts';
@@ -28,142 +26,9 @@ const runtimeClockSchema = `CREATE TABLE IF NOT EXISTS ${fixtureClockTable} (
   monotonic REAL NOT NULL
 ) STRICT`;
 
-const pairsSql = `SELECT l.id AS line, l.label, l.number, d.id AS phone, d.fingerprint FROM sources_lines l
-  JOIN access_devices d ON d.id = l.device
-  WHERE d.kind = 'phone' AND d.is_on = 1 AND d.texts = 1 AND d.fingerprint IS NOT NULL`;
-const pairSql = `${pairsSql} AND l.id = ?`;
-// A queued approval from the earlier joined build retains its exact revision.
-const legacyPairSql = `SELECT l.id AS line, d.id AS phone, d.fingerprint FROM sources_lines l
-  JOIN access_devices d ON d.id = l.device
-  WHERE l.id = ? AND d.kind = 'phone' AND d.is_on = 1 AND d.texts = 1 AND d.fingerprint IS NOT NULL`;
-const linkedSql = "SELECT 1 FROM links WHERE matter = ? AND message = ? AND kind = 'message' AND state = 'active'";
-const sourceSql = 'SELECT account, thread FROM sources_messages WHERE id = ? AND kind = ?';
-const contactSql = `SELECT p.id, p.name FROM links l JOIN people p ON p.id = l.person
-  WHERE l.matter = ? AND l.kind = 'person' AND l.state = 'active'
-  AND (l.made_by = 'you' OR l.accepted_by = 'you') AND p.confirmed = 'yes'
-  ORDER BY p.id LIMIT 2`;
-
-type Pair = { line: string; phone: string; fingerprint: string; number: string | null; label: string };
-
-function pairedSender(row: Pair) {
-  const { line } = row;
-  const sender: SmsSendingIdentity = { line: row.line, phone: row.phone, sender_binding: binding };
-  return { sender, guard: stillTrue(`SELECT 1 FROM (${pairSql}) WHERE phone = ? AND fingerprint = ?`, [line, row.phone, row.fingerprint]) };
-}
-
-async function digest(value: unknown) {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
-  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 async function digestBytes(bytes: Uint8Array) {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-type Origin = SmsSelection['origin'];
-
-async function originalBinding(origin: Origin, originalLine: string) {
-  const source = origin.kind === 'call' ? ['call', origin.matter ?? null, origin.call]
-    : ['text', originalLine, origin.thread ?? origin.message];
-  return { key: await digest(source), line: originalLine };
-}
-
-async function originalFromInput(store: Store, input: Record<string, unknown>) {
-  const { line, thread, message, matter, call, origin } = input;
-  if (origin === 'conversation' && typeof line === 'string') {
-    if (typeof thread === 'string') return { line, origin: { kind: origin, thread } satisfies Origin };
-    if (typeof message === 'string') return { line, origin: { kind: origin, message } satisfies Origin };
-  }
-  if (origin === 'call' && typeof call === 'string') {
-    return { line: undefined, origin: typeof matter === 'string' ? { kind: origin, matter, call } : { kind: origin, call } } satisfies
-      { line: undefined; origin: Origin };
-  }
-  if (origin !== 'brief_text' || typeof matter !== 'string' || typeof message !== 'string') return null;
-  const [source] = await store.rows<{ thread: string | null }>(sourceSql, message, 'text');
-  return source ? { line: undefined, origin: { kind: origin, matter, message, thread: source.thread } satisfies Origin } : null;
-}
-
-async function sourceOf(store: Store, origin: Origin, conversationLine: string | undefined) {
-  if (origin.kind === 'conversation') {
-    if (conversationLine === undefined) return null;
-    const evidence = await textReplySource(store, origin.thread === undefined
-      ? { line: conversationLine, thread: null, message: origin.message }
-      : { line: conversationLine, thread: origin.thread });
-    return { original: await originalBinding(origin, conversationLine), evidence, guards: [] };
-  }
-  const id = origin.kind === 'call' ? origin.call : origin.message;
-  const kind = origin.kind === 'call' ? 'call' : 'text';
-  const [row] = await store.rows<{ account: string; thread: string | null }>(sourceSql, id, kind);
-  if (!row || (origin.kind === 'brief_text' && origin.thread !== row.thread)) return null;
-  const guards = [stillTrue(`SELECT 1 FROM (${sourceSql}) WHERE account = ? AND thread IS ?`, [id, kind, row.account, row.thread])];
-  if (origin.matter !== undefined) {
-    if (!(await store.rows(linkedSql, origin.matter, id)).length) return null;
-    guards.push(stillTrue(linkedSql, [origin.matter, id]));
-  }
-  const evidence = origin.kind === 'call' ? await callReplySource(store, id)
-    : await textReplySource(store, origin.thread === null ? { line: row.account, thread: null, message: id }
-      : { line: row.account, thread: origin.thread, selected: id });
-  return { original: await originalBinding(origin, row.account), evidence, guards };
-}
-
-async function recipients(store: Store, origin: Origin, captured: string | undefined) {
-  const options: { to: string; name: string; method: string; guards: Write[] }[] = captured === undefined
-    ? [] : [{ to: captured, name: captured, method: 'Captured number', guards: [] }];
-  if (origin.kind === 'conversation' || origin.matter === undefined) return options;
-  const contacts = await store.rows<{ id: string; name: string }>(contactSql, origin.matter);
-  if (contacts.length !== 1) return options;
-  const person = contacts[0]!;
-  const noOtherOwner = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM people_reach WHERE kind = 'phone' AND key = ? AND person <> ?)";
-  const ownership = captured === undefined ? null : [`e164:${captured}`, person.id];
-  if (ownership && !(await store.rows(noOtherOwner, ...ownership)).length) return options;
-  const reviewed = await savedSmsPhones(store, person.id);
-  if (reviewed.status !== 'listed') return options;
-  const alternatives = reviewed.choices.filter(({ number }) => number !== captured);
-  if (!alternatives.length) return options;
-  // This guard covers the entire reviewed set, including the saved provenance
-  // of each alternative. The revision below binds one exact number to it.
-  const checked = await recheckSavedSmsPhone(store, reviewed, alternatives[0]!);
-  if (!checked) return options;
-  const contact = stillTrue(`SELECT 1 FROM (${contactSql}) WHERE id = ? AND name = ?
-    AND (SELECT COUNT(*) FROM (${contactSql})) = 1`, [origin.matter, person.id, person.name, origin.matter]);
-  const guards = [contact, checked.finalCheck, ...(ownership === null ? [] : [stillTrue(noOtherOwner, ownership)])];
-  for (const { number } of alternatives) {
-    options.push({ to: number, name: person.name, method: 'Saved number', guards });
-  }
-  return options;
-}
-
-async function choicesFor(store: Store, origin: Origin, source: NonNullable<Awaited<ReturnType<typeof sourceOf>>>, line?: string) {
-  const { evidence, original } = source;
-  if (evidence.status !== 'party' && evidence.status !== 'no_number') return [];
-  const available = await recipients(store, origin, evidence.number);
-  const party = evidence.number === undefined ? original.key : await digest(evidence.number);
-  const pairs = line === undefined ? await store.rows<Pair>(`${pairsSql} ORDER BY l.label, l.id`)
-    : await store.rows<Pair>(pairSql, line);
-  return await Promise.all(pairs.flatMap((pair) => available.map(async ({ to, name, method, guards: recipientGuards }) => {
-    const { sender, guard } = pairedSender(pair);
-    const guards = [guard, ...source.guards, evidence.finalCheck, ...recipientGuards,
-      stillTrue('SELECT 1 FROM sources_lines WHERE id = ? AND label = ? AND number IS ?', [pair.line, pair.label, pair.number])];
-    const revision = await digest([origin, to, guards]);
-    return { sender, guards, choice: { ...sender, party, to, name, method, lineName: pair.label, from: smsNumberOf(pair.number), revision } };
-  })));
-}
-
-async function previousRevision(store: Store, origin: Origin, source: NonNullable<Awaited<ReturnType<typeof sourceOf>>>) {
-  const { evidence, original: { line } } = source;
-  if (evidence.status !== 'party') return null;
-  const [pair] = await store.rows<Pick<Pair, 'phone' | 'fingerprint'>>(legacyPairSql, line);
-  if (!pair) return null;
-  const guards = [stillTrue(`SELECT 1 FROM (${legacyPairSql}) WHERE phone = ? AND fingerprint = ?`, [line, pair.phone, pair.fingerprint])];
-  if (origin.kind !== 'conversation') {
-    if (origin.matter === undefined) return null;
-    const id = origin.kind === 'call' ? origin.call : origin.message;
-    guards.push(stillTrue(linkedSql, [origin.matter, id]),
-      stillTrue('SELECT 1 FROM sources_messages WHERE id = ? AND account = ? AND kind = ?',
-        [id, line, origin.kind === 'call' ? 'call' : 'text']));
-  }
-  return digest([origin, [...guards, evidence.finalCheck]]);
 }
 
 export async function simulate(store: Store): Promise<LocalSms> {
@@ -177,94 +42,52 @@ export async function simulate(store: Store): Promise<LocalSms> {
   const runtime = clockRuntime ??= crypto.randomUUID().replaceAll('-', '');
   const [sample] = await store.rows<{ wall: string }>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS wall");
   const wall = () => new Date(sample!.wall);
-  return {
-    localSimulation: true,
-    matchKey: await key,
-    clock: {
-      now: wall,
-      wallQuery: statement("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"),
-      beforeQuery: (cutoff) => statement("SELECT 1 WHERE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') < ?", cutoff),
-      async continuity() {
-        if (scriptedClock) {
-          const [row] = await store.rows<{ epoch: string; elapsed: number }>('SELECT epoch, elapsed FROM assembly_sms_clock');
-          if (!row) return null;
-          return {
-            epoch: row.epoch, elapsedMs: row.elapsed,
-            elapsedQuery: statement('SELECT elapsed FROM assembly_sms_clock WHERE epoch = ?', row.epoch),
-            guards: [stillTrue('SELECT 1 FROM assembly_sms_clock WHERE epoch = ?', [row.epoch])],
-          };
-        }
-        const [reading] = await store.rows<{ wall: number; started: number | null; runtime: string | null;
-          epoch: string | null; monotonic: number | null }>(`SELECT ${wallMilliseconds} AS wall,
-          c.wall AS started, c.runtime, c.epoch, c.monotonic
-          FROM (SELECT 1 AS slot) AS anchor LEFT JOIN ${fixtureClockTable} c USING (slot)`);
-        if (!reading || !Number.isSafeInteger(reading.wall)) return null;
-        const monotonic = performance.now();
-        let epoch = reading.epoch;
-        let elapsedMs = Math.floor(monotonic - (reading.monotonic ?? monotonic));
-        const wallAtCheck = reading.wall;
-        if (epoch === null || reading.runtime !== runtime || elapsedMs < 0 ||
-            Math.abs(wallAtCheck - (reading.started ?? wallAtCheck) - elapsedMs) > clockToleranceMs) {
-          epoch = crypto.randomUUID().replaceAll('-', '');
-          const [rotated] = await store.landOne<{ epoch: string }>(statement(`INSERT INTO ${fixtureClockTable}
-            (slot, runtime, epoch, wall, monotonic) VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT (slot) DO UPDATE SET runtime = excluded.runtime, epoch = excluded.epoch,
-              wall = excluded.wall, monotonic = excluded.monotonic
-            WHERE epoch = ? RETURNING epoch`, runtime, epoch, wallAtCheck, monotonic, reading.epoch));
-          if (rotated?.epoch !== epoch) return null;
-          elapsedMs = 0;
-        }
-        // A retired epoch or stale wall sample cannot land a late approval or pickup.
-        const fresh = `SELECT 1 FROM ${fixtureClockTable}
-          WHERE slot = 1 AND epoch = ? AND ${wallMilliseconds} BETWEEN ? AND ?`;
-        const bounds = [epoch, wallAtCheck, wallAtCheck + clockToleranceMs] as const;
+  const clock: SmsClock = {
+    now: wall,
+    wallQuery: statement("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"),
+    beforeQuery: (cutoff) => statement("SELECT 1 WHERE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') < ?", cutoff),
+    async continuity() {
+      if (scriptedClock) {
+        const [row] = await store.rows<{ epoch: string; elapsed: number }>('SELECT epoch, elapsed FROM assembly_sms_clock');
+        if (!row) return null;
         return {
-          epoch, elapsedMs,
-          elapsedQuery: statement(`SELECT ? + ${wallMilliseconds} - ? WHERE EXISTS (${fresh})`, elapsedMs, wallAtCheck, ...bounds),
-          guards: [stillTrue(fresh, bounds)],
+          epoch: row.epoch, elapsedMs: row.elapsed,
+          elapsedQuery: statement('SELECT elapsed FROM assembly_sms_clock WHERE epoch = ?', row.epoch),
+          guards: [stillTrue('SELECT 1 FROM assembly_sms_clock WHERE epoch = ?', [row.epoch])],
         };
-      },
-    },
-    async check(selection) {
-      const { origin, line, revision } = selection;
-      const source = await sourceOf(store, origin, line);
-      if (source === null) return { result: 'refused' };
-      const choices = await choicesFor(store, origin, source, line);
-      let found = choices.find(({ choice }) => choice.revision === revision);
-      if (!found && line === source.original.line && await previousRevision(store, origin, source) === revision) {
-        found = choices.find(({ choice }) => choice.to === source.evidence.number);
       }
-      if (!found) return { result: 'refused' };
-      return { result: 'eligible', sender: found.sender, to: found.choice.to, revision, guards: found.guards, original: source.original };
-    },
-    async checkSender(approved) {
-      const [row] = await store.rows<Pair>(pairSql, approved.line);
-      const pair = row && pairedSender(row);
-      return pair?.sender.phone === approved.phone && approved.sender_binding === binding
-        ? { result: 'eligible', sender: pair.sender, guards: [pair.guard] } : { result: 'refused' };
-    },
-    async preview({ input }) {
-      const selection = await originalFromInput(store, input);
-      const found = selection && await sourceOf(store, selection.origin, selection.line);
-      if (!selection || !found) return { answer: { result: 'missing', description: 'The exact original is unavailable.' } };
-      const { origin } = selection;
-      const { original, evidence } = found;
-      const scope = { key: original.key, sourceLine: original.line, origin };
-      const choices = await choicesFor(store, origin, found, selection.line);
-      if (!choices.length) {
-        return { answer: { ...scope, result: 'no_line', description: 'The original, number or paired sending line could not be verified.' } };
+      const [reading] = await store.rows<{ wall: number; started: number | null; runtime: string | null;
+        epoch: string | null; monotonic: number | null }>(`SELECT ${wallMilliseconds} AS wall,
+        c.wall AS started, c.runtime, c.epoch, c.monotonic
+        FROM (SELECT 1 AS slot) AS anchor LEFT JOIN ${fixtureClockTable} c USING (slot)`);
+      if (!reading || !Number.isSafeInteger(reading.wall)) return null;
+      const monotonic = performance.now();
+      let epoch = reading.epoch;
+      let elapsedMs = Math.floor(monotonic - (reading.monotonic ?? monotonic));
+      const wallAtCheck = reading.wall;
+      if (epoch === null || reading.runtime !== runtime || elapsedMs < 0 ||
+          Math.abs(wallAtCheck - (reading.started ?? wallAtCheck) - elapsedMs) > clockToleranceMs) {
+        epoch = crypto.randomUUID().replaceAll('-', '');
+        const [rotated] = await store.landOne<{ epoch: string }>(statement(`INSERT INTO ${fixtureClockTable}
+          (slot, runtime, epoch, wall, monotonic) VALUES (1, ?, ?, ?, ?)
+          ON CONFLICT (slot) DO UPDATE SET runtime = excluded.runtime, epoch = excluded.epoch,
+            wall = excluded.wall, monotonic = excluded.monotonic
+          WHERE epoch = ? RETURNING epoch`, runtime, epoch, wallAtCheck, monotonic, reading.epoch));
+        if (rotated?.epoch !== epoch) return null;
+        elapsedMs = 0;
       }
+      // A retired epoch or stale wall sample cannot land a late approval or pickup.
+      const fresh = `SELECT 1 FROM ${fixtureClockTable}
+        WHERE slot = 1 AND epoch = ? AND ${wallMilliseconds} BETWEEN ? AND ?`;
+      const bounds = [epoch, wallAtCheck, wallAtCheck + clockToleranceMs] as const;
       return {
-        answer: {
-          ...scope, result: 'eligible', description: 'The simulated reply can be reviewed.',
-          source: origin.kind === 'call' ? 'Captured call' : 'Captured text',
-          explicitChoice: true,
-          choices: choices.map(({ choice }) => choice),
-        },
-        writes: [...found.guards, ...('finalCheck' in evidence ? [evidence.finalCheck] : [])],
+        epoch, elapsedMs,
+        elapsedQuery: statement(`SELECT ? + ${wallMilliseconds} - ? WHERE EXISTS (${fresh})`, elapsedMs, wallAtCheck, ...bounds),
+        guards: [stillTrue(fresh, bounds)],
       };
     },
   };
+  return smsAdapter(store, { senderBinding: binding, localSimulation: true, matchKey: await key, clock });
 }
 
 export const SIMULATED_PHONE_PATH = '/_assembly_sms_phone';

@@ -77,6 +77,8 @@ flowchart TD
     folder5 --> folder8
     folder6 --> folder16
     folder6 --> folder2
+    folder7 --> folder12
+    folder7 --> folder15
     folder7 --> folder16
     folder7 --> folder6
     folder8 --> folder10

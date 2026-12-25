@@ -221,6 +221,7 @@ const OWN_FETCH: Readonly<Record<string, string>> = {
   'modules/app/test/helpers/stand-in-page.ts': "while a page is open, its fetch stands in for the runtime's, so it keeps the runtime's own and sends with redirects not followed",
   'modules/app/test/stand-in-network.test.ts': "it calls the stand-in page's fetch, which is what it tests",
   'modules/host/test/helpers/fixture-cli.ts': "it is a test command line entry: the command line sends its own requests, and it is the command, not a test, that sends them",
+  'modules/host/test/hosted-sms-screen.test.ts': "it bridges the stand-in page's requests to the production entry's non-local https origin through the test harness, so the real Worker sees https://diligent.example",
 };
 
 // A file's code with its comments and the insides of its strings taken out,

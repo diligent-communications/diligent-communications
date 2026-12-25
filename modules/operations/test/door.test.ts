@@ -1376,6 +1376,7 @@ test('outside the door, a landing is made only at the points listed in the contr
   // its confirmed result and its definite refusal, and for comments: an
   // adopted earlier reply, a reserved attempt, its confirmed result and its
   // refusal, and the mark that its answer was lost.
+  // The text-action expiry sweep erases decided or expired proposal payloads.
   // The recovery sweep erases expired copies. Send closes as sent or as not
   // sent or withdrawn, takes the guarded agent claim, then takes the guarded
   // owner claim with a recovery copy, after a failed copy landing, or without
@@ -1423,6 +1424,8 @@ test('outside the door, a landing is made only at the points listed in the contr
     'effects/src/send.ts: landOne',
     // The local SMS outbox owns its guarded claim, cutoff and receipt landings.
     ...Array<string>(15).fill('effects/src/sms.ts: land'),
+    // The text-action expiry sweep scrubs decided or expired proposal payloads apart from a call's landing.
+    'effects/src/text-actions.ts: land',
     'sorting/src/sorting.ts: land',
     'sources/src/call-add.ts: land',
     'sources/src/mail-check.ts: land',

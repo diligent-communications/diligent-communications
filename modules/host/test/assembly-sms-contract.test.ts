@@ -445,7 +445,7 @@ test('a full predecessor with near-limit PDFs can be replaced with another near-
   }
 });
 
-test('pending lists a waiting text and an ordinary Host declares unavailable', async (t) => {
+test('pending lists a waiting text and the hosted production entry enables paired phone work', async (t) => {
   const f = await startContractHost();
   t.after(() => f.install.close());
   const { owner, phone, line, choice } = f;
@@ -467,9 +467,12 @@ test('pending lists a waiting text and an ordinary Host declares unavailable', a
   assert.equal(started.result, 'pair_this');
   const { answer: paired } = await post(ordinary, 'capture_pair_finish', { code: started.code });
   assert.equal(paired.result, 'paired');
-  const unavailable = await screen(ordinary, String(paired.token)).call('text_send_pending', {});
-  assert.equal(unavailable.result, 'unavailable');
-  assert.equal(unavailable.description, 'The install cannot list text work now.');
+  const ordinaryPhone = screen(ordinary, String(paired.token));
+  const ordinaryPending = await ordinaryPhone.call('text_send_pending', {});
+  assert.equal(ordinaryPending.result, 'listed', JSON.stringify(ordinaryPending));
+  assert.deepEqual(ordinaryPending.jobs, []);
+  // Simulator-only operations stay off the production entry.
+  assert.equal((await ordinaryOwner.call('local_sms_inspect', { proof: '{}' })).result, 'not_allowed');
 });
 
 test('overlapping conversation proposals stay with their captured line and one phone takes its job', async (t) => {

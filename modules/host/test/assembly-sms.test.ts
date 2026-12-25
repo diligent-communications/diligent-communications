@@ -631,7 +631,7 @@ test('Brief and Calls separate the saved destination from the paired sender acro
     ...textInput, provider_id: 'changed-thread', with: '+13605550134', sender: '+13605550134', words: 'Different fixture party.',
   });
   assert.equal(changed.result, 'added');
-  assert.equal((await previewBrief()).result, 'no_line');
+  assert.equal((await previewBrief()).result, 'group');
   await stop();
 
   const reopened = await start();
