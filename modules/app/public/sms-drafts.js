@@ -12,10 +12,43 @@ const exact = (left, right) => JSON.stringify(canonical(left)) === JSON.stringif
 
 export const SMS_DRAFT_DATABASE = 'diligent-sms-drafts';
 export const SIMULATED_SMS_DRAFT_DATABASE = 'diligent-simulated-sms-drafts';
+// The pending marker holds only that cleanup is needed, never message content.
+export const SMS_DRAFT_WIPE_MARKER = 'diligent-sms-drafts-wipe:';
 
-// Remove a whole SMS draft database, including records from a prior sign-in
-// whose in-memory store handle no longer exists in this tab.
-export function wipeSmsDrafts(win, databaseName = SMS_DRAFT_DATABASE) {
+const markerKey = (databaseName) => `${SMS_DRAFT_WIPE_MARKER}${databaseName}`;
+const storageOf = (win) => {
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+const markPending = (win, databaseName) => {
+  try {
+    storageOf(win)?.setItem(markerKey(databaseName), 'pending');
+  } catch {
+    // No local marker: the best-effort clear below still runs.
+  }
+};
+const clearPending = (win, databaseName) => {
+  try {
+    storageOf(win)?.removeItem(markerKey(databaseName));
+  } catch {
+    // Nothing else can be done if the browser refuses storage.
+  }
+};
+
+export function pendingSmsDraftWipes(win) {
+  return [SMS_DRAFT_DATABASE, SIMULATED_SMS_DRAFT_DATABASE].filter((name) => {
+    try {
+      return storageOf(win)?.getItem(markerKey(name)) === 'pending';
+    } catch {
+      return false;
+    }
+  });
+}
+
+function deleteSmsDatabase(win, databaseName) {
   const indexedDB = win?.indexedDB;
   if (!indexedDB) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -23,10 +56,86 @@ export function wipeSmsDrafts(win, databaseName = SMS_DRAFT_DATABASE) {
       const request = indexedDB.deleteDatabase(databaseName);
       request.onsuccess = () => resolve(true);
       request.onerror = () => resolve(false);
+      request.onblocked = () => resolve(false);
     } catch {
       resolve(false);
     }
   });
+}
+
+// Best effort to remove saved words, recipients and file bytes when
+// deleteDatabase reports an error.
+function clearSmsDatabase(win, databaseName) {
+  const indexedDB = win?.indexedDB;
+  if (!indexedDB) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let request;
+    try {
+      request = indexedDB.open(databaseName, 1);
+    } catch {
+      resolve(false);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      try {
+        request.result.createObjectStore('records', { keyPath: 'id' });
+      } catch {
+        // The store already exists.
+      }
+    };
+    request.onerror = () => resolve(false);
+    request.onblocked = () => resolve(false);
+    request.onsuccess = () => {
+      const database = request.result;
+      const fail = () => {
+        try { database.close(); } catch { /* already closed */ }
+        resolve(false);
+      };
+      try {
+        const tx = database.transaction('records', 'readwrite');
+        const store = tx.objectStore('records');
+        const all = store.getAll();
+        all.onsuccess = () => {
+          for (const record of all.result ?? []) store.delete(record.id);
+        };
+        tx.oncomplete = () => {
+          try { database.close(); } catch { /* already closed */ }
+          resolve(true);
+        };
+        tx.onerror = fail;
+        tx.onabort = fail;
+      } catch {
+        fail();
+      }
+    };
+  });
+}
+
+// Remove a whole SMS draft database, including records from a prior sign-in
+// whose in-memory store handle no longer exists in this tab. A failed delete
+// keeps a cleanup marker and clears the records where possible for retry.
+export async function wipeSmsDrafts(win, databaseName = SMS_DRAFT_DATABASE) {
+  markPending(win, databaseName);
+  const deleted = await deleteSmsDatabase(win, databaseName);
+  if (!deleted) await clearSmsDatabase(win, databaseName);
+  if (deleted) clearPending(win, databaseName);
+  return deleted;
+}
+
+export async function wipeAllSmsDrafts(win) {
+  const results = await Promise.all([
+    wipeSmsDrafts(win, SMS_DRAFT_DATABASE),
+    wipeSmsDrafts(win, SIMULATED_SMS_DRAFT_DATABASE),
+  ]);
+  return results.every(Boolean);
+}
+
+// Retry any wipe a failed delete left pending on the next app start.
+export async function retrySmsDraftsWipe(win) {
+  const pending = pendingSmsDraftWipes(win);
+  if (pending.length === 0) return true;
+  const results = await Promise.all(pending.map((name) => wipeSmsDrafts(win, name)));
+  return results.every(Boolean);
 }
 
 export function smsDraftStore(win, viewSession, isCurrent, inspect, replace, databaseName = SIMULATED_SMS_DRAFT_DATABASE) {

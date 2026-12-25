@@ -3,7 +3,7 @@ import { SMS_PICKUP_WINDOW_MS, smsNumberOf } from '../../../contracts/sms-send.t
 import type { SmsFile, SmsSendingIdentity } from '../../../contracts/sms-send.ts';
 import { recheckSavedSmsPhone, savedSmsPhones } from '../../people/src/saved-sms-phones.ts';
 import { callReplySource, textReplySource } from '../../sources/src/reply-source.ts';
-import { stillTrue, storeScope } from '../../store/src/store.ts';
+import { stillTrue } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import type { SmsClock, SmsEligibility, SmsSelection, SmsSenderCheck } from './sms.ts';
 import type { LocalSms } from './sms-preview.ts';
@@ -14,8 +14,6 @@ import type { LocalSms } from './sms-preview.ts';
 export const HOSTED_SMS_SENDER_BINDING = 'diligenthost';
 export const HOSTED_SMS_CLOCK_EPOCH = 'd1wallclock';
 export const HOSTED_SMS_CLOCK_TOLERANCE_MS = 250;
-
-const observedDatabaseTime = new WeakMap<object, number>();
 
 const wallMilliseconds = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const wallText = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -211,17 +209,15 @@ export async function smsMatchKey(secret: string | undefined): Promise<CryptoKey
 
 // The hosted clock trusts the database's wall clock, read in the same SQL
 // snapshot as the approval rows it compares, and cross-checks it against the
-// Worker clock and earlier readings of the same database. The epoch is fixed,
-// so an approval created in one Worker request can be picked up by another
-// isolate. A detected backward step fails closed as time_unverified; it cannot
-// prove monotonicity if every clock steps backwards together.
+// Worker clock on both sides of the read. The epoch is fixed, so an approval
+// created in one Worker request can be picked up by another isolate. A reading
+// far behind or ahead of the Worker clock fails closed as time_unverified; it
+// cannot prove monotonicity if every clock steps together.
 export function hostedSmsClock(store: Store): SmsClock {
   // Anchor generated timestamps to the last database clock reading in this
   // request. The database's millisecond is truncated, so generated times never
   // run ahead of the SQL clock that the landing guards compare against.
   let anchor: { elapsed: number; system: number } | null = null;
-  let previous: number | null = null;
-  const scope = storeScope(store);
   return {
     now: () => {
       if (anchor !== null) {
@@ -237,16 +233,15 @@ export function hostedSmsClock(store: Store): SmsClock {
     async continuity() {
       const workerBefore = Date.now();
       const [reading] = await store.rows<{ elapsed: number | null }>(`SELECT ${wallMilliseconds} AS elapsed`);
+      const workerAfter = Date.now();
       if (!reading || typeof reading.elapsed !== 'number' || !Number.isSafeInteger(reading.elapsed) ||
           reading.elapsed < 0 || reading.elapsed > Number.MAX_SAFE_INTEGER - SMS_PICKUP_WINDOW_MS) return null;
-      const highWater = Math.max(previous ?? -Infinity, observedDatabaseTime.get(scope) ?? -Infinity);
-      if (reading.elapsed < highWater) return null;
-      // A real epoch-millisecond reading far behind the Worker clock means the
-      // database clock stepped backwards; never extend the pickup window.
+      // A real epoch-millisecond reading outside the Worker's own time range
+      // means the clocks disagree: neither a backward step nor a future stamp
+      // may extend or establish the pickup window.
       if (reading.elapsed > 1_000_000_000_000 &&
-          reading.elapsed < workerBefore - HOSTED_SMS_CLOCK_TOLERANCE_MS) return null;
-      previous = reading.elapsed;
-      observedDatabaseTime.set(scope, Math.max(reading.elapsed, observedDatabaseTime.get(scope) ?? reading.elapsed));
+          (reading.elapsed < workerBefore - HOSTED_SMS_CLOCK_TOLERANCE_MS ||
+            reading.elapsed > workerAfter + HOSTED_SMS_CLOCK_TOLERANCE_MS)) return null;
       anchor = { elapsed: reading.elapsed, system: Date.now() };
       return {
         epoch: HOSTED_SMS_CLOCK_EPOCH,

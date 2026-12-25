@@ -28,6 +28,7 @@ export const textActionStep = [
 ] as const;
 
 const SCRUBBED_PAYLOAD = '{}';
+const DATABASE_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const ACTION_ID = /^[0-9a-f-]{36}$/;
 const actionId = { kind: 'text', required: true, max: 36, meaning: 'The proposed text ID from text_action_prepare or text_action_list.' } as const;
 const origin = { kind: 'choice', required: true, choices: ['conversation', 'brief_text', 'call'],
@@ -294,7 +295,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       const at = now.toISOString();
       if (input.decision === 'deny') {
         return says('denied', { action: row.id }, [
-          stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ?', [row.id, row.payload]),
+          stillTrue(`SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ? AND expires_at > ${DATABASE_NOW}`, [row.id, row.payload]),
           { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, payload = ? WHERE id = ? AND decision IS NULL',
             values: ['denied', at, SCRUBBED_PAYLOAD, row.id] },
         ]);
@@ -317,7 +318,7 @@ export function textActionWork(store: Store, outbox: SmsOutbox, sms?: LocalSms):
       // text is never queued without its decision nor decided without it.
       return { ...send, writes: [
         ...(send.writes ?? []),
-        stillTrue('SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ?', [row.id, row.payload]),
+        stillTrue(`SELECT 1 FROM effects_text_actions WHERE id = ? AND decision IS NULL AND payload = ? AND expires_at > ${DATABASE_NOW}`, [row.id, row.payload]),
         { sql: 'UPDATE effects_text_actions SET decision = ?, decided_at = ?, submitted_intent = ?, payload = ? WHERE id = ? AND decision IS NULL',
           values: ['approved', at, intent, SCRUBBED_PAYLOAD, row.id] },
       ] };

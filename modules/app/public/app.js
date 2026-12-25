@@ -7,7 +7,7 @@
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
 import { mountSmsComposer, sameProposalScope, smsPreviewScope } from './sms-composer.js';
-import { SIMULATED_SMS_DRAFT_DATABASE, SMS_DRAFT_DATABASE, smsDraftStore, wipeSmsDrafts } from './sms-drafts.js';
+import { SIMULATED_SMS_DRAFT_DATABASE, SMS_DRAFT_DATABASE, retrySmsDraftsWipe, smsDraftStore, wipeAllSmsDrafts } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { makeContactsView } from './contacts.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
@@ -907,10 +907,11 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false, began = fal
   const retiringSmsDrafts = smsDrafts?.store.retire();
   smsDrafts = null;
   simulatedSms = false;
-  void Promise.resolve(retiringSmsDrafts).catch(() => {}).finally(() => {
-    void wipeSmsDrafts(window, SMS_DRAFT_DATABASE);
-    void wipeSmsDrafts(window, SIMULATED_SMS_DRAFT_DATABASE);
-  });
+  if (!fromPeer) {
+    void Promise.resolve(retiringSmsDrafts).catch(() => {}).finally(() => {
+      void wipeAllSmsDrafts(window);
+    });
+  }
   drawn.latest += 1;
   drawn.session += 1;
   // What was taken away is this session, unless a new one began: then there is
@@ -6168,6 +6169,8 @@ function smsReplyControl(input) {
         result.textContent = lookup.description ?? 'The original could not be verified.';
         return;
       }
+      await retrySmsDraftsWipe(window);
+      if (!current()) return;
       if (smsDrafts?.proof !== proof) {
         smsDrafts?.store.retire();
         const store = smsDraftStore(window, proof, ownerCurrent,
@@ -12507,6 +12510,7 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
 }
 
 if (typeof document !== 'undefined') {
+  void retrySmsDraftsWipe(window);
   writer.initDropNotice();
   wireAgentDialog();
   wireCaptureDialog();

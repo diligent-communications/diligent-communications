@@ -38,50 +38,60 @@ function databaseFor(sqlite: DatabaseSync): D1Database {
 
 const owner = { kind: 'you', session: 'madesession' } as const;
 
+function proposalRow(now: Date, id: string, expiresAt: Date) {
+  const payload = JSON.stringify({
+    origin: 'conversation', line: 'line1', phone: 'phone1', sender_binding: 'diligenthost',
+    to: '+13605550131', revision: 'revision1', text: 'Private proposed words.', thread: 'thread1',
+  });
+  const digest = createHash('sha256').update(payload).digest('hex');
+  return {
+    insert: {
+      sql: `INSERT INTO effects_text_actions (id, made_by, made_by_name, payload, digest, made_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      values: [id, 'you', 'you', payload, digest, now.toISOString(), expiresAt.toISOString()],
+    },
+    digest,
+    payload,
+  };
+}
+
+function racingOutbox(onReached: () => void, wait: Promise<void>) {
+  let calls = 0;
+  return {
+    work: {
+      text_send: async (call: Call) => {
+        calls += 1;
+        if (calls === 1) {
+          onReached();
+          await wait;
+          return {
+            answer: { result: 'accepted', description: 'The approved text intent was recorded.',
+              status: { intent: call.input.intent } },
+            writes: [{ sql: 'INSERT INTO effects_sms_seq DEFAULT VALUES', values: [] }],
+          };
+        }
+        return { answer: { result: 'invalid_input', description: 'The text approval is incomplete or invalid.' } };
+      },
+    },
+  } as unknown as ReturnType<typeof smsOutbox>;
+}
+
 test('a decision that began before the expiry sweep cannot approve a scrubbed proposal', async () => {
   const sqlite = new DatabaseSync(join(newFolder('text-action-race'), 'store.sqlite'));
   try {
     const store = await openStore(databaseFor(sqlite), [storeTables, effectsTables, operationsTables]);
-    const now = new Date('2026-01-02T03:04:00.000Z');
+    const now = new Date();
     const action = '00000000-0000-4000-8000-000000000001';
-    const payload = JSON.stringify({
-      origin: 'conversation', line: 'line1', phone: 'phone1', sender_binding: 'diligenthost',
-      to: '+13605550131', revision: 'revision1', text: 'Private proposed words.', thread: 'thread1',
-    });
-    const digest = createHash('sha256').update(payload).digest('hex');
-    const expiresAt = new Date(now.getTime() + 60_000).toISOString();
-    assert.equal(await store.land([{
-      sql: `INSERT INTO effects_text_actions (id, made_by, made_by_name, payload, digest, made_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      values: [action, 'you', 'you', payload, digest, now.toISOString(), expiresAt],
-    }]), 'landed');
-
+    const proposed = proposalRow(now, action, new Date(now.getTime() + 60_000));
+    assert.equal(await store.land([proposed.insert]), 'landed');
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    let calls = 0;
-    const outbox = {
-      work: {
-        text_send: async (call: Call) => {
-          calls += 1;
-          if (calls === 1) {
-            reached.resolve();
-            await release.promise;
-            return {
-              answer: { result: 'accepted', description: 'The approved text intent was recorded.',
-                status: { intent: call.input.intent } },
-              writes: [{ sql: 'INSERT INTO effects_sms_seq DEFAULT VALUES', values: [] }],
-            };
-          }
-          // A scrubbed row has no payload to approve.
-          return { answer: { result: 'invalid_input', description: 'The text approval is incomplete or invalid.' } };
-        },
-      },
-    } as unknown as ReturnType<typeof smsOutbox>;
+    const outbox = racingOutbox(() => reached.resolve(), release.promise);
     const door = openDoor({
       store, operations: textActionOperations, work: textActionWork(store, outbox), now: () => now,
     });
     const deciding = door.run(owner, 'text_action_decide', {
-      action, digest, decision: 'approve', request_id: 'race-approval-1',
+      action, digest: proposed.digest, decision: 'approve', request_id: 'race-approval-1',
     });
     await reached.promise;
     await sweepTextActions(store, new Date(now.getTime() + 120_000));
@@ -91,6 +101,40 @@ test('a decision that began before the expiry sweep cannot approve a scrubbed pr
     const rows = await store.rows<{ decision: string | null; payload: string }>(
       'SELECT decision, payload FROM effects_text_actions WHERE id = ?', action);
     assert.deepEqual(rows.map((row) => ({ ...row })), [{ decision: null, payload: '{}' }]);
+    assert.deepEqual((await store.rows<{ seq: number }>('SELECT seq FROM effects_sms_seq')).map((row) => ({ ...row })), []);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('a decision whose outbox admission waits past expiry cannot approve before the next sweep', async () => {
+  const sqlite = new DatabaseSync(join(newFolder('text-action-late-batch'), 'store.sqlite'));
+  try {
+    const store = await openStore(databaseFor(sqlite), [storeTables, effectsTables, operationsTables]);
+    const now = new Date();
+    const action = '00000000-0000-4000-8000-000000000002';
+    const expiresAt = new Date(now.getTime() + 200);
+    const proposed = proposalRow(now, action, expiresAt);
+    assert.equal(await store.land([proposed.insert]), 'landed');
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const outbox = racingOutbox(() => reached.resolve(), release.promise);
+    const door = openDoor({
+      store, operations: textActionOperations, work: textActionWork(store, outbox), now: () => now,
+    });
+    const deciding = door.run(owner, 'text_action_decide', {
+      action, digest: proposed.digest, decision: 'approve', request_id: 'late-batch-approval-1',
+    });
+    await reached.promise;
+    while (Date.now() <= expiresAt.getTime() + 20) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    release.resolve();
+    const outcome = await deciding;
+    assert.notEqual(outcome.answer.result, 'accepted', 'the expired proposal cannot be queued without a sweep');
+    const rows = await store.rows<{ decision: string | null; payload: string }>(
+      'SELECT decision, payload FROM effects_text_actions WHERE id = ?', action);
+    assert.deepEqual(rows.map((row) => ({ ...row })), [{ decision: null, payload: proposed.payload }]);
     assert.deepEqual((await store.rows<{ seq: number }>('SELECT seq FROM effects_sms_seq')).map((row) => ({ ...row })), []);
   } finally {
     sqlite.close();

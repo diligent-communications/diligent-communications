@@ -21,8 +21,8 @@ function matchesWidth(query: string, width: number) {
   return match !== null && (match[1] === 'min' ? width >= Number(match[2]) : width <= Number(match[2]));
 }
 
-async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>, cookie: string,
-  hash: string, width: number, indexedDB = standInIndexedDB()) {
+async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>, cookie: string | (() => string),
+  hash: string, width: number, indexedDB = standInIndexedDB(), extraWindow: Record<string, unknown> = {}) {
   const html = await readFile(htmlPath, 'utf8');
   // The stand-in page sends to options.origin. The bridge hands each request to
   // the test harness so the Worker sees the non-local https://diligent.example
@@ -40,8 +40,8 @@ async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>,
     const page = await openPage({
       html, script: scriptUrl, origin: HOSTED, hash,
       media: (query) => matchesWidth(query, width),
-      window: { indexedDB, navigator: { locks: standInWebLocks() } },
-      headers: () => ({ origin: HOSTED, 'sec-fetch-site': 'same-origin', cookie }),
+      window: { indexedDB, navigator: { locks: standInWebLocks() }, ...extraWindow },
+      headers: () => ({ origin: HOSTED, 'sec-fetch-site': 'same-origin', cookie: typeof cookie === 'function' ? cookie() : cookie }),
     });
     return {
       page,
@@ -55,12 +55,26 @@ async function openHostedPage(install: Awaited<ReturnType<typeof startInstall>>,
   }
 }
 
-async function hostedPost(install: Awaited<ReturnType<typeof startInstall>>, operation: string,
-  input: Record<string, unknown>, headers: Record<string, string>): Promise<Answer> {
+function tabStorage() {
+  const kept = new Map<string, string>();
+  return {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => { kept.set(key, String(value)); },
+    removeItem: (key: string) => { kept.delete(key); },
+  };
+}
+
+async function hostedPostResponse(install: Awaited<ReturnType<typeof startInstall>>, operation: string,
+  input: Record<string, unknown>, headers: Record<string, string>) {
   const response = await install.arriveAt(`${HOSTED}/api/${operation}`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(input),
   });
-  return await response.json() as Answer;
+  return { answer: await response.json() as Answer, response };
+}
+
+async function hostedPost(install: Awaited<ReturnType<typeof startInstall>>, operation: string,
+  input: Record<string, unknown>, headers: Record<string, string>): Promise<Answer> {
+  return (await hostedPostResponse(install, operation, input, headers)).answer;
 }
 
 function composerButton(page: { document: { querySelectorAll(selector: string): PageNode[] } }, label: string) {
@@ -101,7 +115,8 @@ async function startHostedScreen(t: TestContext, label: string) {
   const install = await startInstall({ vars: { SIGN_IN_KEY: madeUpKey() } });
   t.after(() => install.close());
   const owner = screen(install);
-  assert.equal((await owner.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');
+  const password = madeUp('password');
+  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
   const cookie = Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; ');
   const db = await install.database();
   const started = await owner.call('capture_pair_start', { name: `Hosted screen ${label}`, kind: 'phone' });
@@ -126,7 +141,7 @@ async function startHostedScreen(t: TestContext, label: string) {
     await db.prepare(`INSERT INTO links (id, kind, matter, message, person, state, made_by, made_at, quote, sender, sent_at)
       VALUES (?, 'message', ?, ?, NULL, 'active', 'you', ?, ?, ?, ?)`).bind(`link-${matter}`, matter, message, happenedAt, quote, recipient, happenedAt).run();
   };
-  return { install, owner, cookie, db, line, token, device, happenedAt, seedText, linkMatter };
+  return { install, owner, cookie, password, db, line, token, device, happenedAt, seedText, linkMatter };
 }
 
 test('the hosted production entry shows the owner SMS composer at both widths', async (t) => {
@@ -355,5 +370,100 @@ test('signing out from a fresh hosted tab deletes the SMS draft store', async (t
     assert.ok(indexedDB.deleted.includes('diligent-simulated-sms-drafts'));
   } finally {
     await fresh.close();
+  }
+});
+
+test('a delayed sign-out notification keeps a newer sign-in SMS draft', async (t) => {
+  const f = await startHostedScreen(t, 'delayed sign out');
+  const listeners: ((event: { data: unknown }) => void)[] = [];
+  class Channel {
+    constructor(name: string) { assert.equal(name, 'diligent-mail'); }
+    postMessage() {}
+    addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+      if (type === 'message') listeners.push(listener);
+    }
+    close() {}
+  }
+  let cookie = f.cookie;
+  const indexedDB = standInIndexedDB();
+  const suspended = await openHostedPage(f.install, () => cookie, '#/settings', 1440, indexedDB, { BroadcastChannel: Channel });
+  try {
+    const { page } = suspended;
+    await page.idle();
+    assert.equal((await hostedPostResponse(f.install, 'sign_out', {}, { cookie: f.cookie })).answer.result, 'signed_out');
+    const signedIn = await hostedPostResponse(f.install, 'sign_in', { password: f.password }, {});
+    assert.equal(signedIn.answer.result, 'signed_in');
+    const setCookie = signedIn.response.headers.get('set-cookie');
+    assert.ok(setCookie?.startsWith('diligent_session='));
+    cookie = setCookie!.split(';')[0]!;
+
+    const newerKey = 'newer-session-proof:original';
+    const newer = {
+      id: newerKey,
+      data: {
+        drafts: { '["party","+13605550131","line"]': { version: 'new-version', text: 'Newer saved draft.', conflicts: [] } },
+        attachments: { '["party","+13605550131","line"]': [{ name: 'newer.pdf', mime: 'application/pdf', size: 10, digest: 'b'.repeat(64), data: 'bmV3ZXI' }] },
+        active: { input: { intent: 'newerintent' }, choice: { party: 'party', to: '+13605550131', line: 'line' }, accepted: true },
+      },
+    };
+    indexedDB.databases.set('diligent-sms-drafts', new Map([[newerKey, newer]]));
+    indexedDB.databases.set('diligent-simulated-sms-drafts', new Map([[newerKey, newer]]));
+    assert.ok(listeners.length > 0);
+    for (const listener of listeners) listener({ data: { kind: 'signed-out', confirmed: true } });
+    await page.idle();
+    assert.equal(indexedDB.databases.get('diligent-sms-drafts')?.has(newerKey), true,
+      'the suspended tab must not delete the newer sign-in draft or approval envelope');
+    assert.equal(indexedDB.databases.get('diligent-simulated-sms-drafts')?.has(newerKey), true);
+    assert.equal(indexedDB.deleted.includes('diligent-sms-drafts'), false);
+  } finally {
+    await suspended.close();
+  }
+});
+
+test('a failed sign-out delete keeps a cleanup marker and retries on the next app start', async (t) => {
+  const f = await startHostedScreen(t, 'failed delete');
+  const indexedDB = standInIndexedDB();
+  const storage = tabStorage();
+  const priorKey = 'prior-session:original';
+  indexedDB.databases.set('diligent-sms-drafts', new Map([[priorKey, {
+    id: priorKey,
+    data: {
+      drafts: { '["party","+13605550131","line"]': { version: 'saved-version', text: 'Private draft to erase.', conflicts: [] } },
+      attachments: { '["party","+13605550131","line"]': [{ name: 'private.pdf', mime: 'application/pdf', size: 10, digest: 'a'.repeat(64), data: 'cHJpdmF0ZQ' }] },
+      active: null,
+    },
+  }]]));
+  indexedDB.deleting = 'error';
+
+  const fresh = await openHostedPage(f.install, f.cookie, '#/settings', 1440, indexedDB, { localStorage: storage });
+  try {
+    const { page } = fresh;
+    await page.until(() => page.document.querySelector('[data-view="settings"] form[data-operation="sign_out"]') !== null,
+      'sign out form');
+    await page.idle();
+    await page.document.querySelector('[data-view="settings"] form[data-operation="sign_out"]')!.fire('submit');
+    await page.until(() => page.requests.some(({ operation }) => operation === 'sign_out'), 'sign out request');
+    await page.idle();
+    const records = indexedDB.databases.get('diligent-sms-drafts');
+    assert.ok(records === undefined || records.size === 0,
+      'the private draft, recipient and PDF bytes are cleared even when deleteDatabase errors');
+    assert.equal(storage.getItem('diligent-sms-drafts-wipe:diligent-sms-drafts'), 'pending',
+      'a cleanup marker remains for retry');
+  } finally {
+    await fresh.close();
+  }
+
+  indexedDB.deleting = null;
+  assert.equal((await f.owner.call('sign_in', { password: f.password })).result, 'signed_in');
+  const retryCookie = Array.from(f.owner.cookies, ([name, value]) => `${name}=${value}`).join('; ');
+  const retry = await openHostedPage(f.install, retryCookie, '#/settings', 1440, indexedDB, { localStorage: storage });
+  try {
+    await retry.page.idle();
+    assert.equal(indexedDB.databases.has('diligent-sms-drafts'), false,
+      'the next app start completes the pending wipe');
+    assert.equal(storage.getItem('diligent-sms-drafts-wipe:diligent-sms-drafts'), null,
+      'the cleanup marker is cleared after success');
+  } finally {
+    await retry.close();
   }
 });
