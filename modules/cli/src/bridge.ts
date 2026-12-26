@@ -261,6 +261,10 @@ export async function keepToken(surroundings: BridgeSurroundings, install: strin
     return 1;
   }
   const token = (await surroundings.ask('token: ')).trim();
+  if (token === '') {
+    surroundings.say('Nothing was typed. Nothing was sent and nothing was kept.');
+    return 1;
+  }
   if (!TOKEN_FORM.test(token)) {
     surroundings.say('That is not an agent token. Nothing was sent and nothing was kept.');
     return 1;

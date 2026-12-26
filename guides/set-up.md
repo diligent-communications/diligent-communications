@@ -39,6 +39,12 @@ node modules/cli/src/bin.ts --install <address> agent_create --name try-sorter -
 node modules/cli/src/bin.ts --install <address> mcp --token
 ```
 
+On Windows PowerShell, after copying the token to your clipboard, you can pipe it straight in so it never touches shell history:
+
+```powershell
+Get-Clipboard | node modules/cli/src/bin.ts --install <address> mcp --token
+```
+
 1. On the screen, open Settings, Capture, and choose **Pair a device**. Give it a name such as `Synthetic line`, leave the kind as Phone app, and choose **Create pairing code**. That makes the device and its line together. The code is for a capture app, and this exercise does not use it, so choose **Done** without copying it. The line says "Waiting to pair" from then on, because nothing finishes pairing.
 2. Under the device, untick **Calls**. Nothing is changed until you choose **Save**: before that, the line above the switches still says Calls is on. After Save it reads "Doors on: Texts, Contacts". Check it at the command line before you add a text. `capture_list` shows `"calls": false` for the device:
 
@@ -143,7 +149,13 @@ It asks for the client secret without showing it, and prints an address: open it
 
 ## 5. An agent to sort: the walk's third step
 
-An agent sorts the mail into the Brief, with a sign-in of its own at the level `prepare`. The walk's step "Connect an agent" makes one, named `sorter` unless you change it, and shows its token once. Under it are two commands with this install's address: one to run once, which keeps the token for Diligent's local bridge, `diligent mcp`; and one to give your agent's tool, which starts the bridge as that agent, by its name. The recipe for your tool says where each goes:
+An agent sorts the mail into the Brief, with a sign-in of its own at the level `prepare`. The walk's step "Connect an agent" makes one, named `sorter` unless you change it, and shows its token once. Under it are two commands with this install's address: one to run once, which keeps the token for Diligent's local bridge, `diligent mcp`; and one to give your agent's tool, which starts the bridge as that agent, by its name. On Windows, after copying the token to your clipboard, you can pipe it straight in from PowerShell so it never touches shell history:
+
+```powershell
+Get-Clipboard | node modules/cli/src/bin.ts --install <address> mcp --token
+```
+
+The recipe for your tool says where each goes:
 
 - [Claude Code](recipes/claude-code.md)
 - [Codex](recipes/codex.md)

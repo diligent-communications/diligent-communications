@@ -28,7 +28,13 @@ The token is shown once. Copy it for the next step.
 node "<repo>/modules/cli/src/bin.ts" --install <address> mcp --token
 ```
 
-Paste the token when it asks. It is not shown as you type. The bridge keeps it only once the install has answered that it is an agent's token, and it says the name it keeps it under.
+Paste the token when it asks. It is not shown as you type. On Windows, you can also pipe the copied token straight from your clipboard in PowerShell so it never touches shell history:
+
+```powershell
+Get-Clipboard | node "<repo>/modules/cli/src/bin.ts" --install <address> mcp --token
+```
+
+The bridge keeps it only once the install has answered that it is an agent's token, and it says the name it keeps it under.
 
 ## 3. Give the bot Diligent as its own tool
 
