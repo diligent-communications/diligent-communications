@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { REPOSITORY, newFolder } from '../../host/test/helpers/local-install.ts';
+import { REPOSITORY, newFolder, sendHere } from '../../host/test/helpers/local-install.ts';
 import { BRIDGE_FILE } from '../src/bridge.ts';
 import { createAsk } from '../src/bin.ts';
 import type { PromptInput } from '../src/bin.ts';
@@ -386,7 +386,7 @@ test('mcp --token distinguishes empty input from a non-empty invalid token and n
       ask,
       print: (text) => void printed.push(text),
       say: (text) => void said.push(text),
-      fetch,
+      fetch: sendHere,
     });
     assert.equal(code, 1, label);
     assert.deepEqual(printed, [], label);
@@ -407,7 +407,7 @@ test('mcp --token distinguishes empty input from a non-empty invalid token and n
       ask: async () => bad,
       print: (text) => void printed.push(text),
       say: (text) => void said.push(text),
-      fetch,
+      fetch: sendHere,
     });
     assert.equal(code, 1);
     assert.deepEqual(printed, []);
@@ -428,7 +428,7 @@ test('mcp --token distinguishes empty input from a non-empty invalid token and n
       ask: (question) => tty.ask(question),
       print: (text) => void printed.push(text),
       say: (text) => void said.push(text),
-      fetch,
+      fetch: sendHere,
     });
     // Wait a tick for checkFolder() to finish and prompt to open.
     await new Promise((resolve) => setImmediate(resolve));
