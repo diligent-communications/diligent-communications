@@ -103,43 +103,12 @@ From `phone/`:
 - **Unsettled sends older than a day:** a failed send retried more than 24 hours later, keeping its old time, is not caught.
 - **Handled-ID memory:** a text re-read after more than 500 later texts were handled is sent again and answered `already_have`.
 
-## Texts slice P3: approved outbound sending (draft)
+## Texts slice P4: approved outbound sending
 
-### Inputs
+The companion uses the v2 `text_send_pending`, `text_send_read`, `text_send_claim`, `text_send_disposition` and `text_send_settle` operations. It checks the exact text, destination, line, phone, pairing generation, ISO timestamps and job digest. The install decides whether the approval is still eligible. The phone checks Android's `SEND_SMS` grant and prepares the SMS before asking for the claim.
 
-- Working: `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundContract.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundState.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundTransport.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundEngine.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/OutboundRadio.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/texts/AndroidOutboundRadio.kt`, `app/src/main/kotlin/com/diligentcommunications/phone/wire/OutboundHttpClient.kt`
-- Reference: [access](../modules/access/CONTEXT.md)
-- Reference: [sources](../modules/sources/CONTEXT.md)
+A fresh claim is the sole permission to enter the SMS service. The app durably marks that permission consumed in its private no-backup journal before making the call. A restart or a lost claim response reads disposition and settles uncertainty without resuming a grant. Pre-v2 jobs are quarantined and receipts are retained. The app saves evidence before sending it to the install and resends the same evidence after a lost settlement response.
 
-### Process
+Only positive results for every part count as sent. A definite non-submission or failure of all parts is recorded separately. Ambiguous, partial or missing evidence displays “Send status unknown — check your phone before sending again”. Carrier submission evidence carries no delivery promise.
 
-1. **Only what Diligent approved.** The phone asks the install for text jobs waiting for this paired device, reserves one, and reads back the exact job: the chosen line, one recipient, the words, and any ordered PDFs. It saves the job and every file before it acknowledges, and the acknowledgement digest covers every field and file in order. A job for another line or phone is never acknowledged.
-2. **Files are checked, never dropped.** Only PDFs travel: `application/pdf`, at most two, each at most 16,384 bytes and all together at most 32,768. Each file's data is decoded, its length checked against its declared size, its start and end against a PDF, and its SHA-256 against the approved digest. A changed file, MIME, size, count or order is refused whole: the words are never sent alone in its place, and no file is turned into a link.
-3. **The handoff happens once.** The phone claims the install's submission journal, saves that claim, marks durably that it is about to hand the text to Android, and only then sends. A restart after that mark never sends again: it asks the install to record the outcome as unknown. A lost answer to the handoff is treated the same way. Each mutating device call carries a stable request ID derived from its operation, intent and attempt, so a retry with the same identity receives the install's kept answer; a kept replay of `text_send_handoff` is explicitly refused as a receipt, never as another authorization. The client reads the Host's declared result names (`listed`, `reserved`, `read`, `adopted`, `claimed`, `handed_off`, `settled`, `kept`, `retired`) and maps every other well-formed answer to a typed refusal. Before claiming new work or handing off, the engine checks `SEND_SMS`; while permission is missing the job stays waiting on the install and is recoverable.
-4. **Android carries it.** `SEND_SMS` is declared and the person grants it. Plain words go through Android's own SMS service, one or many parts, with the carrier's answer for each part collected as evidence. A picture text is refused whole, with every part not sent, because this build has no qualified MMS transport: carrier MMS configuration and a device check are unreadied.
-5. **Evidence before offers.** The receipt is saved before it is offered, and the same receipt is offered again after a lost answer. A part is `sent` only on Android's positive answer, `not_sent` only on a definite refusal, and `unknown` otherwise. Delivery is never claimed without a delivery report.
-6. **Expiry and reapproval.** An unclaimed approval past its 15-minute window is discarded with its files and has to be confirmed again in Diligent. A claimed one is never discarded, because Android may have it.
-7. **What is kept.** `noBackupFilesDir/diligent_text_outbound.json` holds the one saved job's exact JSON, its stage and the last receipt; `noBackupFilesDir/diligent_outbound_files/` holds its PDFs during the attempt. Both are deleted once the install settles or discards it. No words or file bytes are logged or shown in the state file.
-8. **Expiry and fresh confirmation.** An adopted but unclaimed attempt that crosses its pickup window, or whose timing can no longer be proven, is closed by the install as `not_sent`; the phone retires its saved copy and keeps `fresh_approval_needed` set. The Texts panel shows the expired state and asks the person to confirm the text again in Diligent. A claimed attempt is never discarded, and a lost answer to the handoff is settled as `unknown` without a second handoff.
-
-### Outputs
-
-The same Android capture app, now also carrying out the text a person approved in Diligent through Android's SMS service, and reporting what Android proved.
-
-### Check
-
-From `phone/`:
-
-- `text_send_pending` returns typed `listed` work and typed `unavailable`, `refused` and `door_off` refusals; the normal listed and handoff path and the kept-replay refusal are covered over the real compiled transport.
-- `./gradlew testDebugUnitTest` covers the exact ack digest of a job with two invented PDFs, agreed with the install's own digest; every refused file shape (MIME, size, digest, data, name, field set, order, count, total); one approved job saved, acknowledged, claimed, handed off once and settled; a restart after the handoff that never hands off or sends again; a lost handoff answer settled as indeterminate; a saved receipt offered again unchanged after a lost answer; an unclaimed approval discarded after its window with a fresh confirmation needed; a claimed approval never discarded; a job for another line never acknowledged; a file whose bytes disagree with its digest never acknowledged; and the exact per-part carrier evidence offered.
-- `./gradlew assembleRelease` produces the unsigned release APK, and `aapt2 dump permissions` lists `READ_SMS` and `SEND_SMS` as the only SMS permissions.
-
-### Open
-
-- **Runtime grant and screen:** the Texts panel shows whether `SEND_SMS` is granted and offers Allow sending, which asks Android once and then points at App info. The panel shows the last outbound result and says plainly that picture texts cannot be sent yet. No permission is granted by the app itself.
-- **No device run:** the Android SMS submission, the carrier answers and the blocked picture-text path are checked by build and JVM tests with a fake radio only; no phone or emulator sent anything.
-- **Picture texts (MMS):** the install carries and checks PDFs, but this build cannot send them. A qualified MMS transport needs carrier MMS configuration, a PDU written where Android's MMS service can read it, and a device check.
-- **Carrier limits:** file and part limits here are the install's contract limits, not a carrier's; the carrier's own MMS size limit is read nowhere yet.
-- **Delivery reports:** no delivery evidence is requested, so delivery stays unproven.
-- **Host operations:** the companion calls the paired work-line operations `text_send_pending`, `text_send_reserve`, `text_send_read`, `text_send_ack`, `text_send_claim`, `text_send_handoff`, `text_send_settle` and `text_send_disposition`. They are present in the Host source (`modules/effects/src/sms-device.ts`) on the same door, and the local joined fixture drives the same outbox decisions. `text_send_pending` answers `listed` for waiting work, `door_off` when the texts door is off, and its declared `unavailable` or `refused` outcomes when the install cannot list work; the Android client maps those and other non-accepted answers to typed `OutboundAnswer.Refused` outcomes. The ordinary Host without the local SMS simulator answers `unavailable`. Hosted deployment and real Android device behavior remain separate limits to verify outside the local JVM tests.
-
+Run `./gradlew testDebugUnitTest` from `phone/` for the shared digest vector, strict response shapes, clock skew, claim and settlement loss, journal transitions and the radio boundary with a fake radio. Paired-device verification requires separate approval.

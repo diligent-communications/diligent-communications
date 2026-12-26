@@ -1,7 +1,7 @@
 package com.diligentcommunications.phone.ui
 
-import com.diligentcommunications.phone.texts.OutboundStage
 import com.diligentcommunications.phone.texts.OutboundState
+import com.diligentcommunications.phone.texts.OutboundJournal
 import com.diligentcommunications.phone.texts.SavedJob
 import com.diligentcommunications.phone.texts.TextCaptureState
 import com.diligentcommunications.phone.texts.TextRunState
@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.io.path.createTempDirectory
 
 class TextsPresenterTest {
     private val on = TextCaptureState(consent = true, consentAtMs = 1_764_777_600_000L, lineId = "1122334455667788")
@@ -116,15 +117,34 @@ class TextsPresenterTest {
         assertEquals("Nothing to send", TextsPresenter.outboundLabel(allowed))
         assertEquals("Sent", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "sent"))))
         assertEquals("Not sent", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "not_sent"))))
-        assertEquals("Outcome unknown", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "unknown"))))
+        assertEquals("Send status unknown — check your phone before sending again", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "unknown"))))
         assertEquals("Expired: confirm the text again in Diligent",
             TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "expired"))))
         assertEquals("Expired: confirm the text again in Diligent",
             TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(lastResult = "idle", freshApprovalNeeded = true))))
-        val saved = SavedJob("{}", OutboundStage.SAVED)
-        assertEquals("Saved, acknowledging", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(job = saved))))
-        assertEquals("Ready to hand off", TextsPresenter.outboundLabel(allowed.copy(
-            outbound = OutboundState(job = saved.copy(stage = OutboundStage.CLAIMED)))))
+        val saved = SavedJob("{}")
+        assertEquals("Saved, waiting to claim", TextsPresenter.outboundLabel(allowed.copy(outbound = OutboundState(job = saved))))
+        assertEquals("Send status unknown — check your phone before sending again", TextsPresenter.outboundLabel(allowed.copy(
+            outbound = OutboundState(job = saved.copy(consumed = true)))))
+    }
+
+    @Test
+    fun settledLegacyJournalDoesNotConfirmSent() {
+        val folder = createTempDirectory("settled-sms-v1").toFile()
+        try {
+            val file = File(folder, OutboundJournal.STATE_FILE_NAME)
+            file.writeText("""{"schema_version":1,"last_result":"sent","last_result_at_ms":1735000000000,"sent_total":6}""")
+            val journal = OutboundJournal(folder)
+            val state = journal.load()
+            val label = TextsPresenter.outboundLabel(TextsView(state = on, canRead = true, canSend = true, outbound = state))
+            assertFalse("A settled v1 result alone must not persist a send warning", state.sendStatusUnknown)
+            assertEquals(Triple(0L, null, "Nothing to send"),
+                Triple(state.sentTotal, state.lastResult, label))
+            assertTrue(file.readText().contains("\"schema_version\":2"))
+            assertEquals(state, OutboundJournal(folder).load())
+        } finally {
+            folder.deleteRecursively()
+        }
     }
 
     @Test

@@ -41,7 +41,7 @@ type Mail = {
   memoryBackend(): Backend;
   indexedBackend(idb: unknown, signin?: string | null): Backend | null;
   deviceBackend(win: unknown, signin?: string): Backend;
-  wipeDevice(win: unknown): Promise<boolean>;
+  wipeDevice(win: unknown, signin: string | null, confirmSignedOut?: () => Promise<boolean>): Promise<boolean>;
   mailCache(backend: Backend | null, now?: () => number, onLost?: () => void): Cache;
   tooOld(read_at: unknown, now: number): boolean;
   stampThread(read: Thread, at: number): Thread;
@@ -197,11 +197,11 @@ test('a mailbox disconnected loses what this device kept of it, and nothing of i
   assert.equal(idb.databases.has('diligent-mail'), false, 'no store made again');
   // A store an earlier page kept is deleted too, with no cache open.
   await mail.mailCache(mail.indexedBackend(idb, 'signin-a')!).claim();
-  assert.equal(await mail.wipeDevice({ indexedDB: idb }), true);
+  assert.equal(await mail.wipeDevice({ indexedDB: idb }, 'signin-a'), true);
   assert.deepEqual(idb.deleted, ['diligent-mail', 'diligent-mail']);
   // A browser with no IndexedDB keeps mail in memory only, and wiping it does nothing more.
   assert.equal(mail.deviceBackend({}, 'signin-a').kind, 'memory');
-  assert.equal(await mail.wipeDevice({}), true);
+  assert.equal(await mail.wipeDevice({}, 'signin-a'), true);
 });
 
 test("the store is one sign-in's: another sign-in's store is deleted before it is used, and a page whose store another sign-in took, or that was deleted, reads and writes nothing more and is told so once", async () => {
@@ -224,6 +224,17 @@ test("the store is one sign-in's: another sign-in's store is deleted before it i
   assert.equal(await b.get('row', 'a1', 'ta'), null, 'nothing written by the page that lost the store');
   await a.get('row', 'a1', 'tb');
   assert.equal(lostA, 1, 'told once');
+  assert.equal(await mail.wipeDevice({ indexedDB: idb }, 'signin-a'), true);
+  assert.equal((await b.get('row', 'a1', 'tb'))?.data.history_id, '9', 'a delayed sign-out leaves the current owner’s row');
+  assert.equal(await mail.wipeDevice({ indexedDB: idb }, null, async () => false), false);
+  assert.equal((await b.get('row', 'a1', 'tb'))?.data.history_id, '9', 'a signed-in browser leaves the current owner’s row');
+  const next = mail.mailCache(mail.indexedBackend(idb, 'signin-c')!);
+  await mail.wipeDevice({ indexedDB: idb }, null, async () => {
+    assert.equal(await next.claim(), true);
+    await next.put('row', 'a1', 'tc', { history_id: '10' });
+    return true;
+  });
+  assert.equal((await next.get('row', 'a1', 'tc'))?.data.history_id, '10', 'the ended view leaves a newly owned store');
   // A store from before stores had owners is deleted too.
   const plain = standInIndexedDB();
   plain.databases.set('diligent-mail', new Map([['row\u0000a1\u0000t1', { id: 'row\u0000a1\u0000t1', kind: 'row', account: 'a1', key: 't1', read_at: Date.now(), used_at: 0, size: 0, data: {} }]]));

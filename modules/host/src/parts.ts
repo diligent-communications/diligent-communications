@@ -19,11 +19,11 @@ import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
-import { smsOutbox, smsWork } from '../../effects/src/sms.ts';
+import { hostedSmsStep, smsOutbox } from '../../effects/src/sms.ts';
 import { smsDeviceKeptChecks, smsDeviceWork } from '../../effects/src/sms-device.ts';
 import { textActionWork } from '../../effects/src/text-actions.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
-import type { LocalSms } from '../../effects/src/sms-preview.ts';
+import type { SmsResolution } from '../../effects/src/sms-preview.ts';
 import { linksTables, linksWork } from '../../links/src/links.ts';
 import { projectLinkHistoryOf, projectLinkWork, projectLinksTables } from '../../links/src/projects.ts';
 import { operationsTables } from '../../operations/src/door.ts';
@@ -63,6 +63,7 @@ const assembledEffectsTables: Tables = {
     ...effectsTables.steps.slice(0, HOST_EFFECTS_PRIVACY_INDEX),
     replyRecoveryPrivacyStep,
     ...effectsTables.steps.slice(HOST_EFFECTS_PRIVACY_INDEX),
+    hostedSmsStep,
   ],
 };
 
@@ -74,9 +75,9 @@ export const PART_TABLES: readonly Tables[] = [storeTables, operationsTables, ac
 export type CalendarFor = (connections: Connections) => CalendarConnection;
 export const noCalendarFor: CalendarFor = () => noCalendarYet;
 
-export function partsKeptChecks(store: Store): Readonly<Record<string, KeptAnswerCheck>> {
+export function partsKeptChecks(store: Store, smsEnabled = false): Readonly<Record<string, KeptAnswerCheck>> {
   return {
-    text_add: textIntake(store).keptCheck, ...smsDeviceKeptChecks(),
+    text_add: textIntake(store).keptCheck, ...smsDeviceKeptChecks(smsOutbox(store), smsEnabled),
     ...callKeptChecks(store), ...briefKeptChecks(store),
   };
 }
@@ -98,7 +99,7 @@ export function partsWork(
   calendar: CalendarConnection = noCalendarYet,
   github: GitHubIssues | null = null,
   automaticDirectFeeder?: string,
-  sms?: LocalSms,
+  sms?: SmsResolution,
   recoveryClock?: string,
   contacts: ContactsPage = noContactsPage,
 ): Readonly<Record<string, Work>> {
@@ -132,10 +133,10 @@ export function partsWork(
     ...captureHealthWork(store, access.captureHealth),
     ...draftsWork(store, connections, recoveryClock),
     ...sendWork(store, connections, seeSentMessageId, recoveryClock),
-    ...smsWork(store, sms),
+    ...outbox.work,
     ...smsDeviceWork(outbox),
-    ...textActionWork(store, outbox, sms),
-    text_send_preview: sms?.preview ?? previewSms,
+    ...textActionWork(outbox),
+    text_send_preview: previewSms(sms),
     ...agentMailWork(store, connections, access.captureHealth.sessionHolds),
     ...preparedWork(store, connections),
     ...calendarWork(store, { ...calendar, matters }),

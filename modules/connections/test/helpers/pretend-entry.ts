@@ -130,7 +130,7 @@ function fill(): void {
 const inner = program(gmailReader, pretendGoogle({ gmail }));
 // Use the synthetic Store clock that the Effects fixtures use for exact
 // cutoffs. The value stays with this test store across a Host restart.
-const timed = program(gmailReader, pretendGoogle({ gmail }), undefined, undefined, undefined,
+const timed = program(gmailReader, pretendGoogle({ gmail }), undefined, undefined,
   `COALESCE((SELECT at FROM fixture_clock), ${REPLY_CLOCK})`);
 type PretendEnv = Env & { TEST_REPLY_RECOVERY_CLOCK?: 'scripted' };
 

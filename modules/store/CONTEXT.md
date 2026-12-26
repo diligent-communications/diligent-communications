@@ -28,6 +28,8 @@ It never calls a model. What the program stores of a mail, and what it does not,
 
 ### Process
 
+SMS v2 uses a guarded batch that retries only D1's exact store-guard or request-key constraint. An unrelated database error fails the whole transaction. A terminal SMS observation is written and returned as the batch's outcome.
+
 1. A part keeps its table definitions in its own folder as numbered steps, with statements grouped under one step when a table needs to be rebuilt. `openStore` applies every step that is not yet applied, in order, in one batch with a record of each, so they land together or none does: one query reads which steps are applied, and one more applies all that are missing, however many, so a blank database takes two. When that batch fails because another opening applied the same steps first, the steps are read again, a third query, and the open carries on when every one is there. Otherwise the open fails and nothing of its batch is kept, so the next opening applies the steps: no install is left part set up. A request whose open fails is answered `unavailable` by the [host](../host/CONTEXT.md), and the schedule's run does nothing. A shipped step is never edited. A change is a new step.
 2. A part reads its own rows with `rows` and hands its writes to the door, which lands them with `land`.
 3. `land` lands every write of one call together or none of them. `clash` means a rule of the tables refused one, so nothing was written. Any other failure is an error.

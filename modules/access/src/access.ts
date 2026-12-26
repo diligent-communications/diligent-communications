@@ -60,7 +60,8 @@ type Tried = { right: true; hash: string; writes: Write[] } | { right: false; ou
 const AGENT_COLUMNS = 'id, name, level, is_on, made_at, last_used_at';
 const NOBODY: Caller = { kind: 'nobody' };
 const SESSION_STANDS = 'SELECT 1 FROM access_sessions WHERE id = ?';
-const SESSION_CURRENT = `${SESSION_STANDS} AND used_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)`;
+export const OWNER_SESSION_FRESH = `used_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${SESSION_IDLE_DAYS} days')`;
+const SESSION_CURRENT = `${SESSION_STANDS} AND ${OWNER_SESSION_FRESH}`;
 
 function agentOf(row: AgentRow): Agent {
   return { id: row.id, name: row.name, level: row.level, on: row.is_on === 1, made_at: row.made_at, last_used_at: row.last_used_at };
@@ -392,7 +393,7 @@ export function openAccess(options: { store: Store; setupCode: string | undefine
   return {
     work,
     sessionStanding(id) {
-      const values = [id, `-${SESSION_IDLE_DAYS} days`];
+      const values = [id];
       return {
         holds: async () => (await store.rows(SESSION_CURRENT, ...values)).length === 1,
         check: stillTrue(SESSION_CURRENT, values),

@@ -85,7 +85,7 @@ type TabStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type ReplyLocks = { request(name: string, options: { ifAvailable: boolean }, work: (lease: object | null) => Promise<void>): Promise<void> };
 
 async function withMail(hash: string, options: { wide: boolean; split?: boolean; idb?: ReturnType<typeof standInIndexedDB>;
-  sessionStorage?: TabStorage; locks?: ReplyLocks; on?: { install: Install; person: Screen } }, body: (opened: Opened) => Promise<void>): Promise<void> {
+  sessionStorage?: TabStorage; locks?: ReplyLocks; noBroadcast?: boolean; on?: { install: Install; person: Screen } }, body: (opened: Opened) => Promise<void>): Promise<void> {
   const idb = options.idb ?? standInIndexedDB();
   const tabs = otherTabs();
   const fixture = options.on ?? { install, person };
@@ -104,7 +104,8 @@ async function withMail(hash: string, options: { wide: boolean; split?: boolean;
       }
     } }),
     media: (query) => (query === '(min-width: 1000px)' ? options.wide : query === '(min-width: 1024px)' ? options.split === true : query === '(max-width: 600px)' ? !options.wide : false),
-    window: { indexedDB: idb, BroadcastChannel: tabs.Channel, sessionStorage: options.sessionStorage, navigator: { locks: options.locks } },
+    window: { indexedDB: idb, BroadcastChannel: options.noBroadcast ? undefined : tabs.Channel,
+      sessionStorage: options.sessionStorage, navigator: { locks: options.locks } },
   });
   let failed: { error: unknown } | null = null;
   try {
@@ -134,12 +135,25 @@ const q = (page: StandInPage, selector: string): PageNode => {
   return found;
 };
 
+async function browserProof(host: Install = install, owner: Screen = person): Promise<string> {
+  const response = await host.fetch('/api/whoami', {
+    method: 'POST',
+    headers: { origin: host.origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+      cookie: Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; ') },
+    body: '{}',
+  });
+  const proof = response.headers.get('x-diligent-view-session');
+  assert.ok(proof);
+  await response.arrayBuffer();
+  return proof;
+}
+
 async function signBackIn(page: StandInPage, owner: Screen, password: string): Promise<void> {
   const form = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
   // An old read can show the walk before the sign-out form has finished.
   await page.until(() => form.closest('[hidden]') === null && form.getAttribute('aria-busy') === 'false',
     'the visible sign-in form after the sign-out answer');
-  assert.equal(owner.cookies.has('diligent_session'), false, 'sign-out cleared the session cookie');
+  assert.equal((await owner.call('whoami')).result, 'not_signed_in', 'sign-out revoked the session');
   form.querySelector('input[name="password"]')!.value = password;
   await form.fire('submit');
   await page.until(() => !q(page, '[data-view="brief"]').hidden, 'the Brief after password sign-in');
@@ -527,6 +541,7 @@ test("signing out takes every mail off the screen and wipes this device's store"
 
 test('an answer that no one is signed in wipes the store too, even one an earlier page kept', async () => {
   const keptCookies = new Map(person.cookies);
+  const previousSignin = (await person.call('whoami')).signin as string;
   person.cookies.clear();
   try {
     // On Mail, which opens the store first, and on the Brief, which never
@@ -534,6 +549,7 @@ test('an answer that no one is signed in wipes the store too, even one an earlie
     for (const hash of ['#/mail', '#/']) {
       const idb = standInIndexedDB();
       idb.databases.set('diligent-mail', new Map([['row\u0000a\u0000t', { id: 'row\u0000a\u0000t' }]]));
+      if (hash === '#/') idb.databases.get('diligent-mail')!.set(...ownedBy(previousSignin));
       await withMail(hash, { wide: true, idb }, async ({ page }) => {
         await page.until(() => idb.deleted.includes('diligent-mail'), `the store deleted, from ${hash}`);
         assert.equal(idb.databases.has('diligent-mail'), false);
@@ -1565,8 +1581,11 @@ test('owner-only Brief Reply recovery uses the mounted reply and expires before 
     assert.equal(await count('create'), 0);
     assert.equal(await count('send'), 0);
     // An actual peer request signs out this session before the channel delivers it.
+    const proof = await browserProof(host, owner);
+    const signin = (await owner.call('whoami')).signin as string;
+    if (!idb.databases.has('diligent-mail')) idb.databases.set('diligent-mail', new Map([ownedBy(signin)]));
     assert.equal((await owner.call('sign_out')).result, 'signed_out');
-    tabs.say({ kind: 'signed-out', confirmed: true });
+    tabs.say({ kind: 'signed-out', confirmed: true, proof });
     await page.until(() => idb.deleted.includes('diligent-mail') && page.document.querySelector(inline) === null, 'peer sign-out removed the editor and device storage');
     assert.equal((await owner.call('brief_reply_recovery', expiring)).result, 'not_signed_in');
   });
@@ -2326,15 +2345,54 @@ test("the store is this sign-in's: another sign-in's is deleted before anything 
     assert.equal((idb.databases.get('diligent-mail')!.get(OWNER_ID) as { data: string }).data, signin);
     assert.equal(status(page).includes('From this device'), false);
     await page.idle();
+    const proof = await browserProof();
     await q(page, 'form[data-operation="sign_out"]').fire('submit');
     await page.until(() => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden, 'the sign-in step shown');
-    assert.deepEqual(tabs.told.at(-1), { kind: 'signed-out', confirmed: true });
+    assert.deepEqual(tabs.told.at(-1), { kind: 'signed-out', confirmed: true, proof });
     await page.idle();
   });
   assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
 });
 
+test('a delayed sign-out preserves the newer sign-in’s cache with no broadcasts and SMS off', async () => {
+  for (const openMail of [false, true]) {
+    const a = screen(install);
+    const b = screen(install);
+    assert.equal((await a.call('sign_in', { password })).result, 'signed_in');
+    const { idb, locks } = replyTabs();
+    const hash = openMail ? mailHash({ place: 'primary' }) : '#/settings';
+    await withMail(hash, { wide: true, idb, locks, noBroadcast: true, on: { install, person: a } }, async ({ page }) => {
+      await page.until(() => openMail ? status(page).startsWith('Up to date with Gmail') : q(page, '[data-nav="settings"]').getAttribute('aria-current') === 'page',
+        'session A is on screen');
+      await page.idle();
+      if (openMail) assert.deepEqual(idb.databases.get('diligent-mail')?.get(OWNER_ID), ownedBy((await a.call('whoami')).signin as string)[1]);
+      else assert.equal(page.requests.some(({ operation }) => operation === 'mail_list'), false);
+      const held = page.hold('sign_out');
+      const ending = q(page, 'form[data-operation="sign_out"]').fire('submit');
+      await held.reached;
+      try {
+        assert.equal((await b.call('sign_in', { password })).result, 'signed_in');
+        const owner = (await b.call('whoami')).signin as string;
+        const key = 'place\u0000synthetic\u0000primary';
+        const current = new Map([ownedBy(owner), [key, { id: key, data: { order: ['synthetic-row'] } }]]);
+        idb.databases.set('diligent-mail', current);
+        held.release();
+        await ending;
+        await page.idle();
+        assert.equal(idb.databases.get('diligent-mail'), current);
+        assert.deepEqual(current.get(OWNER_ID), ownedBy(owner)[1]);
+        assert.deepEqual(current.get(key), { id: key, data: { order: ['synthetic-row'] } });
+        assert.equal((await b.call('whoami')).result, 'you');
+      } finally {
+        held.release();
+      }
+    });
+    await b.call('sign_out');
+  }
+});
+
 test('a tab told that another signed out lets go of its mail at once and writes nothing more', async () => {
+  const proof = await browserProof();
   await withMail(mailHash({ place: 'primary' }), { wide: true }, async ({ page, idb, tabs }) => {
     await page.until(() => status(page).startsWith('Up to date with Gmail') && subjects(page).length > 0, 'Primary');
     await page.idle();
@@ -2342,12 +2400,15 @@ test('a tab told that another signed out lets go of its mail at once and writes 
     const held = page.hold('mail_changes');
     await page.windowEvent('focus', {});
     await held.reached;
-    idb.databases.delete('diligent-mail');
-    // Drawn again, this tab finds no sign-in to keep mail for.
-    page.rewrite('whoami', (answer) => ({ ...answer, signin: null }));
-    tabs.say({ kind: 'signed-out' });
-    assert.equal(subjects(page).length, 0, 'its rows taken off the screen at once');
-    held.release();
+    try {
+      idb.databases.delete('diligent-mail');
+      // Drawn again, this tab finds no sign-in to keep mail for.
+      page.rewrite('whoami', (answer) => ({ ...answer, signin: null }), { times: Infinity });
+      tabs.say({ kind: 'signed-out', proof });
+      assert.equal(subjects(page).length, 0, 'its rows taken off the screen at once');
+    } finally {
+      held.release();
+    }
     await page.idle();
     assert.equal(idb.databases.has('diligent-mail'), false, 'no store made again by what this tab had on its way');
   });
@@ -2365,11 +2426,12 @@ for (const signedInAgain of [false, true]) {
         const signIn = () => !q(page, '[data-view="start"]').hidden && !q(page, '[data-step="signin"]').hidden;
         await page.until(() => projects.textContent.includes(title), 'the Goal shown');
         await page.idle();
+        const proof = await browserProof();
         assert.equal((await person.call('sign_out')).result, 'signed_out');
         if (signedInAgain) assert.equal((await person.call('sign_in', { password })).result, 'signed_in');
         const identity = page.hold('whoami');
         try {
-          tabs.say({ kind: 'signed-out', confirmed: true });
+          tabs.say({ kind: 'signed-out', confirmed: true, proof });
           assert.equal(projects.textContent.includes(title), false, 'the old Goal is cleared before the check answers');
           await identity.reached;
         } finally {
@@ -2378,6 +2440,10 @@ for (const signedInAgain of [false, true]) {
         await page.until(() => signedInAgain ? projects.textContent.includes(title) : signIn(), nextView);
         assert.equal(signIn(), !signedInAgain);
         assert.equal(projects.textContent.includes(title), signedInAgain);
+        if (signedInAgain) {
+          tabs.say({ kind: 'signed-out', confirmed: true, proof });
+          assert.ok(projects.textContent.includes(title), 'a delayed notice for the former proof leaves the new Goal on screen');
+        }
         assert.ok(!tabs.told.some((message) => (message as { confirmed?: boolean }).confirmed === true), 'a peer never repeats the notice');
       });
     } finally {
@@ -2767,11 +2833,12 @@ test('a list of the mailboxes asked for before a disconnect was heard is let go,
 test('a claim of the store that finishes after a sign-out was heard does not keep the store: it is deleted', async () => {
   const idb = standInIndexedDB();
   const paused = idb.pause();
+  const proof = await browserProof();
   await withMail('#/held', { wide: true, idb }, async ({ page, tabs }) => {
     await paused.reached;
     // Another tab signs out while this one's claim is under way.
     page.rewrite('whoami', (answer) => ({ ...answer, signin: null }), { times: Infinity });
-    tabs.say({ kind: 'signed-out' });
+    tabs.say({ kind: 'signed-out', proof });
     paused.release();
     await page.until(() => idb.deleted.includes('diligent-mail'), 'the store it claimed deleted');
     await page.idle();

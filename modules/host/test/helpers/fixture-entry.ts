@@ -87,7 +87,7 @@ function bound(env: FixtureEnv) {
   }
 }
 
-const inner = program(gmailReader, google, undefined, undefined, undefined, undefined, undefined, {
+const inner = program(gmailReader, google, undefined, undefined, undefined, undefined, {
   operations: [fixtureAttachmentReadOperation],
   work: (store, connections, env) => fixtureAttachmentReadWork(store, connections, bound(env as FixtureEnv)),
 });

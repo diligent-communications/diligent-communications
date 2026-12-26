@@ -583,3 +583,37 @@ test('a command with an agent operand honors the explicit caller and never uses 
   const listed = await person.call('agent_list');
   assert.equal((listed.agents as Agent[]).find(({ id }) => id === target.id)?.on, true);
 });
+
+
+test('the owner CLI uses one view proof for its fixed cookie and a late sign-out preserves the newer session', async () => {
+  const home = newFolder('owner-view');
+  const terminal = watched(home);
+  const header = 'x-diligent-view-session';
+  assert.equal(await terminal.run(['--install', install.origin, 'sign_in'], [password]), 0);
+  assert.equal(await terminal.run(['text_send_status', '--intent', 'fictional-intent']), 0);
+  const [bootstrap, status] = terminal.sent.slice(-2);
+  assert.ok(bootstrap!.url.endsWith('/whoami'));
+  assert.ok(status!.url.endsWith('/text_send_status'));
+  assert.ok(status!.headers[header]);
+  assert.equal(bootstrap!.headers.cookie, status!.headers.cookie);
+  const file = path.join(home, 'session.json');
+  let newer: string | undefined;
+  const printed: string[] = [];
+  assert.equal(await run({
+    args: ['sign_out'], home, ask: async () => '', print: (line) => void printed.push(line), say: (line) => assert.fail(line),
+    fetch: (async (url: string, init: RequestInit) => {
+      assert.ok(url.endsWith('/sign_out'));
+      assert.deepEqual(new Headers(init.headers).get(header), status!.headers[header]);
+      const result = await sendHere(url, init);
+      assert.deepEqual(result.headers.getSetCookie(), []);
+      assert.equal(await terminal.run(['sign_in'], [password]), 0);
+      newer = await readFile(file, 'utf8');
+      return result;
+    }) as typeof fetch,
+  }), 0);
+  assert.equal(JSON.parse(printed[0]!).result, 'signed_out');
+  assert.ok(newer);
+  assert.equal(await readFile(file, 'utf8'), newer);
+  assert.equal(await terminal.run(['whoami']), 0);
+  assert.equal(JSON.parse(terminal.printed.at(-1)!).result, 'you');
+});

@@ -168,9 +168,12 @@ test('sign_out ends the session on that device and on no other', async () => {
   assert.equal((await second.call('sign_in', { password })).result, 'signed_in');
   assert.equal((await third.call('sign_in', { password })).result, 'signed_in');
 
+  const presented = [...second.cookies];
+  const sent = second.setCookies.length;
   const out = await second.call('sign_out');
   assert.equal(out.result, 'signed_out');
-  assert.equal(second.cookies.size, 0);
+  assert.equal(second.setCookies.length, sent);
+  assert.deepEqual([...second.cookies], presented);
   assert.equal((await second.call('whoami')).result, 'not_signed_in');
   assert.equal((await device.call('whoami')).result, 'you');
   assert.equal((await third.call('whoami')).result, 'you');

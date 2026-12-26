@@ -236,6 +236,7 @@ test('after every kind of sign-in has been made and used, none is in the databas
     'effects_sms_attempts',
     'effects_sms_held_receipts',
     'effects_sms_history',
+    'effects_sms_items',
     'effects_sms_outbox',
     'effects_sms_replacements',
     'effects_sms_seq',

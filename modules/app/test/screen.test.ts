@@ -104,7 +104,7 @@ after(async () => {
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
   // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke)\('([a-z_]+)'/g), ([, name]) => name!));
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke|run)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {
@@ -149,11 +149,8 @@ test('every operation for the screen has a caller, and each form takes inputs it
     'text_add',
     // The paired phone carries out approved texts through its own device calls.
     'text_send_pending',
-    'text_send_reserve',
     'text_send_read',
-    'text_send_ack',
     'text_send_claim',
-    'text_send_handoff',
     'text_send_settle',
     'text_send_disposition',
     // An agent proposes a text; the owner decides it in the composer, which
@@ -625,8 +622,8 @@ test('every request goes through one place, and that one place ends the session 
   // a session already ended only shows sign-in: it must not end the session a
   // sign-in is beginning.
   assert.match(send, /if \(answer\?\.result === 'not_signed_in'\) \{/);
-  assert.match(send, /if \(drawn\.ended === session && beginning > 0\) \{\s*refusedWhileBeginning = true;\s*location\.hash = SIGN_IN_FIRST;\s*\} else \{\s*signInFirst\(\);/);
-  assert.match(send, /else if \(answer\?\.result === 'signed_out'\) \{\s*signInFirst\(\{ confirmedSignOut: true \}\);/);
+  assert.match(send, /if \(drawn\.ended === session && beginning > 0\) \{\s*refusedWhileBeginning = true;\s*location\.hash = SIGN_IN_FIRST;\s*\} else \{\s*signInFirst\(\{ signin: signin \?\? viewSignin, refused: true \}\);/);
+  assert.match(send, /else if \(answer\?\.result === 'signed_out'\) \{\s*signInFirst\(\{ confirmedSignOut: true, proof, signin \}\);/);
   assert.match(send, /else if \(beginsSession\(operation, input, answer\)\) \{\s*forgetSession\(\{ began: true \}\);/);
   // A refused sign-in or password form proves no session, and does not revive
   // the one the screen already ended.

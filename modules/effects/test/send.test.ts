@@ -2776,6 +2776,7 @@ test('an install made before this slice gains the table when its database is nex
     'effects_sms_attempts',
     'effects_sms_held_receipts',
     'effects_sms_history',
+    'effects_sms_items',
     'effects_sms_outbox',
     'effects_sms_replacements',
     'effects_sms_seq',

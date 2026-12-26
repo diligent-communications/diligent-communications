@@ -30,6 +30,8 @@ It never holds a Google sign-in.
 
 ### Process
 
+The Host uses Access's live owner-session predicate when checking a queued SMS. Revoking a session closes that session's pre-claim rows through the Host's additive Effects trigger.
+
 1. `identify` takes what a request presents, a session or a token, and returns the [caller](../../contracts/CONTEXT.md#caller). A request that presents a token is the agent or the capture device whose token it is, or nobody. It never falls back to a session. What counts as presenting a token is in step 5 of the [host](../host/CONTEXT.md) contract, and a capture device's token is in the [capture devices slice](#texts-and-calls-slice-2-capture-devices-in-review) below.
 2. The door runs the work of the operations below. Each answer is one of the named results.
 

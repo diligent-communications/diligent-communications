@@ -36,7 +36,8 @@ export type Surroundings = {
 // No operation may have this name.
 export const BRIDGE_COMMAND = 'mcp';
 
-type Kept = { install?: string; session?: string };
+const VIEW_SESSION_HEADER = 'x-diligent-view-session';
+type Kept = { install?: string; session?: string; view?: string };
 
 async function readKept(home: string): Promise<Kept> {
   try {
@@ -44,10 +45,11 @@ async function readKept(home: string): Promise<Kept> {
     if (typeof kept !== 'object' || kept === null) {
       return {};
     }
-    const { install, session } = kept as Record<string, unknown>;
+    const { install, session, view } = kept as Record<string, unknown>;
     return {
       ...(typeof install === 'string' ? { install } : {}),
       ...(typeof session === 'string' ? { session } : {}),
+      ...(typeof session === 'string' && typeof view === 'string' ? { view } : {}),
     };
   } catch {
     return {};
@@ -331,12 +333,23 @@ export async function run(surroundings: Surroundings): Promise<number> {
   let response: Response;
   let answer: unknown;
   let file: Uint8Array | undefined;
+  const cookie: Record<string, string> = kept.session === undefined ? {} : { cookie: `${SESSION_COOKIE}=${kept.session}` };
+  const needsView = operation.name === 'sign_out' || operation.request_scope === 'sms_v2';
   try {
+    if (needsView && kept.session !== undefined && kept.view === undefined) {
+      const identity = await surroundings.fetch(`${install}${OPERATION_PATH}whoami`, {
+        method: 'POST', headers: { ...cookie, 'content-type': 'application/json' }, body: '{}', redirect: 'error',
+      });
+      const who = await identity.json();
+      const proof = identity.headers.get(VIEW_SESSION_HEADER);
+      if (isAnswer(who) && who.result === 'you' && proof !== null) kept = { ...kept, view: proof };
+    }
     response = await surroundings.fetch(`${install}${OPERATION_PATH}${operation.name}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        ...(kept.session === undefined ? {} : { cookie: `${SESSION_COOKIE}=${kept.session}` }),
+        ...cookie,
+        ...(needsView && kept.view !== undefined ? { [VIEW_SESSION_HEADER]: kept.view } : {}),
       },
       body: JSON.stringify(input),
       // A redirect would send the session and the input on to another
@@ -374,11 +387,19 @@ export async function run(surroundings: Surroundings): Promise<number> {
   const change = sessionChange(response);
   const next: Kept = { install };
   const session = change === undefined ? kept.session : (change.session ?? undefined);
-  if (session !== undefined && answer.result !== 'not_signed_in') {
+  if (session !== undefined && answer.result !== 'not_signed_in' && answer.result !== 'signed_out') {
     next.session = session;
+    if (session === kept.session) {
+      const view = operation.name === 'whoami' && answer.result === 'you'
+        ? response.headers.get(VIEW_SESSION_HEADER) : kept.view;
+      if (view != null) next.view = view;
+    }
   }
-  if (next.install !== remembered.install || next.session !== remembered.session) {
-    await writeKept(surroundings.home, next);
+  if (next.install !== remembered.install || next.session !== remembered.session || next.view !== remembered.view) {
+    const current = await readKept(surroundings.home);
+    if (current.install === remembered.install && current.session === remembered.session) {
+      await writeKept(surroundings.home, next);
+    }
   }
 
   if (saveTo !== undefined && file !== undefined) {

@@ -1,3 +1,4 @@
+import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,18 +13,13 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import type { ActivityEntry } from '../../../contracts/activity.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import { isAnswer } from '../../../contracts/operation.ts';
-import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
-import type { SmsStatus } from '../../../contracts/sms-send.ts';
 import { REQUEST_WAIT_MS } from '../../connections/src/google.ts';
 import type { PretendGmail } from '../../connections/test/helpers/pretend-gmail.ts';
 import { newFolder, REPOSITORY, sendHere } from '../../host/test/helpers/local-install.ts';
 import { agentConnection, commandLine, post, screen } from '../../host/test/helpers/ways.ts';
 import type { Way } from '../../host/test/helpers/ways.ts';
-import { SIMULATED_PHONE_PATH } from '../../host/test/helpers/assembly-sms.ts';
 import { northbank, northbankMissingSource } from './fixtures/northbank.ts';
-import { standInIndexedDB } from './helpers/stand-in-indexeddb.ts';
 import { openPage } from './helpers/stand-in-page.ts';
-import { standInWebLocks } from './helpers/stand-in-web-locks.ts';
 
 const launcher = 'modules/app/test/helpers/northbank-engineering-entry.ts';
 const publicFolder = path.join(REPOSITORY, 'modules/app/public');
@@ -82,12 +78,13 @@ function retainedFile(folder: string, table: string) {
   throw new Error(`No local sample database has ${table}.`);
 }
 
-function radioReceipts(file: string) {
-  const radio = new DatabaseSync(file, { readOnly: true });
+function smsReceipts(file: string) {
+  const db = new DatabaseSync(file);
   try {
-    return radio.prepare('SELECT intent, attempt, phone FROM assembly_sms_radio').all().map((row) => ({ ...row }));
+    return db.prepare("SELECT id AS intent, attempt, phone, state FROM effects_sms_items WHERE state IN ('sent','not_sent','unknown') ORDER BY id")
+      .all().map((row) => ({ ...row }));
   } finally {
-    radio.close();
+    db.close();
   }
 }
 
@@ -299,163 +296,87 @@ async function servedAssets(install: ReturnType<typeof at>) {
   return { files: files.length, sha256: createHash('sha256').update(JSON.stringify(manifest)).digest('hex') };
 }
 
-type Approval = { origin: string; matter: string; call: string; to: string; line: string; phone: string;
-  text: string; confirm: boolean; intent: string; request_id: string; replaces?: string };
+async function submitSample(install: ReturnType<typeof at>, token: string, attempt: { intent: string; attempt: string }) {
+  const phone = screen(install, token);
+  const pair = { protocol: 2, ...attempt };
+  const read = await phone.call('text_send_read', pair);
+  assert.equal(read.result, 'read');
+  const job = read.job as { line: string; phone: string };
+  assert.equal((await phone.call('text_send_claim', { ...pair, digest: read.digest, part_count: 1 })).result, 'claimed');
+  const evidence = JSON.stringify({ ...attempt, ...{ line: job.line, phone: job.phone }, parts: [{ index: 0, send: 'sent', delivery: false }] });
+  const settle = () => phone.call('text_send_settle', { ...pair, evidence });
+  const result = await settle();
+  assert.equal(result.state, 'sent');
+  return { pair, evidence, result };
+}
 
-async function mountedCallsRenewal(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>,
-  customer: Awaited<ReturnType<typeof mountedCustomer>>, file: string, width: number) {
-  const { message, matter, href } = customer;
-  const devices = (await owner.call('capture_list')).devices as { id: string }[];
-  assert.equal(devices.length, 1);
-  const phone = devices[0]!.id;
-  const pair = await owner.call('capture_pair_start', { device: phone });
-  assert.equal(pair.result, 'pair_this');
+async function mountedCallApproval(install: ReturnType<typeof at>, owner: ReturnType<typeof screen>,
+  customer: Awaited<ReturnType<typeof mountedCustomer>>, width: number, password: string) {
+  const device = ((await owner.call('capture_list')).devices as { id: string }[])[0]!.id;
+  const pair = await owner.call('capture_pair_start', { device });
   const paired = (await post(install, 'capture_pair_finish', { code: pair.code })).answer;
-  assert.deepEqual([paired.result, paired.device, paired.line], ['paired', phone, pair.line]);
-  const line = String(pair.line);
-  const receiver = async (here: ReturnType<typeof at>, input: { intent: string; attempt?: string; replay?: boolean }) => {
-    const response = await here.fetch(SIMULATED_PHONE_PATH, {
-      method: 'POST', headers: { authorization: `Bearer ${String(paired.token)}`, 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    assert.equal(response.status, 200);
-    return await response.json() as { result: string; attempt?: string };
-  };
+  assert.equal(paired.result, 'paired');
   const shell = await install.fetch('/');
-  assert.equal(shell.status, 200);
+  let client = owner;
   const page = await openPage({
-    html: await shell.text(), script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: href, origin: install.origin,
+    html: await shell.text(), script: pathToFileURL(path.join(publicFolder, 'app.js')), hash: customer.href, origin: install.origin,
     media: (query) => matchesWidth(query, width),
-    headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin', cookie: [...owner.cookies].map(([name, value]) => `${name}=${value}`).join('; ') }),
-    window: { indexedDB: standInIndexedDB(), navigator: { locks: standInWebLocks() } },
+    headers: () => ({ origin: install.origin, 'sec-fetch-site': 'same-origin',
+      cookie: [...client.cookies].map(([name, value]) => `${name}=${value}`).join('; ') }),
   });
-  const q = (selector: string) => {
-    const node = page.document.querySelector(selector);
-    assert.ok(node, selector);
-    return node;
-  };
   const press = async (label: string) => {
     const button = () => page.document.querySelectorAll('.sms-composer button')
       .find((node) => node.textContent === label && (!('disabled' in node) || !node.disabled));
     await page.until(() => button() !== undefined, label);
     await button()!.fire('click');
   };
-  const status = async (intent: string) => {
-    const answer = await owner.call('text_send_status', { intent });
-    assert.equal(answer.result, 'found', answer.description);
-    return answer.status as SmsStatus;
-  };
-
-  const db = new DatabaseSync(file);
   try {
-    // Enable the existing simulator's directed elapsed counter in this one disposable
-    // database. Leave both wall time and the editor's running origin alone.
-    const epoch = 'northbankelapsed';
-    db.exec('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT');
-    db.prepare('INSERT INTO assembly_sms_clock VALUES (?, 0)').run(epoch);
-    const approvals = () => db.prepare('SELECT intent, request_id FROM effects_sms_attempts ORDER BY rowid').all().map((row) => ({ ...row }));
-    const reply = '[data-view="calls"] .sms-reply button';
-    await page.until(() => page.document.querySelector(reply) !== null, 'the Calls reply control');
-    assert.equal(q('[data-view="calls"] .calls-transcript').textContent, northbank.voicemail.body);
-    await q(reply).fire('click');
-    const toPicker = '.sms-composer select[aria-label="To"]';
-    await page.until(() => page.document.querySelector(toPicker) !== null, 'the explicit Calls recipient');
-    const to = q(toPicker);
-    assert.equal(to.value, '');
-    const recipient = to.querySelectorAll('option').find((item) => item.textContent.includes(northbank.voicemail.number));
-    assert.ok(recipient);
-    to.value = recipient.value;
-    await to.fire('change');
-    const from = q('.sms-composer select[aria-label="From"]');
-    assert.equal(from.value, '');
-    assert.ok(from.querySelectorAll('option').some((item) => item.value === line && item.textContent.includes(northbank.line)));
-    from.value = line;
-    await from.fire('change');
-    const words = 'We will wait for the fictional inspection clearance.';
-    const draft = q('.sms-composer textarea');
-    draft.value = words;
-    await draft.fire('input');
-    await press('Close');
-    await page.until(() => page.document.querySelector('.sms-composer') === null, 'the closed call reply');
-    await q(reply).fire('click');
-    await page.until(() => page.document.querySelector(toPicker) !== null, 'the reopened Call reply choices');
-    const reopenedTo = q(toPicker);
-    reopenedTo.value = recipient.value;
-    await reopenedTo.fire('change');
-    const reopenedFrom = q('.sms-composer select[aria-label="From"]');
-    reopenedFrom.value = line;
-    await reopenedFrom.fire('change');
-    await page.until(() => page.document.querySelector('.sms-composer textarea')?.value === words, 'the exact unsent call draft body');
-    assert.deepEqual(approvals(), []);
-    assert.deepEqual(radioReceipts(file), []);
-    const reviewed = () => {
-      assert.equal(q('.sms-composer h2').textContent, 'Review text');
-      assert.deepEqual(q('.sms-composer-details').querySelectorAll('dd').map((field) => field.textContent), [
-        `${northbank.voicemail.number} · ${northbank.voicemail.number} · Captured number`, `${northbank.line} · Paired phone`, 'Captured call',
-      ]);
-      assert.equal(q('.sms-composer-words').textContent, words);
-    };
-
+    await page.until(() => page.document.querySelector('.sms-reply button') !== null, 'the Calls reply control');
+    await page.document.querySelector('.sms-reply button')!.fire('click');
+    await page.until(() => page.document.querySelector('.sms-composer textarea') !== null, 'the Calls composer');
+    const words = page.document.querySelector('.sms-composer textarea')!;
+    const select = page.document.querySelector('.sms-composer select')!;
+    select.value = '0';
+    await select.fire('change');
+    words.value = 'We will wait for the fictional inspection clearance.';
+    await words.fire('input');
+    await page.windowEvent('pagehide', { persisted: true });
+    assert.equal(page.document.querySelector('.sms-composer textarea'), null, 'the hidden page conceals its editor');
+    await page.windowEvent('pageshow', { persisted: true });
+    await page.until(() => page.document.querySelector('.sms-composer textarea') === words, 'the same session restores its editor');
+    assert.equal(words.value, 'We will wait for the fictional inspection clearance.');
     await press('Review text');
-    reviewed();
-    assert.deepEqual(approvals(), []);
-    assert.deepEqual(radioReceipts(file), []);
-    await press('Send');
-    const originalCalls = () => page.requests.filter(({ operation }) => operation === 'text_send');
-    assert.equal(originalCalls().length, 1);
-    const original = originalCalls()[0]!.input as Approval;
-    assert.deepEqual([original.origin, original.matter, original.call, original.to, original.line, original.phone, original.text, original.confirm, original.replaces],
-      ['call', matter, message, northbank.voicemail.number, line, phone, words, true, undefined]);
-    const origin = await owner.call('text_send_origin', { intent: original.intent });
-    assert.deepEqual(origin.origin, { kind: 'call', call: message, matter });
-    const queued = await status(original.intent);
-    assert.deepEqual([queued.state, queued.pickup, queued.receipt], ['queued', null, null]);
-    assert.deepEqual(approvals(), [{ intent: original.intent, request_id: original.request_id }]);
-    assert.deepEqual(radioReceipts(file), []);
-
-    assert.equal(db.prepare('UPDATE assembly_sms_clock SET elapsed = ? WHERE epoch = ?').run(SMS_PICKUP_WINDOW_MS, epoch).changes, 1);
-    await press('Check status');
-    assert.match(q('.sms-composer-status').textContent, /expir|elapsed/i);
-    const closed = await status(original.intent);
-    assert.deepEqual([closed.state, closed.approval_closure?.reason, closed.pickup, closed.receipt], ['expired', 'elapsed', null, null]);
-    assert.deepEqual(await receiver(install, { intent: original.intent }), { result: 'not_found' });
-    const replaces = () => page.requests.filter(({ operation }) => operation === 'local_sms_replace');
-    await press('Review again');
-    reviewed();
-    assert.equal(originalCalls().length, 1);
-    assert.deepEqual(replaces(), []);
-    assert.deepEqual(approvals(), [{ intent: original.intent, request_id: original.request_id }]);
-    assert.deepEqual(radioReceipts(file), []);
-
-    await press('Send');
-    assert.equal(replaces().length, 1);
-    assert.equal(originalCalls().length, 1);
-    const { input: renewed } = JSON.parse((replaces()[0]!.input as { proof: string }).proof) as { input: Approval };
-    assert.notEqual(renewed.intent, original.intent);
-    assert.notEqual(renewed.request_id, original.request_id);
-    assert.deepEqual(renewed, { ...original, intent: renewed.intent, request_id: renewed.request_id, replaces: original.intent });
-    const approvalRows = [original, renewed].map(({ intent, request_id }) => ({ intent, request_id }));
-    assert.deepEqual(approvals(), approvalRows);
-    const replaced = await owner.call('text_send_status', { intent: original.intent });
-    assert.equal(replaced.replaced_by, renewed.intent);
-    assert.deepEqual(replaced.status, closed);
-    assert.equal((await status(renewed.intent)).state, 'queued');
-    assert.deepEqual(radioReceipts(file), []);
-
-    const submitted = await receiver(install, { intent: renewed.intent });
-    assert.equal(submitted.result, 'ok');
-    assert.ok(submitted.attempt);
-    const attempt = { intent: renewed.intent, attempt: submitted.attempt };
-    const receipt = await owner.call('text_send_attempt_status', attempt);
-    assert.equal((receipt.attempt_status as { state: string }).state, 'sent');
-    assert.deepEqual(await receiver(install, { ...attempt, replay: true }), submitted);
-    assert.deepEqual(await receiver(install, { intent: renewed.intent }), { result: 'not_found' });
-    assert.deepEqual(radioReceipts(file), [{ ...attempt, phone }]);
+    assert.equal(page.requests.filter(({ operation }) => operation === 'text_send').length, 0);
+    await press('Confirm and queue');
+    await page.until(() => page.document.querySelector('.sms-composer [role="status"]')?.textContent.includes('queued') === true,
+      'the queued call reply');
+    const keyed = page.requests.findLast(({ operation }) => operation === 'text_send')!.input as { id: string };
+    const status = await owner.call('text_send_status', { intent: keyed.id });
+    assert.equal(status.state, 'queued');
+    const attempt = { intent: keyed.id, attempt: String(status.attempt) };
+    const token = String(paired.token);
+    const submitted = await submitSample(install, token, attempt);
     await page.idle();
+    const oldButton = page.document.querySelector('.sms-reply button')!;
+    const priorRequests = page.requests.filter(({ operation }) => operation === 'text_send_preview').length;
+    await page.windowEvent('pagehide', { persisted: true });
+    assert.equal(page.document.querySelector('.sms-composer textarea'), null);
+    const next = screen(install);
+    assert.equal((await next.call('sign_in', { password })).result, 'signed_in');
+    client = next;
+    await page.windowEvent('pageshow', { persisted: true });
+    await page.until(() => {
+      const button = page.document.querySelector('.sms-reply button');
+      return button !== null && button !== oldButton;
+    }, 'restored Calls view has the new owner proof without a broadcast');
+    await oldButton.fire('click');
+    assert.equal(page.requests.filter(({ operation }) => operation === 'text_send_preview').length, priorRequests);
+    await page.document.querySelector('.sms-reply button')!.fire('click');
+    await page.until(() => page.document.querySelector('.sms-composer textarea') !== null, 'the new view can open the composer');
+    assert.equal(page.document.querySelector('.sms-composer textarea')!.value, '');
     assert.deepEqual(page.failures, []);
-    return { receiver, original, renewed, closed, attempt, receipt, submitted };
+    return { attempt, submitted, token, device, line: String(paired.line) };
   } finally {
-    db.close();
     await page.close();
   }
 }
@@ -539,13 +460,13 @@ async function agentDecision(install: ReturnType<typeof at>, owner: Way, matter:
   }
 }
 
-test('the Northbank command keeps its customer decision, Mail and one simulated radio receipt across Hosts',
+test('the Northbank command keeps its customer decision, Mail and one hosted SMS receipt across Hosts',
   { timeout: 150_000 }, async (t) => {
     const folder = newFolder('northbank-command');
     const first = launch(t, folder);
     const started = await first.ready;
     assert.equal(started.phase, 'New');
-    assert.match(first.redacted(), /local paired-phone simulator/);
+    assert.match(first.redacted(), /local hosted SMS outbox/);
     assert.match(first.redacted(), /Resume save checks for the exact Gmail draft after a replacement save times out/);
     const install = at(started.origin);
     const page = await install.fetch('/');
@@ -606,32 +527,23 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     assert.equal(choices.length, 1);
     const { revision, to, line, sender_binding } = choices[0]!;
     assert.deepEqual([to, line, choices[0]!.phone], [northbank.text.number, pair.line, phone]);
-    const intent = 'northbankrestart';
-    const accepted = await owner.call('text_send', {
-      ...origin, thread: (preview.origin as { thread: string }).thread, revision, to, line, phone, sender_binding,
-      intent, text: 'Keep the fictional crew on standby.', confirm: true,
+    const draftSms = await owner.call('text_draft_save', {
+      ...origin, source_line: preview.source_line, revision, to, line, phone, sender_binding,
+      text: 'Keep the fictional crew on standby.',
     });
+    assert.equal(draftSms.result, 'saved');
+    const accepted = await owner.call('text_send', { id: draftSms.id, version: draftSms.version, digest: draftSms.digest, confirm: true });
     assert.equal(accepted.result, 'accepted', accepted.description);
-    const simulate = async (here: ReturnType<typeof at>, input: object) => {
-      const reply = await here.fetch('/_assembly_sms_phone', {
-        method: 'POST', headers: { authorization: `Bearer ${String(paired.token)}`, 'content-type': 'application/json' },
-        body: JSON.stringify(input),
-      });
-      assert.equal(reply.status, 200);
-      return await reply.json() as { result: string; attempt: string };
-    };
-    const submitted = await simulate(install, { intent });
-    assert.equal(submitted.result, 'ok', JSON.stringify(submitted));
-    assert.ok(submitted.attempt);
-    const attempt = { intent, attempt: submitted.attempt };
+    const attempt = { intent: String(accepted.intent), attempt: String(accepted.attempt) };
+    const submitted = await submitSample(install, String(paired.token), attempt);
     const receipt = await owner.call('text_send_attempt_status', attempt);
-    assert.equal((receipt.attempt_status as { state: string }).state, 'sent');
+    assert.equal(receipt.state, 'sent');
     assert.deepEqual(await first.stop(), { code: 0, signal: null });
     assert.match(first.redacted(), /Northbank stopped/);
     await assert.rejects(() => install.fetch('/'));
-    const radioFile = retainedFile(folder, 'assembly_sms_radio');
-    const firstReceipts = radioReceipts(radioFile);
-    assert.deepEqual(firstReceipts, [{ ...attempt, phone }]);
+    const radioFile = retainedFile(folder, 'effects_sms_items');
+    const firstReceipts = smsReceipts(radioFile);
+    assert.deepEqual(firstReceipts, [{ ...attempt, phone, state: 'sent' }]);
 
     const second = launch(t, folder);
     const reopened = await second.ready;
@@ -663,13 +575,14 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     assert.equal(sentThread.result, 'thread', sentThread.description);
     const [sentMessage] = sentThread.messages as { id: string; text: string }[];
     assert.deepEqual([sentMessage?.id, sentMessage?.text], [sent.message, sentText]);
-    assert.deepEqual(await simulate(freshHost, { ...attempt, replay: true }), submitted);
+    assert.deepEqual(await screen(freshHost, String(paired.token)).call('text_send_settle',
+      { ...submitted.pair, evidence: submitted.evidence }), submitted.result);
     assert.deepEqual(await visitor.call('text_send_attempt_status', attempt), receipt);
     assert.deepEqual(await second.stop(), { code: 0, signal: null });
     assert.match(second.redacted(), /Northbank stopped/);
     await assert.rejects(() => freshHost.fetch('/'));
 
-    const replayedReceipts = radioReceipts(radioFile);
+    const replayedReceipts = smsReceipts(radioFile);
     assert.deepEqual(replayedReceipts, firstReceipts);
     const providerFile = retainedFile(folder, 'northbank_provider');
     assert.notEqual(providerFile, radioFile);
@@ -717,7 +630,7 @@ test('the Northbank command keeps its customer decision, Mail and one simulated 
     }));
   });
 
-test('Northbank seeds the missing original and renews the exact Calls approval in separate compact and wide samples',
+test('Northbank seeds the missing original and queues the exact Calls approval in separate compact and wide samples',
   { timeout: 180_000 }, async (t) => {
     const previous = new Set<string>();
     for (const width of [390, 1440]) {
@@ -738,9 +651,9 @@ test('Northbank seeds the missing original and renews the exact Calls approval i
         const notes = 'Keep the fictional inspection decision with this matter.';
         assert.equal((await owner.call('matter_edit', { matter: matter.id, version: matter.version, notes })).result, 'changed');
         const customer = await mountedCustomer(install, owner, matter.id, notes, { missingOriginal: true, width });
-        const file = retainedFile(folder, 'assembly_sms_radio');
-        const sms = await mountedCallsRenewal(install, owner, customer, file, width);
-        for (const id of [matter.id, customer.person, customer.sameNamePerson, customer.message, sms.original.phone, sms.original.line]) {
+        const file = retainedFile(folder, 'effects_sms_items');
+        const sms = await mountedCallApproval(install, owner, customer, width, started.password);
+        for (const id of [matter.id, customer.person, customer.sameNamePerson, customer.message, sms.device, sms.line]) {
           assert.ok(id && !previous.has(id), 'Each size starts from independently seeded identities.');
           previous.add(id);
         }
@@ -758,21 +671,19 @@ test('Northbank seeds the missing original and renews the exact Calls approval i
         const visitor = screen(host);
         assert.equal((await visitor.call('sign_in', { password: reopened.password })).result, 'signed_in');
         assert.deepEqual(await mountedCustomer(host, visitor, matter.id, notes, { missingOriginal: true, width }), customer);
-        const prior = await visitor.call('text_send_status', { intent: sms.original.intent });
-        assert.equal(prior.replaced_by, sms.renewed.intent);
-        assert.deepEqual(prior.status, sms.closed);
-        assert.deepEqual(await sms.receiver(host, { intent: sms.original.intent }), { result: 'not_found' });
-        assert.deepEqual(await sms.receiver(host, { ...sms.attempt, replay: true }), sms.submitted);
-        assert.deepEqual(await visitor.call('text_send_attempt_status', sms.attempt), sms.receipt);
+        const prior = await visitor.call('text_send_status', { intent: sms.attempt.intent });
+        assert.equal(prior.state, 'sent');
+        const repeated = await screen(host, sms.token).call('text_send_settle',
+          { ...sms.submitted.pair, evidence: sms.submitted.evidence });
+        assert.deepEqual(repeated, sms.submitted.result);
         assert.deepEqual(await next.stop(), { code: 0, signal: null });
         assert.match(next.redacted(), /Northbank stopped/);
         await assert.rejects(() => host.fetch('/'));
-        assert.deepEqual(radioReceipts(file), [{ ...sms.attempt, phone: sms.renewed.phone }]);
+        assert.deepEqual(smsReceipts(file), [{ ...sms.attempt, phone: sms.device, state: 'sent' }]);
         sample.diagnostic(JSON.stringify({
           command: `node ${launcher} ${flag}`, revision: reopened.revision, width, phases: [started.phase, reopened.phase],
           origins: [started.origin, reopened.origin], expiry: reopened.expiry, assets, customer,
-          sms: { editor: started.origin, original: sms.original, renewed: sms.renewed, closed: sms.closed,
-            receipt: sms.receipt.attempt_status, reviewOnlyNewApprovals: 0, radioRows: 1, receiptReplays: 2, elapsedMs: SMS_PICKUP_WINDOW_MS },
+          sms: { editor: started.origin, ...sms.attempt, state: prior.state, receiptReplays: 1 },
           shutdown: { exited: [first.pid, next.pid], portsClosed: 2 },
         }));
       });

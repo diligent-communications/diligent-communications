@@ -48,10 +48,15 @@ export type Screen = Way & {
 export function screen(install: Reachable, token?: string): Screen {
   const cookies = new Map<string, string>();
   const setCookies: string[] = [];
+  let view: string | null = null;
   return {
     cookies,
     setCookies,
     async call(operation, input = {}) {
+      if (token === undefined && cookies.size > 0 && view === null &&
+          (operation === 'sign_out' || findOperation(operation)?.request_scope === 'sms_v2')) {
+        await this.call('whoami');
+      }
       const { requestFor } = await screenScript;
       const { path, init } = requestFor(operation, withRequestId(operation, input));
       const response = await install.fetch(path, {
@@ -60,11 +65,15 @@ export function screen(install: Reachable, token?: string): Screen {
           ...(init.headers as Record<string, string>),
           origin: install.origin,
           'sec-fetch-site': 'same-origin',
+          ...(view === null || (operation !== 'sign_out' && findOperation(operation)?.request_scope !== 'sms_v2')
+            ? {} : { 'x-diligent-view-session': view }),
           ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           ...(cookies.size === 0 ? {} : { cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; ') }),
         },
       });
+      if (operation === 'whoami') view = response.headers.get('x-diligent-view-session');
       for (const header of response.headers.getSetCookie()) {
+        view = null;
         setCookies.push(header);
         const [pair, ...attributes] = header.split(';').map((part) => part.trim());
         const [name, ...value] = (pair ?? '').split('=');

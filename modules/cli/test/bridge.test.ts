@@ -279,7 +279,7 @@ test('an Act agent corrects a pending Calendar proposal and the owner adds only 
 });
 
 test('Read, Prepare and Act meet the same operation floors on each way in', async (t) => {
-  const install = await startInstall();
+  const install = await startInstall({ vars: { HOSTED_SMS: 'on' } });
   t.after(() => install.close());
   const person = commandLine(install);
   assert.equal((await person.call('password_set', { code: install.setupCode, password: madeUp('password') })).result, 'set');

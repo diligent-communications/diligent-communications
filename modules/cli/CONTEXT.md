@@ -28,6 +28,8 @@ It never holds a Google sign-in, it never writes the database, and it never keep
 
 ### Process
 
+The owner CLI obtains a view proof from `whoami` with its fixed session cookie, then echoes it for hosted SMS and sign-out. A confirmed sign-out clears that saved session and its proof.
+
 A command is an operation: `diligent <operation> --<input> <value>`. Run it from the repository root as `node modules/cli/src/bin.ts`, or as `diligent` after `npm link`.
 
 For a manual call transcript, use `diligent call_add --happened_at <UTC-time> --words-file <path>`. The CLI reads one UTF-8 text file, normalizes CRLF and sends its words as `words`, without sending the filename. The file option is exclusive with `--words` and uses the same 20,000 UTF-16-unit limit. `call_list` and `call_get --message <id>` use the same Prepare access as the other ways in.

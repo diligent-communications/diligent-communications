@@ -12,7 +12,7 @@ export interface Store {
   rows<Row>(sql: string, ...values: Value[]): Promise<Row[]>;
   // Lands every write together or none of them. `clash` means a uniqueness
   // rule refused one of them, so nothing was written.
-  land(writes: readonly Write[]): Promise<'landed' | 'clash'>;
+  land(writes: readonly Write[], strict?: 'guard-or-request', receive?: (results: unknown[][]) => void): Promise<'landed' | 'clash'>;
   // Lands one write by itself, at once, and returns the rows it names with
   // RETURNING. The database runs one statement whole, so a write that counts
   // and decides in the same statement cannot be split by another request.
@@ -29,6 +29,7 @@ export const GUARD_TABLE = 'CREATE TABLE store_guard (held INTEGER NOT NULL CHEC
 const BEFORE_LAND = Symbol.for('diligent.store.beforeLand');
 const STORE_SCOPE = Symbol.for('diligent.store.scope');
 type GuardedWrite = Write & { [BEFORE_LAND]?: () => boolean };
+const GUARD_INSERT = 'INSERT INTO store_guard (held) SELECT 0 WHERE NOT EXISTS (';
 
 // Identifies the underlying database handle for a Store opened with `openStore`,
 // falling back to the Store object itself for test stubs. Separate handles on
@@ -41,7 +42,7 @@ export function storeScope(store: Store): object {
 // `query` still finds a row. A part adds one to its writes when they rest on
 // something it read earlier, so that a change in between is never written over.
 export function stillTrue(query: string, values: readonly Value[]): Write {
-  return { sql: `INSERT INTO store_guard (held) SELECT 0 WHERE NOT EXISTS (${query})`, values };
+  return { sql: `${GUARD_INSERT}${query})`, values };
 }
 
 // Like `stillTrue`, plus a synchronous check that `openStore.land` evaluates
@@ -61,12 +62,23 @@ function beforeLandHolds(writes: readonly Write[]): boolean {
   return true;
 }
 
+// Check a set of guards against one read snapshot without sending their
+// assertion writes. A batch that needs a decision write must still land it.
+export async function guardsHold(store: Store, guards: readonly Write[]): Promise<boolean> {
+  if (guards.length === 0) return true;
+  if (guards.some(({ sql }) => !sql.startsWith(GUARD_INSERT) || !sql.endsWith(')')) || !beforeLandHolds(guards)) return false;
+  const conditions = guards.map(({ sql }) => `EXISTS (${sql.slice(GUARD_INSERT.length)}`);
+  const rows = await store.rows(`SELECT 1 WHERE ${conditions.join(' AND ')}`, ...guards.flatMap(({ values }) => values));
+  return rows.length !== 0 && beforeLandHolds(guards);
+}
+
 const UPGRADES =
   'CREATE TABLE IF NOT EXISTS store_upgrades (part TEXT NOT NULL, step INTEGER NOT NULL, applied_at TEXT NOT NULL, PRIMARY KEY (part, step)) STRICT';
+const READ_UPGRADES = 'SELECT part, step FROM store_upgrades';
 
 // Opens the database, first applying any table step that has not been applied.
-export async function openStore(db: D1Database, tables: readonly Tables[], now: Date = new Date()): Promise<Store> {
-  let queries = await upgrade(db, tables, now);
+export async function openStore(db: D1Database, tables: readonly Tables[], now: Date = new Date(), options?: { readFirst?: boolean }): Promise<Store> {
+  let queries = await upgrade(db, tables, now, options?.readFirst === true);
   return Object.assign(
     {
       queries: () => queries,
@@ -75,7 +87,7 @@ export async function openStore(db: D1Database, tables: readonly Tables[], now: 
         const found = await db.prepare(sql).bind(...values).all<Row>();
         return found.results;
       },
-      async land(writes: readonly Write[]): Promise<'landed' | 'clash'> {
+      async land(writes: readonly Write[], strict?: 'guard-or-request', receive?: (results: unknown[][]) => void): Promise<'landed' | 'clash'> {
         if (writes.length === 0) {
           return 'landed';
         }
@@ -85,12 +97,14 @@ export async function openStore(db: D1Database, tables: readonly Tables[], now: 
         queries += 1;
         try {
           // A batch is one transaction: a failure rolls every statement back.
-          await db.batch(writes.map((write) => db.prepare(write.sql).bind(...write.values)));
+          const results = await db.batch(writes.map((write) => db.prepare(write.sql).bind(...write.values)));
+          receive?.(results.map((result) => result.results));
           return 'landed';
         } catch (error) {
-          if (isClash(error)) {
+          if (strict === undefined ? isClash(error) : isGuardOrRequestClash(error, writes)) {
             return 'clash';
           }
+          if (strict !== undefined) throw new Error('The database could not land the operation.');
           throw error;
         }
       },
@@ -108,12 +122,38 @@ function isClash(error: unknown): boolean {
   return error instanceof Error && error.message.includes('SQLITE_CONSTRAINT');
 }
 
+function isGuardOrRequestClash(error: unknown, writes: readonly Write[]): boolean {
+  if (!isClash(error) || !(error instanceof Error)) return false;
+  const cause = error.cause;
+  if (!error.message.startsWith('D1_ERROR: ') || !(cause instanceof Error)) return false;
+  if (error.message !== `D1_ERROR: ${cause.message}`) return false;
+  if (cause.message === 'CHECK constraint failed: held = 1: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)') {
+    return writes.some(({ sql }) => sql.startsWith(GUARD_INSERT));
+  }
+  return /^UNIQUE constraint failed: operations_requests\.request_id: SQLITE_CONSTRAINT \(extended: SQLITE_CONSTRAINT_(?:PRIMARYKEY|UNIQUE)\)$/.test(cause.message);
+}
+
+type AppliedStep = { part: string; step: number };
+
+function stepKeys(rows: readonly AppliedStep[]): Set<string> {
+  return new Set(rows.map(({ part, step }) => `${part}:${step}`));
+}
+
 async function appliedSteps(db: D1Database): Promise<Set<string>> {
-  const [, applied] = await db.batch<{ part: string; step: number }>([
+  const [, applied] = await db.batch<AppliedStep>([
     db.prepare(UPGRADES),
-    db.prepare('SELECT part, step FROM store_upgrades'),
+    db.prepare(READ_UPGRADES),
   ]);
-  return new Set((applied?.results ?? []).map((row) => `${row.part}:${row.step}`));
+  return stepKeys(applied?.results ?? []);
+}
+
+async function readAppliedSteps(db: D1Database): Promise<Set<string> | null> {
+  try {
+    return stepKeys((await db.prepare(READ_UPGRADES).all<AppliedStep>()).results);
+  } catch (error) {
+    if (error instanceof Error && /^D1_ERROR: no such table: store_upgrades(?::|$)/.test(error.message)) return null;
+    throw error;
+  }
 }
 
 // Applies every step not yet applied, in order, in one batch with their
@@ -124,11 +164,14 @@ async function appliedSteps(db: D1Database): Promise<Set<string>> {
 // steps first, the steps are read again, and the open carries on only when
 // every one is there; otherwise it fails, and nothing of its batch is kept,
 // so the next open applies them.
-async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Promise<number> {
-  const done = await appliedSteps(db);
+async function upgrade(db: D1Database, tables: readonly Tables[], now: Date, readFirst: boolean): Promise<number> {
+  const read = readFirst ? await readAppliedSteps(db) : null;
+  const done = read ?? await appliedSteps(db);
+  // A read-first open only attempts bootstrap DDL when the table is missing.
+  const readQueries = readFirst && read === null ? 2 : 1;
   const missing = tables.flatMap(({ part, steps }) => steps.map((sql, index) => ({ part, step: index + 1, sql }))).filter(({ part, step }) => !done.has(`${part}:${step}`));
   if (missing.length === 0) {
-    return 1;
+    return readQueries;
   }
   try {
     await db.batch(
@@ -137,12 +180,12 @@ async function upgrade(db: D1Database, tables: readonly Tables[], now: Date): Pr
         db.prepare('INSERT INTO store_upgrades (part, step, applied_at) VALUES (?, ?, ?)').bind(part, step, now.toISOString()),
       ]),
     );
-    return 2;
+    return readQueries + 1;
   } catch (error) {
-    const after = await appliedSteps(db);
-    if (missing.some(({ part, step }) => !after.has(`${part}:${step}`))) {
+    const after = readFirst ? await readAppliedSteps(db) : await appliedSteps(db);
+    if (after === null || missing.some(({ part, step }) => !after.has(`${part}:${step}`))) {
       throw error;
     }
-    return 3;
+    return readQueries + 2;
   }
 }

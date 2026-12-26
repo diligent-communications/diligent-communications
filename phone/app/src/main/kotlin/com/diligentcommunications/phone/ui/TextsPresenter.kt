@@ -1,6 +1,5 @@
 package com.diligentcommunications.phone.ui
 
-import com.diligentcommunications.phone.texts.OutboundStage
 import com.diligentcommunications.phone.texts.OutboundState
 import com.diligentcommunications.phone.texts.TextCaptureState
 import com.diligentcommunications.phone.texts.TextRunState
@@ -248,21 +247,16 @@ object TextsPresenter {
      */
     fun outboundLabel(texts: TextsView): String {
         val outbound = texts.outbound
-        if (!texts.canSend) return "Needs SMS permission to send"
-        outbound.job?.let { saved ->
-            return when (saved.stage) {
-                OutboundStage.SAVED -> "Saved, acknowledging"
-                OutboundStage.ADOPTED -> "Adopted, claiming"
-                OutboundStage.CLAIMED -> if (saved.handoffSaved) "Handed to Android" else "Ready to hand off"
-            }
+        if (outbound.hasUncertainSend) {
+            return "Send status unknown — check your phone before sending again"
         }
-        if (outbound.receipt != null) return "Waiting for Diligent to confirm"
+        if (!texts.canSend) return "Needs SMS permission to send"
+        if (outbound.job != null) return "Saved, waiting to claim"
         if (outbound.freshApprovalNeeded) return "Expired: confirm the text again in Diligent"
         return when (outbound.lastResult) {
             null, "idle" -> "Nothing to send"
             "sent" -> "Sent"
             "not_sent" -> "Not sent"
-            "unknown" -> "Outcome unknown"
             "expired" -> "Expired: confirm the text again in Diligent"
             "waiting" -> "Waiting for Diligent"
             "held" -> "On hold until the Texts door is on"

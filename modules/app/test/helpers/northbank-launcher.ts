@@ -42,6 +42,7 @@ async function startHost(data: string, cookieScope: string, sample: Sample, revi
       NORTHBANK_MORNING: { type: 'plain_text', value: String(sample.morning) },
       NORTHBANK_MAIL_SAMPLE: { type: 'plain_text', value: createHash('sha256')
         .update(JSON.stringify([cookieScope, revision, sample.signInKey, sample.morning, sample.expiresAt])).digest('hex') },
+      HOSTED_SMS: { type: 'plain_text', value: 'on' },
       NORTHBANK_MAIL_MODE: { type: 'plain_text', value: reopen ? 'reopen' : 'fresh' },
       ...(lateReplacement ? { NORTHBANK_LATE_REPLACEMENT: { type: 'plain_text', value: 'armed' } } : {}),
     },
@@ -145,7 +146,7 @@ export async function launchNorthbank(
       'Diligent Communications · Northbank Workshop development sample',
       `Revision ${revision}${dirty ? ' (with local changes)' : ''}`,
       'Fictional Brief, mail, texts and voicemail. Mail and capture are simulated. Use only made-up data.',
-      'SMS submissions stay in the local paired-phone simulator.',
+      'SMS approvals stay in the local hosted SMS outbox.',
       'Resume save checks for the exact Gmail draft after a replacement save times out.',
       ...(lateReplacement ? ['Late replacement armed once for the fictional concrete dispatch reply.'] : []),
       `${saved === undefined ? 'New workspace' : 'Reopened workspace'}. Expires ${new Date(sample.expiresAt).toISOString()}.`,

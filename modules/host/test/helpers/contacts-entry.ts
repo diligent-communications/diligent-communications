@@ -46,7 +46,7 @@ const google = pretendGoogle({
 const calendarFor: CalendarFor = (connections) => googleCalendar(connections.calendarGrants(), googleCalendarClient(async () => {
   throw new Error('Unexpected request to Calendar in the Contacts fixture.');
 }));
-const built = program(gmailReader, google, calendarFor, undefined, undefined, undefined, (connections, key) => googleContacts(connections.contactsSignIn, async (request) => {
+const built = program(gmailReader, google, calendarFor, undefined, undefined, (connections, key) => googleContacts(connections.contactsSignIn, async (request) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== 'https://people.googleapis.com' || url.pathname !== '/v1/people/me/connections' ||
       request.redirect !== 'manual' || !request.headers.get('authorization')?.startsWith('Bearer pretend-short.') ||

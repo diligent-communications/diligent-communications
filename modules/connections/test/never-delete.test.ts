@@ -218,7 +218,7 @@ test('only Effects invokes the two Gmail send calls, and send operations keep th
   const built = readFileSync(client, 'utf8');
   assert.equal(built.split("if (request.call === 'draft_send') return JSON.stringify({ id: request.id });").length - 1, 1);
   // Gmail status is at Read and send at Act. Gmail withdrawal and
-  // cancellation and the simulated text operations require You.
+  // cancellation and the hosted text operations require You.
   const sending = operationList.filter((operation) => /send/.test(operation.name)).map((operation) => [operation.name, operation.part, operation.level, operation.changes]);
   assert.deepEqual(sending, [
     ['mail_send', 'effects', 'act', true],
@@ -226,19 +226,16 @@ test('only Effects invokes the two Gmail send calls, and send operations keep th
     ['send_withdraw', 'effects', 'you', true],
     ['send_cancel', 'effects', 'you', true],
     ['text_send', 'effects', 'you', true],
+    ['text_send_cancel', 'effects', 'you', true],
     ['text_send_status', 'effects', 'you', false],
     ['text_send_origin', 'effects', 'you', false],
     ['text_send_attempt_status', 'effects', 'you', false],
-    ['text_send_cancel', 'effects', 'you', true],
     ['text_send_preview', 'effects', 'you', false],
     ['text_send_pending', 'effects', 'you', false],
-    ['text_send_reserve', 'effects', 'you', true],
     ['text_send_read', 'effects', 'you', false],
-    ['text_send_ack', 'effects', 'you', true],
     ['text_send_claim', 'effects', 'you', true],
-    ['text_send_handoff', 'effects', 'you', true],
-    ['text_send_settle', 'effects', 'you', true],
     ['text_send_disposition', 'effects', 'you', false],
+    ['text_send_settle', 'effects', 'you', true],
   ]);
 });
 

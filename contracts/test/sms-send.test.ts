@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { BODY_LIMIT, readBody } from '../../modules/host/src/body.ts';
 import { SOURCE_LIMITS } from '../source-message.ts';
 import { SMS_MAX_FILE_BYTES, SMS_MAX_PARTS, SMS_MAX_TEXT_BYTES, SMS_PICKUP_WINDOW_MS, acknowledgeSmsJob, isSmsIntent, isSameSmsIntent, isSmsPickup, isSmsReceipt, isSmsReservedJob, isSmsStatus, matchesSmsSendingIdentity, observeSmsJournal, observeSmsReceipt, planSmsPreAdoptionStop, planSmsSubmission, reconcileSmsReceipt, reconcileSmsStatus, reserveSmsJob, smsNumberOf, smsPickupForAck } from '../sms-send.ts';
+import { isSmsJob, smsJobDigest } from '../sms-send.ts';
+import type { SmsJob } from '../sms-send.ts';
 import type { SmsAcceptance, SmsAdoptionFence, SmsAttemptLookup, SmsFile, SmsHandoffState, SmsIntent, SmsPickup, SmsPreAdoptionStopPlan, SmsReceipt, SmsReceiptEvidence, SmsSenderRevocation, SmsStatus, SmsStatusTransition, SmsSubmissionJournal } from '../sms-send.ts';
 
 const sendingIdentity = { line: 'line1', phone: 'phone1', sender_binding: 'binding1' };
@@ -1550,4 +1552,19 @@ test('a permanent revocation can atomically stop an unadopted SMS and fence a st
     accepted_at: stoppedAt, at: stoppedAt, expires_at: '2026-01-02T03:25:00Z' };
   assert.equal(reserveSmsJob(replacement, restored, 'attempt2', stoppedAt, [intent.text]), null);
   assert.ok(reserveSmsJob(replacement, { fence: replacementFence, status: replacementStatus }, 'attempt2', stoppedAt, [intent.text]));
+});
+
+test('the v2 job digest matches Android and rejects incompatible payloads', async () => {
+  const job = {
+    protocol: 2, intent: 'intent664', line: 'line664', phone: 'phone664', sender_binding: 'binding664',
+    accepted_at: '2026-12-23T10:00:00.001Z', attempt: 'attempt664', expires_at: '2026-12-23T10:15:00.001Z',
+    to: '+13605550131', text: 'Meet at noon.',
+  } satisfies SmsJob;
+  assert.ok(isSmsJob(job));
+  assert.equal(await smsJobDigest(job), '861abd2f16c1af92fb87526420338a780dd8ba72a9d12a67ce1aa4371180b449');
+  for (const bad of [{ protocol: 1 }, { files: [] }, { expires_at: '2026-12-23T10:15:00Z' },
+    { to: '3605550131' }, { text: '  ' }, { text: 'é'.repeat(1025) }]) {
+    assert.equal(isSmsJob({ ...job, ...bad }), false);
+  }
+  assert.ok(isSmsJob({ ...job, text: 'é'.repeat(1024) }));
 });
