@@ -32,7 +32,7 @@ const results = {
 const decisionResults = { approved: results.approved, denied: results.denied, changed_since: results.changed_since,
   unknown_action: results.unknown_action, unresolved: results.unresolved, unavailable: smsUnavailable };
 const action = field('The proposed text ID.');
-const prepareRead = { ...smsScope, level: 'prepare', agent_standing: true, changes: false, request_id: false, bookkeeping: true } as const;
+const prepareRead = { ...smsScope, level: 'prepare', agent_standing: true, changes: false, request_id: false } as const;
 
 export const textActionOperations: readonly Operation[] = [
   { ...smsScope, name: 'text_action_prepare', level: 'prepare', agent_standing: true, changes: true, request_id: true,

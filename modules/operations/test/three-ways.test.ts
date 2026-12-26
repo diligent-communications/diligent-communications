@@ -272,6 +272,7 @@ test('every operation is offered as a tool on the agent connection, in either fo
     'text_send_pending',
     'text_send_preview',
     'text_send_read',
+    'text_send_resolve',
     'text_send_settle',
     'text_send_status',
     'text_thread',

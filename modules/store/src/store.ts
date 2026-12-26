@@ -66,10 +66,27 @@ function beforeLandHolds(writes: readonly Write[]): boolean {
 // assertion writes. A batch that needs a decision write must still land it.
 export async function guardsHold(store: Store, guards: readonly Write[]): Promise<boolean> {
   if (guards.length === 0) return true;
-  if (guards.some(({ sql }) => !sql.startsWith(GUARD_INSERT) || !sql.endsWith(')')) || !beforeLandHolds(guards)) return false;
-  const conditions = guards.map(({ sql }) => `EXISTS (${sql.slice(GUARD_INSERT.length)}`);
+  const conditions = readConditions(guards);
+  if (conditions === null) return false;
   const rows = await store.rows(`SELECT 1 WHERE ${conditions.join(' AND ')}`, ...guards.flatMap(({ values }) => values));
   return rows.length !== 0 && beforeLandHolds(guards);
+}
+
+function readConditions(guards: readonly Write[]): string[] | null {
+  if (guards.some(({ sql }) => !sql.startsWith(GUARD_INSERT) || !sql.endsWith(')')) || !beforeLandHolds(guards)) return null;
+  return guards.map(({ sql }) => `EXISTS (${sql.slice(GUARD_INSERT.length)}`);
+}
+
+export async function readWithGuards(store: Store, guards: readonly Write[], statement: Write): Promise<unknown[] | null> {
+  if (guards.length === 0) return store.rows(statement.sql, ...statement.values);
+  const conditions = readConditions(guards);
+  if (conditions === null) return null;
+  const rows = await store.rows<{ guard_ok: number; row_present: 1 | null }>(
+    `SELECT gate.guard_ok, data.* FROM (SELECT ${conditions.join(' AND ')} AS guard_ok) gate
+      LEFT JOIN (SELECT 1 AS row_present, result.* FROM (${statement.sql}) result) data ON gate.guard_ok`,
+    ...guards.flatMap(({ values }) => values), ...statement.values);
+  if (!rows[0]?.guard_ok || !beforeLandHolds(guards)) return null;
+  return rows.filter(({ row_present }) => row_present !== null).map(({ guard_ok: _ok, row_present: _present, ...row }) => row);
 }
 
 const UPGRADES =

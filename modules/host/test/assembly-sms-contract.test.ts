@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
 import { SMS_NOW_MS } from '../../effects/src/sms.ts';
@@ -31,7 +32,8 @@ test('the default-off assembly uses whoami as the sole owner proof bootstrap and
 test('the D1 claim statement closes expired and backward-clock rows, and cancels before a claim', async (t) => {
   const f = await hostedSms(t);
   for (const scenario of ['expired', 'backward', 'cancelled'] as const) {
-    const pair = await f.queue(await f.seed(`window-${scenario}`));
+    const source = await f.seed(`window-${scenario}`);
+    const pair = await f.queue(source);
     const claim = await f.claimInput(pair);
     if (scenario === 'expired') {
       await f.db.prepare(`UPDATE effects_sms_items SET approved_ms = (${SMS_NOW_MS}) - ?, last_ms = (${SMS_NOW_MS}) - ? WHERE id = ?`)
@@ -44,6 +46,7 @@ test('the D1 claim statement closes expired and backward-clock rows, and cancels
     assert.equal((await f.phone.call('text_send_claim', claim)).result, scenario === 'cancelled' ? 'cancelled' : 'expired');
     const row = (await f.db.prepare('SELECT state, payload, claimed_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results[0];
     assert.deepEqual(row, { state: scenario === 'cancelled' ? 'cancelled' : 'expired', payload: null, claimed_ms: null });
+    assert.notEqual((await f.queue(source)).intent, pair.intent);
   }
   const source = await f.seed('pdf-refusal');
   assert.equal((await f.owner.call('text_draft_save', { ...source, attachments: '[]' })).result, 'invalid_input');
@@ -145,7 +148,7 @@ test('a prechecked claim held until after cutoff expires and stays closed after 
   t.diagnostic(`Claim reached D1 ${deadline - prechecked} ms before cutoff and expired in one decision after cutoff`);
 });
 
-test('a stale owner approval preserves work approved against the new pairing', async (t) => {
+test('fix01: a stale owner approval preserves work approved against the new pairing', async (t) => {
   const f = await hostedSms(t);
   const b = await f.second();
   const source = await f.seed('same-origin-repair');
@@ -169,13 +172,215 @@ test('a stale owner approval preserves work approved against the new pairing', a
   } finally {
     await pause('release');
   }
-  assert.equal((await pending).answer.result, 'changed_since');
+  assert.equal((await pending).answer.result, 'unresolved');
   const row = (await f.db.prepare('SELECT state, payload IS NOT NULL AS has_words FROM effects_sms_items WHERE id = ?')
     .bind(queued.intent).all()).results[0];
   assert.deepEqual(row, { state: 'queued', has_words: 1 });
 });
 
-test('proposal and device reads close and scrub at their observed cutoff', async (t) => {
+test('fix02: a lost terminal refusal survives cancellation of the competing queue', async (t) => {
+  const f = await hostedSms(t);
+  const other = await f.second();
+  const source = await f.seed('lost-refusal');
+  const draft = await f.draft(source);
+  const key = (await f.owner.call('text_send_preview', source)).key;
+  const blocker = await f.queue(source, other);
+  const request_id = 'lost-refusal';
+  const input = { ...draft, confirm: true, request_id };
+  assert.equal((await f.owner.call('text_send', input)).result, 'unresolved');
+  assert.equal((await other.call('text_send_cancel', { intent: blocker.intent })).result, 'cancelled');
+  assert.equal((await f.owner.call('text_send_status', { intent: draft.id })).result, 'not_found');
+  assert.equal((await f.owner.call('text_draft_get', { key })).blocker, undefined);
+
+  const recovery = { approval: 'text_send', approval_id: request_id, intent: draft.id, key,
+    version: draft.version, digest: draft.digest };
+  assert.equal((await f.owner.call('text_send_resolve', { ...recovery, key: 'wrong-original' })).result, 'not_found');
+  assert.equal((await other.call('text_send_resolve', recovery)).result, 'not_found');
+  assert.equal((await f.owner.call('text_send_resolve', { ...recovery, digest: 'different-review' })).result, 'not_found');
+  const checked = await f.owner.call('text_send_resolve', recovery);
+  assert.equal(checked.result, 'resolved');
+  assert.equal(checked.outcome, 'unresolved');
+  assert.equal(checked.intent, draft.id);
+  assert.equal((await f.owner.call('text_send', input)).result, 'unresolved');
+  assert.equal((await f.owner.call('text_send_status', { intent: draft.id })).result, 'not_found');
+  const changed = { ...input, version: Number(draft.version) + 1, request_id: 'changed-review' };
+  assert.equal((await f.owner.call('text_send', changed)).result, 'changed_since');
+  const changedCheck = await f.owner.call('text_send_resolve',
+    { ...recovery, version: changed.version, approval_id: changed.request_id });
+  assert.equal(changedCheck.outcome, 'changed_since');
+  const fresh = await f.owner.call('text_send', { ...input, request_id: 'fresh-refusal-decision' });
+  assert.equal(fresh.result, 'accepted');
+});
+
+for (const operation of ['text_send', 'text_action_decide']) {
+  test(`fix02: a dropped ${operation} is retired within its view and cannot queue on delivery`, async (t) => {
+    const f = await hostedSms(t);
+    const source = await f.seed(`dropped-${operation}`);
+    const key = (await f.owner.call('text_send_preview', source)).key;
+    let exact = await f.draft(source);
+    const proposal = operation === 'text_action_decide';
+    if (proposal) {
+      const api = await f.owner.call('agent_create', { name: 'Sample preparer', level: 'prepare' });
+      const agent = await agentConnection(f.install, String(api.token));
+      t.after(() => agent.close());
+      const prepared = await agent.call('text_action_prepare', { ...source, text: 'Proposed sample.' });
+      const read = await f.owner.call('text_action_get', { action: prepared.action });
+      const action = read.action as { id: string; version: number; digest: string };
+      exact = action;
+    }
+    const { id, version, digest } = exact;
+    const request_id = 'dropped-approval';
+    const input = { ...(proposal ? { action: id, decision: 'approve' } : { id, confirm: true }), version, digest, request_id };
+    const recovery = { approval: operation, approval_id: request_id, intent: id, key, version, digest };
+    const cookie = cookieOf(f.owner);
+    const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+    assert.equal((await post(f.install, 'text_send_resolve', recovery, { cookie })).answer.result, 'not_allowed');
+    assert.equal((await post(f.install, 'text_send_resolve', recovery,
+      { cookie, 'x-diligent-view-session': view + '-stale' })).answer.result, 'session_changed');
+    assert.equal((await f.owner.call('text_send_status', { intent: id })).result, 'not_found');
+    const retired = await f.owner.call('text_send_resolve', recovery);
+    assert.equal(retired.result, 'retired');
+    assert.equal(retired.intent, id);
+    assert.deepEqual(await f.owner.call('text_send_resolve', recovery), retired);
+    assert.deepEqual((await f.db.prepare('SELECT fingerprint, answer FROM operations_requests WHERE request_id LIKE ?')
+      .bind('%/' + request_id).all<{ fingerprint: string; answer: string }>()).results.map(({ fingerprint, answer }) => ({
+        reserved: fingerprint.startsWith('retired:'), result: JSON.parse(answer).result,
+      })), [{ reserved: true, result: 'request_id_reused' }]);
+    assert.equal((await f.owner.call(operation, input)).result, 'request_id_reused');
+    assert.equal((await f.owner.call('text_send_status', { intent: id })).result, 'not_found');
+    const fresh = await f.owner.call(operation, { ...input, request_id: 'fresh-owner-decision' });
+    assert.equal(fresh.result, proposal ? 'approved' : 'accepted');
+    assert.equal((await f.owner.call(operation, input)).result, 'request_id_reused');
+    assert.equal((await f.owner.call('text_send_status', { intent: id })).attempt, fresh.attempt);
+  });
+}
+
+for (const approvalFirst of [true, false]) {
+  test(`fix02: after both advisory reads miss, ${approvalFirst ? 'approval' : 'retirement'} wins the deciding D1 race`, async (t) => {
+    const f = await hostedSms(t);
+    const source = await f.seed(`approval-race-${approvalFirst}`);
+    const draft = await f.draft(source);
+    const key = (await f.owner.call('text_send_preview', source)).key;
+    const cookie = cookieOf(f.owner);
+    const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+    const pause = (step: string) => f.install.fetch(`/__test/approval-pause?step=${step}`);
+    await pause('arm');
+    const request_id = 'paused-approval';
+    const pending = post(f.install, 'text_send', { ...draft, confirm: true, request_id },
+      { cookie, 'x-diligent-view-session': view, 'x-test-pause-approval': '1' });
+    const recovery = { approval: 'text_send', approval_id: request_id, intent: draft.id, key,
+      version: draft.version, digest: draft.digest };
+    let checked;
+    try {
+      assert.equal((await pause('reached')).status, 204);
+      assert.equal((await f.owner.call('text_send_status', { intent: draft.id })).result, 'not_found');
+      assert.equal((await f.owner.call('text_draft_get', { key })).blocker, undefined);
+      if (approvalFirst) {
+        await pause('release');
+        assert.equal((await pending).answer.result, 'accepted');
+      }
+      checked = await f.owner.call('text_send_resolve', recovery);
+    } finally {
+      await pause('release');
+    }
+    const approved = (await pending).answer;
+    const status = await f.owner.call('text_send_status', { intent: draft.id });
+    if (approvalFirst) {
+      assert.equal(checked.result, 'resolved');
+      assert.equal(checked.outcome, 'accepted');
+      assert.equal(checked.attempt, approved.attempt);
+      assert.deepEqual({ state: status.state, can_cancel: status.can_cancel, attempt: status.attempt },
+        { state: 'queued', can_cancel: true, attempt: approved.attempt });
+    } else {
+      assert.equal(checked.result, 'retired');
+      assert.equal(approved.result, 'request_id_reused');
+      assert.equal(status.result, 'not_found');
+      assert.deepEqual((await f.db.prepare('SELECT attempt FROM effects_sms_items WHERE id = ?')
+        .bind(draft.id).all()).results, [{ attempt: null }]);
+    }
+  });
+}
+
+test('fix01: an exact draft refused at T1 cannot queue after a rewind past T1', async (t) => {
+  const f = await hostedSms(t);
+  const other = await f.second();
+  const source = await f.seed('refused-draft-rewind');
+  const a = await f.queue(source);
+  const b = await f.draft(source, other);
+  const read = async () => (await f.db.prepare('SELECT state, attempt, payload, last_ms FROM effects_sms_items WHERE id = ?')
+    .bind(String(b.id)).all<{ state: string; attempt: string | null; payload: string; last_ms: number }>()).results[0]!;
+  const initial = await read();
+  const t1 = initial.last_ms + 1_000;
+  const t2 = initial.last_ms + 500;
+  const cookie = cookieOf(other);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  // The probe gives non-returning writes one millisecond before its read cutoff.
+  const approveAt = (at: number, request_id: string) => post(f.install, 'text_send', { ...b, confirm: true, request_id },
+    { cookie, 'x-diligent-view-session': view, 'x-test-read-cutoff': String(at + 1) });
+  assert.equal((await approveAt(t1, 'refused-draft-t1')).answer.result, 'unresolved');
+  const refused = await read();
+  assert.equal(refused.payload, initial.payload);
+  const ownerCookie = cookieOf(f.owner);
+  const ownerView = (await post(f.install, 'whoami', {}, { cookie: ownerCookie })).response.headers.get('x-diligent-view-session')!;
+  const cancelled = await post(f.install, 'text_send_cancel', { intent: a.intent, request_id: 'cancel-at-t1' },
+    { cookie: ownerCookie, 'x-diligent-view-session': ownerView, 'x-test-sms-d1-time': String(t1) });
+  assert.equal(cancelled.answer.result, 'cancelled');
+  const rewind = await approveAt(t2, 'refused-draft-t2-fresh');
+  assert.deepEqual({ refusal: refused, result: rewind.answer.result, final: await read() }, {
+    refusal: { ...initial, last_ms: t1 }, result: 'changed_since', final: { ...initial, last_ms: t1 },
+  });
+});
+
+test('fix01: a live conversation queue takes precedence over a stale Brief link in both approval paths', async (t) => {
+  const f = await hostedSms(t);
+  const other = await f.second();
+  const api = await f.owner.call('agent_create', { name: 'Fictional preparer', level: 'prepare' });
+  const agent = await agentConnection(f.install, String(api.token));
+  t.after(() => agent.close());
+  const source = await f.seed('stale-brief-link');
+  const [original] = (await f.db.prepare("SELECT id FROM sources_messages WHERE thread = ? AND kind = 'text'")
+    .bind(source.thread).all<{ id: string }>()).results;
+  assert.ok(original);
+  const brief = { origin: 'brief_text', matter: 'samplematter', message: original.id };
+  const now = new Date().toISOString();
+  await f.db.prepare(`INSERT INTO links (id, kind, matter, message, state, made_by, made_at, quote)
+    VALUES ('sample-link', 'message', ?, ?, 'active', 'you', ?, 'Sample source.')`).bind(brief.matter, brief.message, now).run();
+  const key = (await f.owner.call('text_send_preview', source)).key;
+  const preview = await other.call('text_send_preview', brief);
+  assert.equal(preview.result, 'eligible');
+  assert.equal(preview.key, key);
+  const { revision, to, line, phone, sender_binding } = (preview.choices as Record<string, string>[])[0]!;
+  const draft = await other.call('text_draft_save', { ...brief, revision, to, line, phone, sender_binding, text: 'Saved Brief words.' });
+  assert.equal(draft.result, 'saved');
+  const proposal = await agent.call('text_action_prepare', { ...brief, text: 'Proposed Brief words.' });
+  assert.equal(proposal.result, 'prepared');
+  const detail = await other.call('text_action_get', { action: proposal.action });
+  assert.equal(detail.result, 'action');
+  const action = detail.action as Record<string, unknown>;
+  assert.equal(action.key, key);
+  const a = await f.queue(source);
+  await f.db.prepare("UPDATE links SET state = 'removed', removed_by = 'you', removed_at = ? WHERE id = 'sample-link'").bind(now).run();
+  const readA = async () => (await f.db.prepare('SELECT * FROM effects_sms_items WHERE id = ?').bind(a.intent)
+    .all<{ state: string; last_ms: number }>()).results[0]!;
+  const unchanged = await readA();
+  assert.equal(unchanged.state, 'queued');
+  const cookie = cookieOf(other);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  const headers = { cookie, 'x-diligent-view-session': view, 'x-test-read-cutoff': String(unchanged.last_ms + 1) };
+  const personal = { id: draft.id, version: draft.version, digest: draft.digest, confirm: true };
+  const prepared = { action: action.id, version: action.version, digest: action.digest, decision: 'approve' };
+  const results = [];
+  results.push((await post(f.install, 'text_send', { ...personal, request_id: 'blocked-stale-personal' }, headers)).answer.result);
+  assert.deepEqual(await readA(), unchanged);
+  results.push((await post(f.install, 'text_action_decide', { ...prepared, request_id: 'blocked-stale-proposal' }, headers)).answer.result);
+  assert.deepEqual(await readA(), unchanged);
+  assert.deepEqual(results, ['unresolved', 'unresolved']);
+  assert.equal((await f.owner.call('text_send_cancel', { intent: a.intent })).result, 'cancelled');
+  assert.equal((await other.call('text_send', personal)).result, 'changed_since');
+  assert.equal((await other.call('text_action_decide', prepared)).result, 'changed_since');
+});
+
+test('proposal reads project the cutoff and device dispositions close and scrub at the cutoff', async (t) => {
   const f = await hostedSms(t);
   const api = await f.owner.call('agent_create', { name: 'Fictional preparer', level: 'prepare' });
   const agent = await agentConnection(f.install, String(api.token));
@@ -192,12 +397,23 @@ test('proposal and device reads close and scrub at their observed cutoff', async
       assert.equal(proposal.result, 'prepared');
       await f.db.prepare('UPDATE effects_sms_items SET created_ms = ?, last_ms = ? WHERE id = ?')
         .bind(previous, previous, String(proposal.action)).run();
-      const { answer } = await post(f.install, operation, operation.endsWith('_get') ? { action: proposal.action } : {},
-        { cookie, 'x-diligent-view-session': view, ...atCutoff });
-      if (operation.endsWith('_get')) assert.equal(answer.result, 'unknown_action');
-      else assert.deepEqual(answer.actions, []);
-      assert.deepEqual((await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?')
-        .bind(String(proposal.action)).all()).results[0], { state: 'expired', payload: null });
+      const input = operation.endsWith('_get') ? { action: proposal.action } : {};
+      for (const offset of [-1, 0, 1]) {
+        const { answer, response } = await post(f.install, operation, input,
+          { cookie, 'x-diligent-view-session': view, 'x-test-read-cutoff': String(deadline + offset) });
+        if (operation.endsWith('_get')) assert.equal(answer.result, offset < 0 ? 'action' : 'unknown_action');
+        else assert.equal((answer.actions as unknown[]).length, offset < 0 ? 1 : 0);
+        assert.equal(response.headers.get('x-test-d1-rows-written'), '0');
+        assert.equal(response.headers.get('x-test-d1-write-statements'), '0');
+      }
+      const [retained] = (await f.db.prepare('SELECT state, payload, last_ms FROM effects_sms_items WHERE id = ?')
+        .bind(String(proposal.action)).all<{ state: string; payload: string | null; last_ms: number }>()).results;
+      assert.ok(retained);
+      assert.equal(retained.state, 'proposed');
+      assert.ok(retained.payload);
+      assert.equal(retained.last_ms, previous);
+      await f.db.prepare("UPDATE effects_sms_items SET state = 'expired', payload = NULL WHERE id = ?")
+        .bind(String(proposal.action)).run();
     });
   }
   for (const operation of ['text_send_pending', 'text_send_read']) {
@@ -398,15 +614,15 @@ test('unrelated constraints in SMS refusal landings fail once and roll back comp
   }
 });
 
-test('owner status, attempt and origin return the row from the decision that observes the cutoff', async (t) => {
-  const f = await hostedSms(t);
-  const cookie = cookieOf(await f.second());
-  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
-  const proof = { cookie, 'x-diligent-view-session': view };
-  const cutoff = Date.now() + 300_000;
-  const approved = cutoff - SMS_PICKUP_WINDOW_MS;
+test('owner status projects the cutoff while attempt and origin retain their deciding writes', async (t) => {
   for (const operation of ['text_send_status', 'text_send_attempt_status', 'text_send_origin']) {
     await t.test(operation, async () => {
+      const f = await hostedSms(t);
+      const cookie = cookieOf(await f.second());
+      const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+      const proof = { cookie, 'x-diligent-view-session': view };
+      const cutoff = Date.now() + 300_000;
+      const approved = cutoff - SMS_PICKUP_WINDOW_MS;
       const source = await f.seed(operation);
       const pair = await f.queue(source);
       const input = { intent: pair.intent, ...(operation === 'text_send_attempt_status' ? { attempt: pair.attempt } : {}) };
@@ -424,16 +640,164 @@ test('owner status, attempt and origin return the row from the decision that obs
         assert.deepEqual(answer.origin, { kind: source.origin, thread: source.thread });
         assert.equal(answer.source_line, source.source_line);
       } else assert.equal(answer.state, 'expired');
-      assert.deepEqual((await f.db.prepare('SELECT state, payload, last_ms FROM effects_sms_items WHERE id = ?')
-        .bind(pair.intent).all()).results, [{ state: 'expired', payload: null, last_ms: cutoff }]);
+      const advisory = operation === 'text_send_status';
+      const [retained] = (await f.db.prepare('SELECT state, payload, last_ms FROM effects_sms_items WHERE id = ?')
+        .bind(pair.intent).all<{ state: string; payload: string | null; last_ms: number }>()).results;
+      assert.ok(retained);
+      assert.equal(retained.state, advisory ? 'queued' : 'expired');
+      if (advisory) {
+        assert.ok(retained.payload);
+        assert.equal(response.headers.get('x-test-d1-rows-written'), '0');
+      } else assert.equal(retained.payload, null);
+      const lastSeen = advisory ? approved : cutoff;
+      assert.equal(retained.last_ms, lastSeen);
       assert.equal(response.headers.get('x-test-d1-late-reads'), '0');
       const closed = await post(f.install, operation, input, { ...proof, 'x-test-read-cutoff': String(cutoff - 1) });
-      assert.deepEqual(closed.answer, answer);
+      assert.deepEqual(closed.answer, advisory ? before.answer : answer);
       assert.deepEqual((await f.db.prepare('SELECT last_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results,
-        [{ last_ms: cutoff }]);
+        [{ last_ms: lastSeen }]);
       if (operation === 'text_send_attempt_status') {
         assert.equal((await post(f.install, operation, { ...input, attempt: 'fictional-different-attempt' }, proof)).answer.result, 'not_found');
       }
     });
   }
+});
+
+test('owner advisory reads have flat real D1 cost with 1,000 and 10,000 closed rows', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('indexed-origin'));
+  const [target] = (await f.db.prepare('SELECT origin_key, session_id, approved_ms FROM effects_sms_items WHERE id = ?')
+    .bind(pair.intent).all<{ origin_key: string; session_id: string; approved_ms: number }>()).results;
+  assert.ok(target);
+  const cookie = cookieOf(f.owner);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  const lastUsed = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+  await f.db.prepare('UPDATE access_sessions SET used_at = ? WHERE id = ?').bind(lastUsed, String(target.session_id)).run();
+
+  const samples: { closed: number; proposed: number; operation: string; calls: number;
+    rows_read: number; rows_written: number; write_statements: number }[] = [];
+  for (const [start, closed] of [[1, 1_000], [1_001, 10_000]]) {
+    await f.db.prepare(`WITH RECURSIVE fixtures(n) AS (SELECT ? UNION ALL SELECT n + 1 FROM fixtures WHERE n < ?)
+      INSERT INTO effects_sms_items
+        (id, session_id, origin_key, maker_id, maker_name, version, digest, line, phone, state, created_ms, last_ms)
+      SELECT 'history-'||n, CASE n%2 WHEN 0 THEN NULL ELSE ? END, CASE n%2 WHEN 0 THEN 'closed-proposals' ELSE ? END,
+        'agent', 'Fictional preparer', 1, 'fixture-digest', ?, 'fixture-phone', 'denied', 1, 2 FROM fixtures`)
+      .bind(start, closed, String(target.session_id), String(target.origin_key), f.line).run();
+    for (const proposed of [0, 20]) {
+      if (proposed) {
+        const payload = JSON.stringify({ text: 'Fictional review', to: '+13605550131', line: f.line });
+        await f.db.prepare(`WITH RECURSIVE fixtures(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixtures WHERE n < ?)
+          INSERT INTO effects_sms_items
+            (id, origin_key, maker_id, maker_name, version, digest, payload, line, phone, state, created_ms, last_ms)
+          SELECT 'proposal-'||n, 'proposal-origin-'||n, 'agent', 'Fictional preparer',
+            1, 'fixture-digest', ?, ?, 'fixture-phone', 'proposed', ?, ? FROM fixtures`)
+          .bind(proposed, payload, f.line, Number(target.approved_ms), Number(target.approved_ms)).run();
+      }
+      for (const [operation, input, expected, rowLimit] of [
+        ['text_action_list', {}, 'listed', proposed === 0 ? 192 : 256],
+        ['text_action_get', { action: 'proposal-1' }, proposed === 0 ? 'unknown_action' : 'action', 192],
+        ['text_send_status', { intent: pair.intent }, 'found', 192],
+      ] as const) {
+        const { answer, response } = await post(f.install, operation, input, { cookie, 'x-diligent-view-session': view });
+        assert.equal(answer.result, expected, JSON.stringify(answer));
+        if (operation === 'text_action_list') assert.equal((answer.actions as unknown[]).length, proposed);
+        if (operation === 'text_send_status') assert.equal(answer.can_cancel, true);
+        const measure = (name: string) => Number(response.headers.get(`x-test-d1-${name}`) ?? Number.NaN);
+        const sample = { closed, proposed, operation, calls: measure('queries'), rows_read: measure('rows-read'),
+          rows_written: measure('rows-written'), write_statements: measure('write-statements') };
+        t.diagnostic(JSON.stringify(sample));
+        assert.ok(sample.calls > 0 && sample.calls <= 12, JSON.stringify(sample));
+        assert.ok(sample.rows_read > 0 && sample.rows_read <= rowLimit, JSON.stringify(sample));
+        assert.equal(sample.rows_written, 0);
+        assert.equal(sample.write_statements, 0);
+        samples.push(sample);
+      }
+      if (proposed) await f.db.prepare("DELETE FROM effects_sms_items WHERE state = 'proposed'").run();
+    }
+  }
+  for (let i = 0; i < samples.length / 2; i += 1) {
+    const [small, large] = [samples[i]!, samples[i + samples.length / 2]!];
+    assert.equal(small.rows_read, large.rows_read, small.operation);
+    assert.equal(small.calls, large.calls, small.operation);
+  }
+  const [session] = (await f.db.prepare('SELECT used_at FROM access_sessions WHERE id = ?')
+    .bind(String(target.session_id)).all<{ used_at: string }>()).results;
+  assert.equal(session?.used_at, lastUsed);
+  if (process.env.SMS_D1_ACCOUNTING) await writeFile(process.env.SMS_D1_ACCOUNTING, JSON.stringify({
+    engine: 'Wrangler local D1', paired_lines: 1, owner_used_at_unchanged: true, samples,
+  }, null, 2) + '\n');
+});
+
+test('simultaneous tabs and a Prepare approval share one origin, while drafts and Cancel stay session scoped', async (t) => {
+  const f = await hostedSms(t);
+  const other = await f.second();
+  const source = await f.seed('race-one-origin');
+  const made = await f.owner.call('agent_create', { name: 'Sample preparer', level: 'prepare' });
+  assert.equal(made.result, 'created');
+  const agent = await agentConnection(f.install, String(made.token));
+  t.after(() => agent.close());
+  const proposed = await agent.call('text_action_prepare', { ...source, text: 'Proposed sample.' });
+  assert.equal(proposed.result, 'prepared');
+  const read = await f.owner.call('text_action_get', { action: proposed.action });
+  const action = read.action as { id: string; version: number; digest: string };
+  const a = await f.draft(source, f.owner, 'Draft A.');
+  const b = await f.draft(source, other, 'Draft B.');
+  const key = (await f.owner.call('text_send_preview', source)).key;
+  const requests = [
+    { way: f.owner, operation: 'text_send', input: { ...a, confirm: true, request_id: 'race-draft-A' } },
+    { way: other, operation: 'text_send', input: { ...b, confirm: true, request_id: 'race-draft-B' } },
+    { way: f.owner, operation: 'text_action_decide', input: { action: action.id, version: action.version,
+      digest: action.digest, decision: 'approve', request_id: 'race-proposal' } },
+  ];
+  const invoke = ({ way, operation, input }: typeof requests[number]) => way.call(operation, input);
+  const responses = await Promise.all(requests.map(invoke));
+  const picked = responses.findIndex(({ result }) => ['accepted', 'approved'].includes(result));
+  assert.ok(picked >= 0);
+  const { intent, attempt } = responses[picked]!;
+  assert.deepEqual(responses.filter((_, index) => index !== picked).map(({ result }) => result), ['unresolved', 'unresolved']);
+  assert.deepEqual(await invoke(requests[picked]!), responses[picked]);
+  assert.deepEqual((await f.db.prepare('SELECT id, attempt FROM effects_sms_items WHERE origin_key = ? AND attempt IS NOT NULL')
+    .bind(String(key)).all()).results, [{ id: intent, attempt }]);
+  const winner = requests[picked]!.way;
+  const stranger = winner === other ? f.owner : other;
+  const before = await stranger.call('text_draft_get', { key });
+  assert.deepEqual(before.blocker, { intent });
+  assert.equal((before.draft as { text: string }).text, stranger === other ? 'Draft B.' : 'Draft A.');
+  assert.equal((await winner.call('text_send_status', { intent })).can_cancel, true);
+  assert.equal((await stranger.call('text_send_status', { intent })).can_cancel, false);
+  assert.equal((await stranger.call('text_send_cancel', { intent })).result, 'not_found');
+  assert.equal((await winner.call('text_send_cancel', { intent })).result, 'cancelled');
+  const next = await stranger.call('text_send', { ...(stranger === other ? b : a), confirm: true });
+  assert.equal(next.result, 'accepted');
+});
+
+test('claim versus cancel settles once and a late settlement preserves the monotonic clock', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('cancel-or-claim'));
+  const claim = await f.claimInput(pair);
+  const [grant, cancel] = await Promise.all([
+    f.phone.call('text_send_claim', claim), f.owner.call('text_send_cancel', { intent: pair.intent }),
+  ]);
+  assert.ok(grant.result === 'claimed' || grant.result === 'cancelled');
+  assert.equal(cancel.result, grant.result === 'claimed' ? 'found' : 'cancelled');
+  const state = (await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results[0];
+  assert.deepEqual(state, { state: grant.result, payload: null });
+
+  const late = await f.queue(await f.seed('late-settlement'));
+  const loaded = await f.phone.call('text_send_read', late);
+  const job = loaded.job as { line: string; phone: string };
+  assert.equal((await f.phone.call('text_send_claim', await f.claimInput(late))).result, 'claimed');
+  const cutoff = Date.parse((await f.owner.call('text_send_status', { intent: late.intent })).expires_at as string);
+  const priorClock = cutoff + 2;
+  await f.db.prepare('UPDATE effects_sms_items SET last_ms = ? WHERE id = ?').bind(priorClock, late.intent).run();
+  const evidence = JSON.stringify({ intent: late.intent, attempt: late.attempt, line: job.line, phone: job.phone,
+    parts: [{ index: 0, send: 'sent', delivery: false }] });
+  const settled = await post(f.install, 'text_send_settle', { ...late, evidence, request_id: 'after-cutoff' },
+    { authorization: `Bearer ${f.token}`, 'x-test-read-cutoff': String(cutoff + 1) });
+  assert.equal(settled.answer.state, 'sent');
+  assert.deepEqual((await f.db.prepare('SELECT state, last_ms, payload FROM effects_sms_items WHERE id = ?').bind(late.intent).all()).results[0],
+    { state: 'sent', last_ms: priorClock, payload: null });
+  const status = await f.owner.call('text_send_status', { intent: late.intent });
+  assert.equal(status.state, 'sent');
+  assert.equal(status.can_cancel, false);
 });

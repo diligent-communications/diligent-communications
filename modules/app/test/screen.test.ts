@@ -103,8 +103,8 @@ after(async () => {
 
 // The operations the script calls by name, read from its source.
 function calledByScript(source: string): Set<string> {
-  // The Mail tab's reads go through mailRead, which paces them and then calls.
-  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke|run)\('([a-z_]+)'/g), ([, name]) => name!));
+  // Mail reads go through mailRead and SMS composer writes go through submit.
+  return new Set(Array.from(source.matchAll(/\b(?:call|change|send|mailRead|scoped|invoke|run|submit)\('([a-z_]+)'/g), ([, name]) => name!));
 }
 
 test('every operation for the screen has a caller, and each form takes inputs its operation takes', async () => {

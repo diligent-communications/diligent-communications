@@ -31,6 +31,7 @@ test('the real Worker gives exactly one claim and keeps the first settlement acr
   const identity = { intent: pair.intent, attempt: pair.attempt, phone: read.job.phone, line: read.job.line };
   const settlement = { ...pair, evidence: JSON.stringify({ ...identity, parts }) };
   assert.equal((await f.phone.call('text_send_settle', settlement)).state, 'unknown');
+  assert.equal((await f.owner.call('text_send', { ...blockedDraft, confirm: true })).result, 'unresolved');
   assert.equal((await f.phone.call('text_send_settle', { ...pair, evidence: JSON.stringify({ ...identity, parts: 'not_submitted' }) })).result, 'conflict');
   await f.install.changeWorker(assemblyEntry);
   assert.equal((await f.phone.call('text_send_settle', settlement)).state, 'unknown');
@@ -41,7 +42,8 @@ test('the real Worker gives exactly one claim and keeps the first settlement acr
 test('disposition and keyed replays report uncertainty after contradictory settlement evidence', async (t) => {
   const f = await hostedSms(t);
   for (const initial of ['sent', 'not_sent']) {
-    const pair = await f.queue(await f.seed(`settlement-${initial}`));
+    const source = await f.seed(`settlement-${initial}`);
+    const pair = await f.queue(source);
     const read = await f.phone.call('text_send_read', pair);
     assert.ok(isSmsJob(read.job));
     assert.equal((await f.phone.call('text_send_claim', { ...pair, digest: read.digest, part_count: 1 })).result, 'claimed');
@@ -50,9 +52,14 @@ test('disposition and keyed replays report uncertainty after contradictory settl
     const saved = { ...pair, evidence: JSON.stringify(evidence), request_id: `keep-${initial}` };
     assert.equal((await f.phone.call('text_send_settle', saved)).state, initial);
     assert.equal((await f.phone.call('text_send_settle', saved)).state, initial);
+    const unblocked = await f.queue(source);
+    assert.notEqual(unblocked.intent, pair.intent);
     const other = initial === 'sent' ? 'not_sent' : 'sent';
     const contradicting = { ...identity, parts: [{ index: 0, send: other, delivery: false }] };
     assert.equal((await f.phone.call('text_send_settle', { ...pair, evidence: JSON.stringify(contradicting) })).result, 'conflict');
+    const blocked = await f.draft(source);
+    assert.equal((await f.owner.call('text_send', { ...blocked, confirm: true })).result, 'unresolved');
+    assert.equal((await f.owner.call('text_send_status', { intent: unblocked.intent })).state, 'revoked');
     await f.install.changeWorker(assemblyEntry);
     const existing = await f.phone.call('text_send_disposition', pair);
     const replay = await f.phone.call('text_send_settle', saved);
@@ -102,6 +109,7 @@ test('proposals are install scoped, approval binds A, and signing out A leaves B
     { authorization: `Bearer ${f.token}` });
   assert.equal(revoked.answer.result, 'revoked');
   assert.equal(revoked.response.headers.get('x-test-d1-decisions'), '1');
+  assert.notEqual((await f.queue(queuedSource, b)).intent, queued.intent);
   assert.equal((await f.phone.call('text_send_claim', await f.claimInput(queuedB))).result, 'claimed');
   for (const [id, state] of [[claimed.intent, 'claimed'], [draftA.id, 'cancelled'], [draftB.id, 'draft'], [waiting.action, 'proposed']]) {
     const rows = await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?').bind(String(id)).all<{ state: string; payload: string | null }>();

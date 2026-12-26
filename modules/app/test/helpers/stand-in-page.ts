@@ -447,6 +447,8 @@ export type StandInPage = {
   // Moves the page to another address after `#`, as a link or the address bar
   // would. The script then draws by itself: wait for that with `until`.
   go(hash: string): void;
+  // Changes the address within one task, then delivers the queued hashchange events.
+  goTogether(...hashes: string[]): void;
   // Tells the page its width changed, as a browser does when the screen
   // crosses a width the page asked about: each listener the script added to
   // what `matchMedia` gave it hears a change when its query now answers
@@ -564,11 +566,12 @@ export async function openPage(options: {
     getElementById: (id: string) => root.querySelector(`[id="${id}"]`),
   });
 
-  const hashListeners: (() => unknown)[] = [];
+  const hashListeners: ((event: { oldURL: string; newURL: string }) => unknown)[] = [];
   // The window's other listeners, such as for a frame's message, which a test
   // hands an event with `windowEvent`.
   const windowListeners: { type: string; listener: (event?: unknown) => unknown }[] = [];
   let hash = options.hash;
+  let queuedHashes: { oldURL: string; newURL: string }[] | null = null;
   const failures: unknown[] = [];
   const location = {
     ...(options.navigate === undefined ? {} : { origin: options.origin, assign: options.navigate }),
@@ -578,10 +581,10 @@ export async function openPage(options: {
     },
     set hash(next: string) {
       if (next !== hash) {
+        const event = { oldURL: options.origin + '/' + hash, newURL: options.origin + '/' + next };
         hash = next;
-        for (const listener of hashListeners) {
-          listener();
-        }
+        if (queuedHashes) queuedHashes.push(event);
+        else for (const listener of hashListeners) listener(event);
       }
     },
   };
@@ -646,6 +649,8 @@ export async function openPage(options: {
   // here, and every request is sent with redirects not followed.
   const realFetch = globalThis.fetch;
   const realSetTimeout = globalThis.setTimeout;
+  const realSetInterval = globalThis.setInterval;
+  const pageIntervals: ReturnType<typeof setInterval>[] = [];
   const timers: ReturnType<typeof setTimeout>[] = [];
   const scriptPath = options.script.href;
   const refused: string[] = [];
@@ -800,6 +805,14 @@ export async function openPage(options: {
     }
     return timer;
   }) as unknown as typeof setTimeout;
+  globalThis.setInterval = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (!(new Error().stack ?? '').includes(scriptPath)) return realSetInterval(callback, delay, ...args);
+    const interval = realSetInterval((...tickArgs: unknown[]) => {
+      if (pageOpen) callback(...tickArgs);
+    }, delay, ...args);
+    pageIntervals.push(interval);
+    return interval;
+  }) as typeof setInterval;
   process.on('unhandledRejection', onRejection);
 
   async function until(check: () => boolean, what: string): Promise<void> {
@@ -843,6 +856,16 @@ export async function openPage(options: {
     },
     go(next) {
       location.hash = next;
+    },
+    goTogether(...hashes) {
+      const events: NonNullable<typeof queuedHashes> = [];
+      queuedHashes = events;
+      try {
+        for (const next of hashes) location.hash = next;
+      } finally {
+        queuedHashes = null;
+      }
+      for (const event of events) for (const listener of hashListeners) listener(event);
     },
     async windowEvent(type, event) {
       for (const one of windowListeners.filter((listener) => listener.type === type)) {
@@ -891,6 +914,9 @@ export async function openPage(options: {
         for (const timer of timers.splice(0)) {
           clearTimeout(timer);
         }
+        for (const interval of pageIntervals.splice(0)) {
+          clearInterval(interval);
+        }
       };
       stopTimers();
       // Every request the page started is waited for until it is answered or
@@ -918,6 +944,7 @@ export async function openPage(options: {
       process.off('unhandledRejection', onRejection);
       globalThis.fetch = realFetch;
       globalThis.setTimeout = realSetTimeout;
+      globalThis.setInterval = realSetInterval;
       for (const name of ['document', 'window', 'location']) {
         delete (globalThis as unknown as Record<string, unknown>)[name];
       }

@@ -27,16 +27,21 @@ function d1Probe(db: D1Database, now: number | null, forceClash: boolean, holdUn
   let reachedDecision = 0;
   let lateReads = 0;
   let changes = 0;
+  let rowsRead = 0;
+  let rowsWritten = 0;
   let writeStatements = 0;
   let refusalFaults = 0;
   const wrap = (stmt: D1PreparedStatement, sql: string, decision: boolean): D1PreparedStatement => {
     const probe = {
       bind(...values: unknown[]) { return wrap(stmt.bind(...values), sql, decision); },
-      all<T>() {
+      async all<T>() {
         queries += 1;
         if (!readOnly(sql)) writeStatements += 1;
         if (decisions > 0 && sql.includes('FROM effects_sms_items')) lateReads += 1;
-        return stmt.all<T>();
+        const result = await stmt.all<T>();
+        rowsRead += result.meta.rows_read;
+        rowsWritten += result.meta.rows_written;
+        return result;
       },
     } as D1PreparedStatement;
     backing.set(probe, { stmt, sql, decision });
@@ -84,12 +89,17 @@ function d1Probe(db: D1Database, now: number | null, forceClash: boolean, holdUn
       writeStatements += real.filter(({ sql }) => !readOnly(sql)).length;
       const results = await db.batch<T>(batch);
       changes += results.reduce((count, result) => count + result.meta.changes, 0);
+      for (const { meta } of results) {
+        rowsRead += meta.rows_read;
+        rowsWritten += meta.rows_written;
+      }
       return results;
     },
   } as D1Database;
   return { instrumented, get queries() { return queries; }, get decisions() { return decisions; },
     get reachedDecision() { return reachedDecision; }, get lateReads() { return lateReads; },
-    get changes() { return changes; }, get writeStatements() { return writeStatements; }, get refusalFaults() { return refusalFaults; } };
+    get changes() { return changes; }, get rowsRead() { return rowsRead; }, get rowsWritten() { return rowsWritten; },
+    get writeStatements() { return writeStatements; }, get refusalFaults() { return refusalFaults; } };
 }
 
 export default {
@@ -128,6 +138,8 @@ export default {
     response.headers.set('x-test-d1-decisions', String(probe.decisions));
     response.headers.set('x-test-d1-late-reads', String(probe.lateReads));
     response.headers.set('x-test-d1-changes', String(probe.changes));
+    response.headers.set('x-test-d1-rows-read', String(probe.rowsRead));
+    response.headers.set('x-test-d1-rows-written', String(probe.rowsWritten));
     response.headers.set('x-test-d1-write-statements', String(probe.writeStatements));
     response.headers.set('x-test-d1-refusal-faults', String(probe.refusalFaults));
     if (hold !== null) response.headers.set('x-test-d1-reached-decision', String(probe.reachedDecision));

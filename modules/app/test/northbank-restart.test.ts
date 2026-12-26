@@ -26,7 +26,8 @@ const publicFolder = path.join(REPOSITORY, 'modules/app/public');
 
 function launch(t: TestContext, folder: string, ...args: string[]) {
   const child = spawn(process.execPath, [launcher, ...args], {
-    cwd: REPOSITORY, env: { ...process.env, TEMP: folder, TMP: folder, TMPDIR: folder },
+    cwd: REPOSITORY,
+    env: { ...process.env, TEMP: folder, TMP: folder, TMPDIR: folder, NORTHBANK_RESTART_FIXTURE: '1' },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
   const started = Promise.withResolvers<{ phase: string; expiry: string; origin: string; password: string; revision: string }>();
@@ -326,7 +327,7 @@ async function mountedCallApproval(install: ReturnType<typeof at>, owner: Return
   });
   const press = async (label: string) => {
     const button = () => page.document.querySelectorAll('.sms-composer button')
-      .find((node) => node.textContent === label && (!('disabled' in node) || !node.disabled));
+      .find((node) => node.textContent === label && !node.hidden && (!('disabled' in node) || !node.disabled));
     await page.until(() => button() !== undefined, label);
     await button()!.fire('click');
   };
@@ -348,7 +349,8 @@ async function mountedCallApproval(install: ReturnType<typeof at>, owner: Return
     await press('Review text');
     assert.equal(page.requests.filter(({ operation }) => operation === 'text_send').length, 0);
     await press('Confirm and queue');
-    await page.until(() => page.document.querySelector('.sms-composer [role="status"]')?.textContent.includes('queued') === true,
+    await page.until(() => page.document.querySelectorAll('.sms-composer [role="status"]')
+      .some(({ textContent }) => textContent.includes('queued. The phone has not sent it yet.')),
       'the queued call reply');
     const keyed = page.requests.findLast(({ operation }) => operation === 'text_send')!.input as { id: string };
     const status = await owner.call('text_send_status', { intent: keyed.id });

@@ -14,7 +14,7 @@ import { madeUpBrief } from '../../brief/test/helpers/made-up.ts';
 import { effectsTables } from '../../effects/src/fence.ts';
 import { githubIssueProposalRefusalStep, githubIssueProposalStep } from '../../effects/src/github-issues.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
-import { hostedSmsStep } from '../../effects/src/sms.ts';
+import { hostedSmsReadIndexes, hostedSmsStep } from '../../effects/src/sms.ts';
 import { textActionStep } from '../../effects/src/text-actions.ts';
 import { openDoor } from '../../operations/src/door.ts';
 import { findOperation } from '../../operations/src/list.ts';
@@ -29,7 +29,7 @@ import { screen } from './helpers/ways.ts';
 // Exact released Host schema contract at commit 4d1453ad9bf6eddfa579b3d5c28fde9f911bea59.
 const RELEASED_COMMIT = '4d1453ad9bf6eddfa579b3d5c28fde9f911bea59';
 const RELEASED_TOTAL_STEPS = 122;
-const CANDIDATE_TOTAL_STEPS = 127;
+const CANDIDATE_TOTAL_STEPS = 128;
 const RELEASED_PART_STEP_COUNTS: readonly (readonly [string, number])[] = [
   ['store', 4],
   ['operations', 3],
@@ -192,7 +192,8 @@ test('assembled Host PART_TABLES preserves the exact 122-step released contract 
   assert.equal(manifestDigest(candidatePrefix), RELEASED_MANIFEST_SHA256);
 
   const effects = PART_TABLES.find(({ part }) => part === 'effects')!;
-  assert.equal(effects.steps.length, 32);
+  assert.equal(effects.steps.length, 33);
+  assert.deepEqual(effects.steps[32], hostedSmsReadIndexes);
   assert.deepEqual(effects.steps[31], hostedSmsStep);
   assert.deepEqual(effects.steps[26], replyRecoveryRollbackStep);
   assert.deepEqual(effects.steps[27], replyRecoveryPrivacyStep);
@@ -241,16 +242,16 @@ test('assembled Host PART_TABLES preserves the exact 122-step released contract 
   assert.ok(proposalColumns.some((col) => col.name === 'refused_version'));
 });
 
-test('the exact 906927ba 126-step store adds only effects:32 and reopens with fresh-schema parity', async (t) => {
-  const base = '906927baadf6149be3a4e9b833dc47e56edcb384';
-  const prefix = PART_TABLES.map(({ part, steps }) => ({ part, steps: part === 'effects' ? steps.slice(0, 31) : steps }));
-  assert.equal(prefix.reduce((total, { steps }) => total + steps.length, 0), 126);
+test('the exact 6b07722a 127-step store adds only the two effects:33 indexes and reopens with fresh-schema parity', async (t) => {
+  const base = '6b07722af3066e19f75bba7c0dc3bc1649e81141';
+  const prefix = PART_TABLES.map(({ part, steps }) => ({ part, steps: part === 'effects' ? steps.slice(0, 32) : steps }));
+  assert.equal(prefix.reduce((total, { steps }) => total + steps.length, 0), 127);
   // Shallow CI checkouts can run the schema test from the candidate prefix.
   // The pinned worktree can additionally prove it against the actual archive.
   const git = { cwd: REPOSITORY, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } };
   let prior = prefix;
   if (spawnSync('git', ['cat-file', '-e', `${base}^{commit}`], git).status === 0) {
-    const folder = newFolder('host-sms-126-archive');
+    const folder = newFolder('host-sms-127-archive');
     const archive = path.join(folder, 'base.tar');
     const link = path.join(folder, 'node_modules');
     execFileSync('git', ['archive', '--format=tar', `--output=${archive}`, base, 'modules', 'contracts', 'package.json'], git);
@@ -279,6 +280,16 @@ test('the exact 906927ba 126-step store adds only effects:32 and reopens with fr
     VALUES ('old-sms', '{}', '{}', 'fixture', 'fixture', 'fixture', 1, '{}')`).run();
   const oldRows = (await db.prepare('SELECT * FROM effects_sms_outbox').all()).results;
   const oldRecovery = (await db.prepare('SELECT * FROM effects_reply_recovery').all()).results;
+  await db.prepare(`INSERT INTO effects_sms_items
+    (id, session_id, origin_key, maker_id, maker_name, version, digest, payload,
+     line, phone, state, created_ms, last_ms, approved_ms, attempt, receipt)
+    VALUES
+      ('draft', 'owner', 'shared', 'you', 'Owner', 2, 'digest-draft', '{}', 'line', 'phone', 'draft', 1, 2, NULL, NULL, NULL),
+      ('proposal', NULL, 'shared', 'agent', 'Preparer', 1, 'digest-proposal', '{}', 'line', 'phone', 'proposed', 2, 2, NULL, NULL, NULL),
+      ('queue', 'owner', 'queued-origin', 'you', 'Owner', 1, 'digest-queue', '{}', 'line', 'phone', 'queued', 3, 4, 4, 'attempt1', '{}'),
+      ('conflict', 'owner', 'shared', 'you', 'Owner', 1, 'digest-conflict', NULL, 'line', 'phone', 'sent', 0, 3, 1, 'attempt2', '{"conflict":true}'),
+      ('closed', NULL, 'shared', 'agent', 'Preparer', 1, 'digest-closed', NULL, 'line', 'phone', 'denied', 0, 1, NULL, NULL, NULL)`).run();
+  const existingSms = (await db.prepare('SELECT * FROM effects_sms_items ORDER BY id').all()).results;
   const oldSchema = await readSchema(db);
   const oldLedger = await readUpgrades(db);
   const upgraded = await openStore(db as unknown as D1Database, PART_TABLES, changed);
@@ -286,20 +297,32 @@ test('the exact 906927ba 126-step store adds only effects:32 and reopens with fr
   const opened = await openStore(db as unknown as D1Database, PART_TABLES);
   assert.equal(opened.queries!(), 1);
   const ledger = await readUpgrades(db);
-  assert.deepEqual(ledger.filter(({ part, step }) => !(part === 'effects' && step === 32)), oldLedger);
-  assert.deepEqual(ledger.filter(({ part, step }) => part === 'effects' && step === 32),
-    [{ part: 'effects', step: 32, applied_at: changed.toISOString() }]);
+  assert.deepEqual(ledger.filter(({ part, step }) => !(part === 'effects' && step === 33)), oldLedger);
+  assert.deepEqual(ledger.filter(({ part, step }) => part === 'effects' && step === 33),
+    [{ part: 'effects', step: 33, applied_at: changed.toISOString() }]);
   const schema = await readSchema(db);
-  assert.deepEqual(schema.filter(({ name }) => !name.startsWith('effects_sms_items')), oldSchema);
+  assert.deepEqual(schema.filter(({ name }) => !['effects_sms_items_proposed', 'effects_sms_items_conflict'].includes(name)), oldSchema);
   assert.deepEqual((await db.prepare('SELECT * FROM effects_sms_outbox').all()).results, oldRows);
   assert.deepEqual((await db.prepare('SELECT * FROM effects_reply_recovery').all()).results, oldRecovery);
-  assert.deepEqual((await db.prepare('SELECT * FROM effects_sms_items').all()).results, []);
+  assert.deepEqual((await db.prepare('SELECT * FROM effects_sms_items ORDER BY id').all()).results, existingSms);
+  const reopened = await openStore(db as unknown as D1Database, PART_TABLES);
+  assert.equal(reopened.queries!(), 1);
+  assert.deepEqual(await readUpgrades(db), ledger);
+  for (const [query, index] of [
+    ["SELECT id FROM effects_sms_items WHERE state = 'proposed' AND created_ms > 0 ORDER BY created_ms, id LIMIT 20", 'effects_sms_items_proposed'],
+    ["SELECT 1 FROM effects_sms_items WHERE origin_key = 'shared' AND json_extract(receipt, '$.conflict') = 1", 'effects_sms_items_conflict'],
+  ]) {
+    const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${query}`).all<{ detail: string }>()).results;
+    assert.ok(plan.some((row) => String(row.detail).includes(index)), JSON.stringify(plan));
+    t.diagnostic(JSON.stringify(plan));
+  }
   assert.equal((await openStore(freshDb as unknown as D1Database, PART_TABLES).then((next) => next.queries!())), 2);
   assert.equal((await openStore(freshDb as unknown as D1Database, PART_TABLES).then((next) => next.queries!())), 1);
+  assert.equal((await readUpgrades(freshDb)).length, 128);
   assert.deepEqual(await readSchema(freshDb), schema);
 });
 
-test('upgrading the exact 122-step Host D1 store preserves all prior ledger timestamps and privacy triggers, applies brief:12, effects:29, effects:30, effects:31 and effects:32 once, and matches a fresh schema', async (t) => {
+test('upgrading the exact 122-step Host D1 store preserves all prior ledger timestamps and privacy triggers, applies brief:12, effects:29, effects:30, effects:31, effects:32 and effects:33 once, and matches a fresh schema', async (t) => {
   const released = releasedHostTables();
   const releasedAt = new Date('2026-12-20T12:00:00.000Z');
   const upgradedAt = new Date('2026-12-22T12:00:00.000Z');
@@ -322,7 +345,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
     0,
   );
 
-  // Upgrade with candidate PART_TABLES: only brief:12, effects:29, effects:30, effects:31 and effects:32 apply.
+  // Upgrade with candidate PART_TABLES: only brief:12, effects:29, effects:30, effects:31, effects:32 and effects:33 apply.
   const afterStore = await openStore(db as unknown as D1Database, PART_TABLES, upgradedAt);
   assert.equal(afterStore.queries!(), 2);
   const afterUpgrades = await readUpgrades(db);
@@ -335,6 +358,7 @@ test('upgrading the exact 122-step Host D1 store preserves all prior ledger time
     { part: 'effects', step: 30, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 31, applied_at: upgradedAt.toISOString() },
     { part: 'effects', step: 32, applied_at: upgradedAt.toISOString() },
+    { part: 'effects', step: 33, applied_at: upgradedAt.toISOString() },
   ]);
   for (const row of beforeUpgrades) {
     const surviving = afterUpgrades.find((entry) => entry.part === row.part && entry.step === row.step);
@@ -410,7 +434,7 @@ test('primary Worker default entry upgrades exact 122-step baseline and preserve
   assert.equal(beforeUpgrades.length, RELEASED_TOTAL_STEPS);
   assert.deepEqual(await readPrivacyTriggers(db), [...PRIVACY_TRIGGERS]);
 
-  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 127).
+  // First normal owner sign-in on the primary Worker triggers the additive upgrade (122 -> 128).
   const owner = screen(install);
   assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
   assert.equal((await owner.call('whoami')).result, 'you');
@@ -422,7 +446,7 @@ test('primary Worker default entry upgrades exact 122-step baseline and preserve
   }
   assert.deepEqual(
     afterUpgrades.filter((row) => row.part === 'effects' && row.step >= 28).map((row) => row.step),
-    [28, 29, 30, 31, 32],
+    [28, 29, 30, 31, 32, 33],
   );
   assert.deepEqual(await readPrivacyTriggers(db), [...PRIVACY_TRIGGERS]);
 
@@ -611,7 +635,7 @@ test('upgraded local Host runs joined proposal, persisted refusal across restart
     await seedProxy.dispose();
   }
 
-  // First boot upgrades 122 -> 127 cleanly.
+  // First boot upgrades 122 -> 128 cleanly.
   const first = await startHost();
   const owner = screen(first);
   assert.equal((await owner.call('sign_in', { password })).result, 'signed_in');
@@ -704,7 +728,7 @@ test('upgraded local Host runs joined proposal, persisted refusal across restart
   assert.equal((await owner3.call('github_issue_link_status', { matter: matters.lumber! })).url, expectedUrl);
   await stopHost();
 
-  // Final ledger verification on disk: exact 122 preserved rows + brief:12, effects:29, effects:30, effects:31 and effects:32 only.
+  // Final ledger verification on disk: exact 122 preserved rows + brief:12, effects:29, effects:30, effects:31, effects:32 and effects:33 only.
   const sqlite = new DatabaseSync(await sqliteFileIn(folder));
   try {
     const finalUpgrades = (sqlite.prepare('SELECT part, step, applied_at FROM store_upgrades ORDER BY part, step').all() as UpgradeRow[])

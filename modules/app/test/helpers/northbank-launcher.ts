@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { madeUp, newFolder, REPOSITORY, sendHere } from '../../../host/test/helpers/local-install.ts';
 import type { Database } from '../../../host/test/helpers/local-install.ts';
@@ -95,7 +96,12 @@ export async function launchNorthbank(
   const git = (args: string[]) => execFileSync('git', args, { cwd: REPOSITORY, encoding: 'utf8' }).trim();
   const revision = git(['rev-parse', 'HEAD']);
   const dirty = git(['status', '--porcelain']).length > 0;
-  const workspace = openNorthbankWorkspace(northbankFolder(), revision);
+  // The restart suite gives each fixture a private TEMP. Use a short name
+  // there to leave room for Miniflare's D1 database and journal filenames.
+  const folder = process.env.NORTHBANK_RESTART_FIXTURE === '1'
+    ? path.join(realpathSync(tmpdir()), 'nb')
+    : northbankFolder();
+  const workspace = openNorthbankWorkspace(folder, revision);
   if (workspace === null) {
     console.log('Northbank is already running or starting in this checkout. Use the URL in the original terminal.');
     return;
