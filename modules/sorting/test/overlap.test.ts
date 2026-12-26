@@ -1960,6 +1960,15 @@ const PROBES: readonly Probe[] = [
   },
   { operation: 'text_send', input: () => ({ id: 'fixture-draft', version: 1, digest: 'a'.repeat(64), confirm: true }), result: 'unavailable', changes: false },
   { operation: 'text_send_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
+  {
+    operation: 'text_send_resolve',
+    input: () => ({
+      intent: '0123456789abcdef', version: 1, digest: 'a'.repeat(64), key: 'b'.repeat(64),
+      approval_id: 'fixture-approval', approval: 'text_send',
+    }),
+    result: 'unavailable',
+    changes: false,
+  },
   { operation: 'text_send_origin', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_attempt_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_cancel', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },

@@ -228,6 +228,7 @@ test('only Effects invokes the two Gmail send calls, and send operations keep th
     ['text_send', 'effects', 'you', true],
     ['text_send_cancel', 'effects', 'you', true],
     ['text_send_status', 'effects', 'you', false],
+    ['text_send_resolve', 'effects', 'you', false],
     ['text_send_origin', 'effects', 'you', false],
     ['text_send_attempt_status', 'effects', 'you', false],
     ['text_send_preview', 'effects', 'you', false],
