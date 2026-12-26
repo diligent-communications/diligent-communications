@@ -1945,18 +1945,20 @@ const PROBES: readonly Probe[] = [
   { operation: 'attachment_revoke', input: () => ({ permission: '1111111111111111' }), result: 'unknown_permission', changes: false },
   { operation: 'matter_by_thread', input: () => ({ account: 'ffffffffffffffff', threads: 'abc123' }), result: 'found', changes: false },
   { operation: 'reply_context', input: (it) => ({ matter: it.fence, version: 2_000_000, link: '1111111111111111', source: '2222222222222222' }), result: 'changed_since', changes: false },
-  // The ordinary install has no paired simulator.
+  // Hosted SMS is off in this install.
   { operation: 'text_send_preview', input: () => ({ origin: 'conversation', line: 'fixture-line', thread: 'fixture-thread' }), result: 'unavailable', changes: false },
+  { operation: 'text_draft_get', input: () => ({ key: 'a'.repeat(64) }), result: 'unavailable', changes: false },
+  { operation: 'text_draft_discard', input: () => ({ id: 'fixture-draft', version: 1, digest: 'a'.repeat(64) }), result: 'unavailable', changes: false },
   {
-    operation: 'text_send',
+    operation: 'text_draft_save',
     input: () => ({
-      intent: '0123456789abcdef', line: 'fixture-line', phone: 'fixture-phone', sender_binding: 'fixture-binding',
-      to: '+13605550161', revision: 'fixture-revision', origin: 'conversation', thread: 'fixture-thread',
-      text: 'A made-up reply', confirm: true,
+      line: 'fixture-line', phone: 'fixture-phone', sender_binding: 'fixture-binding', to: '+13605550161',
+      revision: 'fixture-revision', origin: 'conversation', thread: 'fixture-thread', text: 'A made-up reply',
     }),
     result: 'unavailable',
     changes: false,
   },
+  { operation: 'text_send', input: () => ({ id: 'fixture-draft', version: 1, digest: 'a'.repeat(64), confirm: true }), result: 'unavailable', changes: false },
   { operation: 'text_send_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_origin', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
   { operation: 'text_send_attempt_status', input: () => ({ intent: '0123456789abcdef' }), result: 'unavailable', changes: false },
@@ -2065,20 +2067,22 @@ const PROBES: readonly Probe[] = [
     input: async ({ setup, stone }) => ({ proposal: (await run(setup.door, sorter, 'event_propose', calendarProposal(stone))).proposal }),
     result: 'dismissed', changes: false,
   },
-  // The paired phone's outbound calls need a device, so the person is answered not allowed.
-  { operation: 'text_send_pending', result: 'not_allowed', changes: false },
-  { operation: 'text_send_reserve', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_read', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_ack', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt', digest: 'a'.repeat(64) }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_claim', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_handoff', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_settle', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  { operation: 'text_send_disposition', input: () => ({ intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'not_allowed', changes: false },
-  // A proposed text needs an outbound adapter and an owner decision.
+  // Valid v2 phone calls also leave the open run alone when Hosted SMS is off.
+  { operation: 'text_send_pending', input: () => ({ protocol: 2 }), result: 'unavailable', changes: false },
+  { operation: 'text_send_read', input: () => ({ protocol: 2, intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'unavailable', changes: false },
+  {
+    operation: 'text_send_claim',
+    input: () => ({ protocol: 2, intent: 'fixtureintent', attempt: 'fixtureattempt', digest: 'a'.repeat(64), part_count: 1 }),
+    result: 'unavailable',
+    changes: false,
+  },
+  { operation: 'text_send_settle', input: () => ({ protocol: 2, intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'unavailable', changes: false },
+  { operation: 'text_send_disposition', input: () => ({ protocol: 2, intent: 'fixtureintent', attempt: 'fixtureattempt' }), result: 'unavailable', changes: false },
+  // Proposal operations also observe the Hosted SMS setting.
   { operation: 'text_action_prepare', input: () => ({ origin: 'conversation', text: 'A fixture idea.' }), result: 'unavailable', changes: false },
-  { operation: 'text_action_list', result: 'listed', changes: false },
-  { operation: 'text_action_get', input: () => ({ action: '00000000-0000-4000-8000-000000000000' }), result: 'unknown_action', changes: false },
-  { operation: 'text_action_decide', input: () => ({ action: '00000000-0000-4000-8000-000000000000', digest: 'a'.repeat(64), decision: 'approve' }), result: 'unknown_action', changes: false },
+  { operation: 'text_action_list', result: 'unavailable', changes: false },
+  { operation: 'text_action_get', input: () => ({ action: '00000000-0000-4000-8000-000000000000' }), result: 'unavailable', changes: false },
+  { operation: 'text_action_decide', input: () => ({ action: '00000000-0000-4000-8000-000000000000', digest: 'a'.repeat(64), version: 1, decision: 'approve' }), result: 'unavailable', changes: false },
 ];
 
 const CALENDAR_ACCOUNT = '0123456789abcdef';

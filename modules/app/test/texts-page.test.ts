@@ -9,6 +9,7 @@ import { after, before, test } from 'node:test';
 import type { Link } from '../../../contracts/link.ts';
 import type { Matter } from '../../../contracts/matter.ts';
 import { newMatterId, newMatterWrites } from '../../brief/src/brief.ts';
+import { cookieOf, hostedSms } from '../../host/test/helpers/assembly-sms.ts';
 import { madeUp, startInstall } from '../../host/test/helpers/local-install.ts';
 import type { Install } from '../../host/test/helpers/local-install.ts';
 import { post, screen } from '../../host/test/helpers/ways.ts';
@@ -81,6 +82,58 @@ before(async () => {
 
 after(async () => {
   await install?.close();
+});
+
+test('same-tab sign-in after idle expiry restores Reply by text without another focus event', async (t) => {
+  const f = await hostedSms(t);
+  await f.seed('fictional-conversation');
+  const [{ id }] = (await f.db.prepare('SELECT id FROM sources_messages WHERE account = ? AND thread = ?')
+    .bind(f.line, 'fictional-conversation').all<{ id: string }>()).results;
+  const hash = `#/texts/${f.line}/${id}`;
+  const page = await openPage({
+    html, script, hash, origin: f.install.origin,
+    headers: () => ({ origin: f.install.origin, 'sec-fetch-site': 'same-origin', cookie: cookieOf(f.owner) }),
+    cookies: (headers) => {
+      for (const header of headers) {
+        const [pair] = header.split(';');
+        const [name, value] = pair!.split('=');
+        f.owner.cookies.set(name!, value!);
+      }
+    },
+    media: (query) => query === '(min-width: 1000px)',
+  });
+  try {
+    const button = () => page.document.querySelector('.sms-reply button');
+    const editor = () => page.document.querySelector('.sms-composer textarea');
+    await page.until(() => button() !== null, 'the original Reply by text control');
+    const oldButton = button()!;
+    await oldButton.fire('click');
+    await page.until(() => editor() !== null, 'the original editor');
+    editor()!.value = 'Synthetic unsaved words.';
+    await editor()!.fire('input');
+    await f.db.prepare("UPDATE access_sessions SET used_at = '2000-01-01T00:00:00.000Z'").run();
+    const priorCookie = cookieOf(f.owner);
+    await page.windowEvent('focus', {});
+    const form = q(page, '[data-step="signin"] form[data-operation="sign_in"]');
+    await page.until(() => form.closest('[hidden]') === null, 'sign-in after idle expiry');
+    assert.equal(editor(), null);
+    form.querySelector('input[name="password"]')!.value = f.password;
+    await form.fire('submit');
+    await page.until(() => cookieOf(f.owner) !== priorCookie && !q(page, '[data-view="brief"]').hidden, 'fresh sign-in in the same tab');
+    page.go(hash);
+    await page.until(() => button() !== null && button() !== oldButton, 'the new Reply by text control');
+    const previews = () => page.requests.filter(({ operation }) => operation === 'text_send_preview').length;
+    const before = previews();
+    await oldButton.fire('click');
+    assert.equal(previews(), before);
+    await button()!.fire('click');
+    assert.equal(previews(), before + 1, 'the new control starts a preview without another focus event');
+    await page.until(() => editor() !== null, 'the new editor');
+    assert.equal(editor()!.value, '');
+    assert.deepEqual(page.failures, []);
+  } finally {
+    await page.close();
+  }
 });
 
 test('empty Texts screen links to Capture in Settings and states one-year retention', async () => {

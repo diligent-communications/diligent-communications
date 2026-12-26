@@ -94,8 +94,7 @@ class MainActivity : ComponentActivity() {
                     onRequestNotifications = { requestOrOpenNotificationSettings() },
                     onOpenBatterySettings = { openAppBatterySettings() },
                     texts = TextsView(state = textsState, canRead = canReadSms, running = textsRunning,
-                        canSend = canSendSms, canSendFiles = app.outbound.canSendFiles(),
-                        fileSupportReason = app.outbound.fileSupportReason(), outbound = outboundState),
+                        canSend = canSendSms, outbound = outboundState),
                     onTextsTurnOn = { turnOnTexts() },
                     onTextsTurnOff = {
                         app.textWatch.stopWatching()

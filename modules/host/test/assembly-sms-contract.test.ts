@@ -1,542 +1,439 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acknowledgeSmsJob, SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
-import { TEXT_ACTION_LIMIT } from '../../effects/src/text-actions.ts';
-import { madeUp, startInstall } from './helpers/local-install.ts';
-import { opensAsPdf, testPdf } from './helpers/pdf.ts';
-import { post, screen } from './helpers/ways.ts';
+import { SMS_PICKUP_WINDOW_MS } from '../../../contracts/sms-send.ts';
+import { SMS_NOW_MS } from '../../effects/src/sms.ts';
+import { REFUSAL_ACTIVITY_PER_DAY } from '../../operations/src/door.ts';
+import { assemblyEntry, cookieOf, hostedSms } from './helpers/assembly-sms.ts';
+import { agentConnection, commandLine, post } from './helpers/ways.ts';
 
-const assemblyEntry = 'modules/host/test/helpers/assembly-sms-entry.ts';
-const recipient = '+13605550131';
-
-type FixturePdf = ReturnType<typeof testPdf>;
-
-function pdfOfSize(name: string, size: number, fill = 'a'): FixturePdf {
-  for (let count = Math.max(1, size - 1_000); count <= size; count++) {
-    const pdf = testPdf(name, [fill.repeat(count)]);
-    if (pdf.size === size) return pdf;
-    if (pdf.size > size) break;
+test('the default-off assembly uses whoami as the sole owner proof bootstrap and rejects the retired protocol', async (t) => {
+  const f = await hostedSms(t, false);
+  const source = await f.seed('off-thread');
+  const cookie = cookieOf(f.owner);
+  for (const proof of [undefined, 'read', 'bogus']) {
+    const response = await post(f.install, 'text_send_preview', source, { cookie,
+      ...(proof === undefined ? {} : { 'x-diligent-view-session': proof }) });
+    assert.ok(['not_allowed', 'session_changed'].includes(response.answer.result));
+    assert.equal(response.response.headers.get('x-diligent-view-session'), null);
   }
-  throw new Error(`No valid PDF of ${size} bytes for ${name}.`);
-}
-
-function attachmentsJson(files: FixturePdf[]): string {
-  return JSON.stringify(files.map(({ name, digest, data, size }) => ({
-    name, mime: 'application/pdf', size, digest, data,
-  })));
-}
-
-async function startContractHost() {
-  const install = await startInstall({ testEntry: assemblyEntry });
-  const owner = screen(install);
-  const password = madeUp('password');
-  assert.equal((await owner.call('password_set', { code: install.setupCode, password })).result, 'set');
-  const db = await install.database();
-  await db.prepare('CREATE TABLE assembly_sms_clock (epoch TEXT NOT NULL, elapsed INTEGER NOT NULL) STRICT').run();
-  await db.prepare("INSERT INTO assembly_sms_clock VALUES ('contractepoch', 0)").run();
-  const started = await owner.call('capture_pair_start', { name: 'Contract phone', kind: 'phone' });
-  assert.equal(started.result, 'pair_this');
-  const { answer: paired } = await post(install, 'capture_pair_finish', { code: started.code });
-  assert.equal(paired.result, 'paired');
-  const line = String(paired.line);
-  const phone = screen(install, String(paired.token));
-  const happened_at = new Date(Date.now() - 1_000).toISOString();
-  assert.equal((await phone.call('text_add', {
-    line, provider_id: 'contract-source-01', thread: 'contract-thread', via: 'sms', direction: 'in',
-    happened_at, with: recipient, sender: recipient, words: 'Please send the invented near-limit plans.', attachments: 0,
-  })).result, 'added');
-  const preview = await owner.call('text_send_preview', { origin: 'conversation', thread: 'contract-thread', line });
-  assert.equal(preview.result, 'eligible');
-  const choice = (preview.choices as { to: string; line: string; phone: string; sender_binding: string; revision: string }[])[0]!;
-  const mount = { origin: preview.origin, key: preview.key, sourceLine: preview.sourceLine };
-  const cookie = Array.from(owner.cookies, ([name, value]) => `${name}=${value}`).join('; ');
-  const view = (await post(install, 'text_send_status', { intent: 'contractbase1' }, {
-    cookie, 'x-diligent-view-session': 'read',
-  })).response.headers.get('x-diligent-view-session');
-  assert.ok(view);
-  const inspect = async (approval: object, purpose: string, observed?: object) =>
-    (await post(install, 'local_sms_inspect', { proof: JSON.stringify({ approval, purpose, observed, mount }) },
-      { cookie, 'x-diligent-view-session': view })).answer;
-  return { install, owner, db, phone, line, choice, mount, cookie, view, inspect };
-}
-
-test('ordinary inspect and replacement carry near-limit PDFs within the request size contract', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { owner, phone, line, choice, cookie, view, inspect } = f;
-  const near = [pdfOfSize('north-nearly-max.pdf', 16_384, 'n'), pdfOfSize('south-nearly-max.pdf', 16_384, 's')];
-  const attachments = attachmentsJson(near);
-  assert.ok(attachments.length <= 44_800);
-
-  const base = {
-    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
-    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
-  };
-  const earlier = {
-    ...base, request_id: 'contract-base-1', intent: 'contractbase1', text: 'First fictional plan.', confirm: true,
-  };
-  assert.equal((await owner.call('text_send', earlier)).result, 'accepted');
-  await f.db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
-  const expired = await owner.call('text_send_status', { intent: earlier.intent });
-  assert.equal((expired.status as { state: string }).state, 'expired');
-  const earlierInspect = await inspect(earlier, 'status', expired);
-  assert.equal(earlierInspect.result, 'verified', JSON.stringify(earlierInspect));
-  const source = earlierInspect.source;
-  assert.ok(source);
-
-  const replacement = {
-    ...base, request_id: 'contract-limit-2', intent: 'contractlimit2', replaces: earlier.intent,
-    text: 'The near-limit plans are attached.', confirm: true, attachments,
-  };
-  const evidence = {
-    session: view, scope: f.mount, approval: earlier, input: replacement, observed: expired,
-    source, choice, draft: { version: 'contract-draft-1', text: replacement.text },
-  };
-  const replaced = await post(f.install, 'local_sms_replace', {
-    request_id: replacement.request_id, proof: JSON.stringify(evidence),
-  }, { cookie, 'x-diligent-view-session': view });
-  assert.equal(replaced.answer.result, 'accepted', JSON.stringify(replaced.answer));
-
-  const observed = await owner.call('text_send_status', { intent: replacement.intent });
-  assert.equal((observed.status as { state: string }).state, 'queued');
-  const inspected = await inspect(replacement, 'status', observed);
-  assert.equal(inspected.result, 'verified', JSON.stringify(inspected));
-
-  const pending = await phone.call('text_send_pending', {});
-  const job = (pending.jobs as { intent: string; attempt: string; accepted_at: string }[])
-    .find((one) => one.intent === replacement.intent);
-  assert.ok(job);
-  const reserveAnswer = await phone.call('text_send_reserve', {
-    intent: job.intent, attempt: job.attempt, request_id: 'contract-reserve-limit-1',
-  });
-  assert.equal(reserveAnswer.result, 'reserved', JSON.stringify(reserveAnswer));
-  const read = await phone.call('text_send_read', { intent: job.intent, attempt: job.attempt });
-  assert.equal(read.result, 'read', JSON.stringify(read));
-  const reserved = read.job as { expires_at: string; parts: ({ name: string; size: number; digest: string } | string)[] };
-  assert.equal(Date.parse(reserved.expires_at) - Date.parse(job.accepted_at), SMS_PICKUP_WINDOW_MS);
-  const files = reserved.parts.filter((part): part is { name: string; size: number; digest: string } => typeof part !== 'string');
-  assert.deepEqual(files.map(({ name, size, digest }) => [name, size, digest]),
-    near.map(({ name, size, digest }) => [name, size, digest]));
+  const who = await post(f.install, 'whoami', {}, { cookie });
+  assert.ok(who.response.headers.has('x-diligent-view-session'));
+  assert.equal(who.response.headers.get('x-diligent-hosted-sms'), null);
+  assert.equal((await f.owner.call('text_send_preview', source)).result, 'unavailable');
+  assert.equal((await f.phone.call('text_send_pending', { protocol: 1 })).result, 'unavailable');
+  const cli = commandLine(f.install);
+  assert.equal((await cli.call('sign_in', { password: f.password })).result, 'signed_in');
+  assert.equal((await cli.call('text_send_preview', source)).result, 'unavailable');
+  assert.equal((await cli.call('sign_out')).result, 'signed_out');
+  assert.equal((await cli.call('whoami')).result, 'not_signed_in');
 });
 
-test('an adopted or reserved but unclaimed job crosses expiry, retires, and cannot hand off', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { owner, db, phone, line, choice } = f;
-  const base = {
-    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
-    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
-  };
-  const approve = async (id: string) => {
-    const input = { ...base, request_id: `request-${id}`, intent: id, text: `Fictional text ${id}.`, confirm: true };
-    assert.equal((await owner.call('text_send', input)).result, 'accepted');
-    return input;
-  };
-
-  // Adopted (acknowledged) but never claimed.
-  const adopted = await approve('contractadopted1');
-  const pending1 = await phone.call('text_send_pending', {});
-  const job1 = (pending1.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === adopted.intent)!;
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job1.intent, attempt: job1.attempt, request_id: 'contract-adopted-reserve',
-  })).result, 'reserved');
-  const read1 = await phone.call('text_send_read', { intent: job1.intent, attempt: job1.attempt });
-  assert.equal(read1.result, 'read');
-  const ack1 = await acknowledgeSmsJob(read1.job);
-  assert.ok(ack1);
-  assert.equal((await phone.call('text_send_ack', {
-    intent: job1.intent, attempt: job1.attempt, digest: ack1.digest, request_id: 'contract-adopted-ack',
-  })).result, 'adopted');
-  await db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
-  const sending = await owner.call('text_send_status', { intent: adopted.intent });
-  assert.equal((sending.status as { state: string }).state, 'sending');
-  assert.equal((sending.approval_closure as { reason: string }).reason, 'elapsed');
-  assert.equal((await phone.call('text_send_disposition', {
-    intent: job1.intent, attempt: job1.attempt,
-  })).result, 'retired');
-  const closed1 = await owner.call('text_send_status', { intent: adopted.intent });
-  assert.equal((closed1.status as { state: string }).state, 'not_sent');
-  assert.equal((closed1.status as { receipt: { parts: string } }).receipt.parts, 'not_submitted');
-  assert.equal((await phone.call('text_send_handoff', {
-    intent: job1.intent, attempt: job1.attempt, request_id: 'contract-adopted-handoff',
-  })).result, 'refused');
-
-  // Reserved (not acknowledged) and expired.
-  const reserved = await approve('contractreserved2');
-  const pending2 = await phone.call('text_send_pending', {});
-  const job2 = (pending2.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === reserved.intent)!;
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job2.intent, attempt: job2.attempt, request_id: 'contract-reserved-reserve',
-  })).result, 'reserved');
-  await db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(2 * SMS_PICKUP_WINDOW_MS).run();
-  assert.equal((await phone.call('text_send_disposition', {
-    intent: job2.intent, attempt: job2.attempt,
-  })).result, 'retired');
-  const closed2 = await owner.call('text_send_status', { intent: reserved.intent });
-  assert.equal((closed2.status as { state: string }).state, 'expired');
-  assert.equal((await phone.call('text_send_handoff', {
-    intent: job2.intent, attempt: job2.attempt, request_id: 'contract-reserved-handoff',
-  })).result, 'refused');
-
-  // A broken timing epoch also closes an adopted but unclaimed attempt rather than leaving it stuck.
-  await db.prepare("UPDATE assembly_sms_clock SET epoch = 'timingepoch', elapsed = 0").run();
-  const timing = await approve('contracttiming3');
-  const pending3 = await phone.call('text_send_pending', {});
-  const job3 = (pending3.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === timing.intent)!;
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job3.intent, attempt: job3.attempt, request_id: 'contract-timing-reserve',
-  })).result, 'reserved');
-  const read3 = await phone.call('text_send_read', { intent: job3.intent, attempt: job3.attempt });
-  assert.equal(read3.result, 'read');
-  const ack3 = await acknowledgeSmsJob(read3.job);
-  assert.ok(ack3);
-  assert.equal((await phone.call('text_send_ack', {
-    intent: job3.intent, attempt: job3.attempt, digest: ack3.digest, request_id: 'contract-timing-ack',
-  })).result, 'adopted');
-  await db.prepare("UPDATE assembly_sms_clock SET epoch = 'brokentiming', elapsed = 0").run();
-  assert.equal((await phone.call('text_send_disposition', {
-    intent: job3.intent, attempt: job3.attempt,
-  })).result, 'retired');
-  const closedTiming = await owner.call('text_send_status', { intent: timing.intent });
-  assert.equal((closedTiming.status as { state: string }).state, 'not_sent');
-  assert.deepEqual(((await phone.call('text_send_pending', {})).jobs as unknown[]).length, 0);
+test('the D1 claim statement closes expired and backward-clock rows, and cancels before a claim', async (t) => {
+  const f = await hostedSms(t);
+  for (const scenario of ['expired', 'backward', 'cancelled'] as const) {
+    const pair = await f.queue(await f.seed(`window-${scenario}`));
+    const claim = await f.claimInput(pair);
+    if (scenario === 'expired') {
+      await f.db.prepare(`UPDATE effects_sms_items SET approved_ms = (${SMS_NOW_MS}) - ?, last_ms = (${SMS_NOW_MS}) - ? WHERE id = ?`)
+        .bind(SMS_PICKUP_WINDOW_MS, SMS_PICKUP_WINDOW_MS, pair.intent).run();
+    } else if (scenario === 'backward') {
+      await f.db.prepare(`UPDATE effects_sms_items SET last_ms = (${SMS_NOW_MS}) + 60000 WHERE id = ?`).bind(pair.intent).run();
+    } else {
+      assert.equal((await f.owner.call('text_send_cancel', { intent: pair.intent })).result, 'cancelled');
+    }
+    assert.equal((await f.phone.call('text_send_claim', claim)).result, scenario === 'cancelled' ? 'cancelled' : 'expired');
+    const row = (await f.db.prepare('SELECT state, payload, claimed_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results[0];
+    assert.deepEqual(row, { state: scenario === 'cancelled' ? 'cancelled' : 'expired', payload: null, claimed_ms: null });
+  }
+  const source = await f.seed('pdf-refusal');
+  assert.equal((await f.owner.call('text_draft_save', { ...source, attachments: '[]' })).result, 'invalid_input');
+  assert.equal((await f.phone.call('text_send_pending', { protocol: 1 })).result, 'invalid_input');
 });
 
-test('text_action_prepare needs one exact choice, checks content, and caps active proposals only', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { install, owner, db, phone, line } = f;
+test('Wrangler rolls back the guard and request-key batches, and distinguishes unrelated errors', async (t) => {
+  const f = await hostedSms(t);
+  const at = '2026-12-25T00:00:00.001Z';
+  await f.db.prepare('CREATE TABLE sms_batch_probe (id TEXT PRIMARY KEY, plausible INTEGER NOT NULL CHECK (plausible > 0)) STRICT').run();
+  const request = (id: string) => ({ sql: 'INSERT INTO operations_requests VALUES (?, ?, ?, ?)', values: [id, 'sample', '{}', at] });
+  const competing = request('sms-probe-existing');
+  await f.db.prepare(competing.sql).bind(...competing.values).run();
+  for (const [failed, reason, retryable] of [
+    [{ sql: 'INSERT INTO store_guard (held) SELECT 0 WHERE NOT EXISTS (SELECT 1 WHERE 0)', values: [] }, 'SQLITE_CONSTRAINT_CHECK', true],
+    [competing, 'SQLITE_CONSTRAINT_PRIMARYKEY', true],
+    [{ sql: "INSERT INTO sms_batch_probe VALUES ('unrelated', 0)", values: [] }, 'SQLITE_CONSTRAINT_CHECK', false],
+    [{ sql: "INSERT INTO sms_batch_probe VALUES ('missing', NULL)", values: [] }, 'SQLITE_CONSTRAINT_NOTNULL', false],
+  ] as const) {
+    const body = JSON.stringify([
+      { sql: "INSERT INTO sms_batch_probe VALUES ('sentinel', 1)", values: [] },
+      { sql: "INSERT INTO activity (at, who, operation, result) VALUES (?, 'you', 'sms-probe', 'test')", values: [at] },
+      request('sms-probe-uncommitted'),
+      failed,
+      { sql: "INSERT INTO sms_batch_probe VALUES ('trailing', 1)", values: [] },
+    ]);
+    const actual = await f.install.fetch('/__test/sms-batch', { method: 'POST', body });
+    assert.equal(actual.status, 409);
+    const failure = await actual.json() as { name: string; message: string; cause: string; code: string };
+    assert.equal(failure.name, 'Error');
+    assert.equal(failure.message, 'D1_ERROR: ' + failure.cause);
+    assert.equal(failure.code, reason);
+    t.diagnostic(JSON.stringify(failure));
+    const classification = await f.install.fetch('/__test/sms-batch',
+      { method: 'POST', body, headers: { 'x-test-store-landing': '1' } });
+    assert.equal(classification.status, retryable ? 200 : 409);
+    if (retryable) assert.deepEqual(await classification.json(), { landing: 'clash' });
+    assert.deepEqual((await f.db.prepare('SELECT id FROM sms_batch_probe').all()).results, []);
+    assert.deepEqual((await f.db.prepare("SELECT operation FROM activity WHERE operation = 'sms-probe'").all()).results, []);
+    assert.deepEqual((await f.db.prepare("SELECT request_id FROM operations_requests WHERE request_id LIKE 'sms-probe-%'").all()).results,
+      [{ request_id: competing.values[0] }]);
+  }
+});
 
-  // Two paired lines make an omitted line ambiguous, so it is not silently chosen.
-  const secondStart = await owner.call('capture_pair_start', { name: 'Second contract phone', kind: 'phone' });
-  const { answer: secondPaired } = await post(install, 'capture_pair_finish', { code: secondStart.code });
-  assert.equal(secondPaired.result, 'paired');
-  const addedCall = await phone.call('call_add', {
-    line, provider_id: 'contract-call-01', happened_at: new Date(Date.now() - 1_000).toISOString(),
-    direction: 'in', via: 'missed', number: recipient,
-  });
-  assert.equal(addedCall.result, 'added', JSON.stringify(addedCall));
-  const ambiguous = await owner.call('text_action_prepare', {
-    origin: 'call', call: String(addedCall.message), to: recipient, text: 'Which line?',
-  });
-  assert.equal(ambiguous.result, 'group', JSON.stringify(ambiguous));
+test('the deciding write distinguishes D−1, D, and D+1 and never retries a terminal decision', async (t) => {
+  const f = await hostedSms(t);
+  const cutoffMs = new Date().setMilliseconds(0) + 300_000;
+  for (const offset of [-1, 0, 1]) {
+    const pair = await f.queue(await f.seed(`exact-cutoff-${offset}`));
+    const approved = cutoffMs - SMS_PICKUP_WINDOW_MS + (offset === -1 ? 1 : (offset === 1 ? 999 : 0));
+    await f.db.prepare('UPDATE effects_sms_items SET approved_ms = ?, last_ms = ? WHERE id = ?').bind(approved, approved, pair.intent).run();
+    const claim = await f.claimInput(pair);
+    const view = await f.owner.call('text_send_status', { intent: pair.intent });
+    assert.equal(view.accepted_at, new Date(approved).toISOString());
+    assert.equal(view.expires_at, new Date(approved + SMS_PICKUP_WINDOW_MS).toISOString());
+    const deadline = approved + SMS_PICKUP_WINDOW_MS;
+    const headers = { authorization: `Bearer ${f.token}`, 'x-test-sms-d1-time': String(deadline + offset),
+      ...(offset === -1 ? { 'x-test-sms-guard-clash': '1' } : {}) };
+    const measured = await post(f.install, 'text_send_claim', { ...claim, request_id: `cutoff-${offset}` }, headers);
+    assert.equal(measured.answer.result, offset === -1 ? 'claimed' : 'expired');
+    assert.equal(Number(measured.response.headers.get('x-test-d1-decisions')), offset === -1 ? 2 : 1);
+    const queries = Number(measured.response.headers.get('x-test-d1-queries'));
+    assert.ok(queries > 0 && queries <= 50, `claim cost ${queries}`);
+    t.diagnostic(`D${offset < 0 ? '' : '+'}${offset}: ${measured.answer.result}, ${queries} D1 calls`);
+    const row = (await f.db.prepare('SELECT claimed_ms, state, payload FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results[0];
+    assert.deepEqual(row, { claimed_ms: offset === -1 ? deadline - 1 : null,
+      state: offset === -1 ? 'claimed' : 'expired', payload: null });
+    if (offset >= 0) {
+      const reversal = await post(f.install, 'text_send_claim', { ...claim, request_id: `reverse-${offset}` },
+        { ...headers, 'x-test-sms-d1-time': String(deadline - 1) });
+      assert.equal(reversal.answer.result, 'expired');
+      assert.equal(reversal.response.headers.get('x-test-d1-decisions'), '1');
+    }
+  }
+});
 
-  // A second verified recipient (captured + saved number) also refuses until chosen.
-  const at = new Date().toISOString();
-  await db.prepare(`INSERT INTO brief_matters (id, version, kind, lane, title, next_action, owed_by, summary, latest_update, timing, state, main_action, notes, set_by_you, made_at)
-    VALUES ('contractmatter1', 1, 'reply', 'Fixture', 'Reply to the contract call', '', '', '', '', '', 'open', 'reply', '', '[]', ?)`).bind(at).run();
-  await db.prepare("INSERT INTO people (id, name, confirmed, made_at) VALUES ('contractperson1', 'Alex Example', 'yes', ?)").bind(at).run();
-  await db.prepare(`INSERT INTO links (id, kind, matter, message, person, state, made_by, made_at, quote)
-    VALUES ('contractcalllink1', 'message', 'contractmatter1', ?, NULL, 'active', 'you', ?, '')`).bind(String(addedCall.message), at).run();
-  await db.prepare(`INSERT INTO links (id, kind, matter, message, person, state, made_by, made_at, quote)
-    VALUES ('contractpersonlink1', 'person', 'contractmatter1', NULL, 'contractperson1', 'active', 'you', ?, NULL)`).bind(at).run();
-  const savedNumber = '+13605550132';
-  assert.equal((await owner.call('person_reach_add', { person: 'contractperson1', value: savedNumber })).result, 'added');
-  const ambiguousRecipient = await owner.call('text_action_prepare', {
-    origin: 'call', call: String(addedCall.message), matter: 'contractmatter1', line, text: 'Which recipient?',
-  });
-  assert.equal(ambiguousRecipient.result, 'group', JSON.stringify(ambiguousRecipient));
+test('a prechecked claim held until after cutoff expires and stays closed after restart and clock reversal', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('delayed-decision'));
+  const deadline = Date.now() + 10_000;
+  const approved = deadline - SMS_PICKUP_WINDOW_MS;
+  await f.db.prepare('UPDATE effects_sms_items SET approved_ms = ?, last_ms = ? WHERE id = ?').bind(approved, approved, pair.intent).run();
+  const exact = await f.claimInput(pair);
+  const authorization = `Bearer ${f.token}`;
+  const measured = await post(f.install, 'text_send_claim', { ...exact, request_id: 'delayed-decision' },
+    { authorization, 'x-test-sms-hold-until': String(deadline + 100) });
+  const prechecked = Number(measured.response.headers.get('x-test-d1-reached-decision'));
+  assert.ok(prechecked > 0 && prechecked < deadline, 'the production claim reached its D1 batch before cutoff');
+  assert.equal(measured.answer.result, 'expired');
+  assert.equal(measured.response.headers.get('x-test-d1-decisions'), '1');
+  await f.install.changeWorker(assemblyEntry);
+  const reversed = await post(f.install, 'text_send_claim', { ...exact, request_id: 'after-restart' },
+    { authorization, 'x-test-sms-d1-time': String(deadline - 1) });
+  assert.equal(reversed.answer.result, 'expired');
+  assert.equal(reversed.response.headers.get('x-test-d1-decisions'), '1');
+  const reopened = await f.install.database();
+  const row = (await reopened.prepare('SELECT state, payload, claimed_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results[0];
+  assert.deepEqual(row, { state: 'expired', payload: null, claimed_ms: null });
+  t.diagnostic(`Claim reached D1 ${deadline - prechecked} ms before cutoff and expired in one decision after cutoff`);
+});
 
-  // The declared digest must be the bytes, and words alone may not be blank.
-  const pdf = pdfOfSize('proposal.pdf', 1_024);
-  const wrongDigest = JSON.stringify([{
-    name: pdf.name, mime: 'application/pdf', size: pdf.size, digest: '0'.repeat(64), data: pdf.data,
-  }]);
-  assert.equal((await owner.call('text_action_prepare', {
-    origin: 'conversation', line, thread: 'contract-thread', text: 'Text.', attachments: wrongDigest,
-  })).result, 'attachments_refused');
-  assert.equal((await owner.call('text_action_prepare', {
-    origin: 'conversation', line, thread: 'contract-thread', text: '   ',
-  })).result, 'missing');
+test('a stale owner approval preserves work approved against the new pairing', async (t) => {
+  const f = await hostedSms(t);
+  const b = await f.second();
+  const source = await f.seed('same-origin-repair');
+  const old = await f.draft(source);
+  // Use a synthetic blocker on the old choice so A has no guards from source
+  // recheck. The pairing observation is still made before its deciding batch.
+  const device = (await f.db.prepare("SELECT id FROM access_devices WHERE kind = 'phone'").all<{ id: string }>()).results[0]!.id;
+  await f.db.prepare('UPDATE sources_lines SET label = ? WHERE id = ?').bind('Relabelled sample line', f.line).run();
+  const cookie = cookieOf(f.owner);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  const pause = (step: string) => f.install.fetch(`/__test/approval-pause?step=${step}`);
+  await pause('arm');
+  const pending = post(f.install, 'text_send', { ...old, confirm: true, request_id: 'old-owner-approval' },
+    { cookie, 'x-diligent-view-session': view, 'x-test-pause-approval': '1' });
+  let queued: Awaited<ReturnType<typeof f.queue>>;
+  try {
+    assert.equal((await pause('reached')).status, 204);
+    const { code } = await b.call('capture_pair_start', { device });
+    assert.equal((await post(f.install, 'capture_pair_finish', { code })).answer.result, 'paired');
+    queued = await f.queue(source, b);
+  } finally {
+    await pause('release');
+  }
+  assert.equal((await pending).answer.result, 'changed_since');
+  const row = (await f.db.prepare('SELECT state, payload IS NOT NULL AS has_words FROM effects_sms_items WHERE id = ?')
+    .bind(queued.intent).all()).results[0];
+  assert.deepEqual(row, { state: 'queued', has_words: 1 });
+});
 
-  // Fill the active cap.
-  const made: { action: string; digest: string }[] = [];
-  for (let index = 0; index < TEXT_ACTION_LIMIT; index++) {
-    const prepared = await owner.call('text_action_prepare', {
-      origin: 'conversation', line, thread: 'contract-thread', text: `Fictional proposal ${index}.`,
+test('proposal and device reads close and scrub at their observed cutoff', async (t) => {
+  const f = await hostedSms(t);
+  const api = await f.owner.call('agent_create', { name: 'Fictional preparer', level: 'prepare' });
+  const agent = await agentConnection(f.install, String(api.token));
+  t.after(() => agent.close());
+  const source = await f.seed('cutoff-proposal');
+  const deadline = Date.now() + 300_000;
+  const previous = deadline - SMS_PICKUP_WINDOW_MS;
+  const cookie = cookieOf(f.owner);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  const atCutoff = { 'x-test-read-cutoff': String(deadline) };
+  for (const operation of ['text_action_get', 'text_action_list']) {
+    await t.test(operation, async () => {
+      const proposal = await agent.call('text_action_prepare', { ...source, text: 'Synthetic proposal words.' });
+      assert.equal(proposal.result, 'prepared');
+      await f.db.prepare('UPDATE effects_sms_items SET created_ms = ?, last_ms = ? WHERE id = ?')
+        .bind(previous, previous, String(proposal.action)).run();
+      const { answer } = await post(f.install, operation, operation.endsWith('_get') ? { action: proposal.action } : {},
+        { cookie, 'x-diligent-view-session': view, ...atCutoff });
+      if (operation.endsWith('_get')) assert.equal(answer.result, 'unknown_action');
+      else assert.deepEqual(answer.actions, []);
+      assert.deepEqual((await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?')
+        .bind(String(proposal.action)).all()).results[0], { state: 'expired', payload: null });
     });
-    assert.equal(prepared.result, 'prepared', JSON.stringify(prepared));
-    made.push({ action: String(prepared.action), digest: String(prepared.digest) });
   }
-  assert.equal((await owner.call('text_action_prepare', {
-    origin: 'conversation', line, thread: 'contract-thread', text: 'One too many.',
-  })).result, 'too_many');
-
-  // Deciding two frees active capacity while keeping their history. Expiring one
-  // of those decided proposals does not delete its record or count it as active.
-  assert.equal((await owner.call('text_action_decide', {
-    action: made[0]!.action, digest: made[0]!.digest, decision: 'deny',
-  })).result, 'denied');
-  assert.equal((await owner.call('text_action_decide', {
-    action: made[1]!.action, digest: made[1]!.digest, decision: 'deny',
-  })).result, 'denied');
-  await db.prepare("UPDATE effects_text_actions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?")
-    .bind(made[0]!.action).run();
-  const fresh = await owner.call('text_action_prepare', {
-    origin: 'conversation', line, thread: 'contract-thread', text: 'Fresh proposal after decisions.',
-  });
-  assert.equal(fresh.result, 'prepared', JSON.stringify(fresh));
-  assert.deepEqual((await db.prepare('SELECT decision FROM effects_text_actions WHERE id IN (?, ?) ORDER BY id')
-    .bind(made[0]!.action, made[1]!.action).all()).results,
-  [made[0]!.action, made[1]!.action].sort().map(() => ({ decision: 'denied' })));
-
-  // The owner reviews the exact words and file identities that the decision accepts.
-  const reviewed = await owner.call('text_action_prepare', {
-    origin: 'conversation', line, thread: 'contract-thread', text: 'The reviewed plan is attached.',
-    attachments: JSON.stringify([{
-      name: pdf.name, mime: 'application/pdf', size: pdf.size, digest: pdf.digest, data: pdf.data,
-    }]),
-  });
-  assert.equal(reviewed.result, 'prepared', JSON.stringify(reviewed));
-  const shown = await owner.call('text_action_get', { action: String(reviewed.action) });
-  assert.equal(shown.result, 'action');
-  assert.equal(shown.text, 'The reviewed plan is attached.');
-  assert.deepEqual(shown.attachments, [{ name: pdf.name, mime: 'application/pdf', size: pdf.size, digest: pdf.digest }]);
-  const decided = await owner.call('text_action_decide', {
-    action: String(reviewed.action), digest: String(reviewed.digest), decision: 'approve',
-  });
-  assert.equal(decided.result, 'accepted', JSON.stringify(decided));
-  const approvedIntent = (decided.status as { intent: string }).intent;
-  const pending = await phone.call('text_send_pending', {});
-  const job = (pending.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === approvedIntent);
-  assert.ok(job);
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job.intent, attempt: job.attempt, request_id: 'proposal-reserve-1',
-  })).result, 'reserved');
-  const read = await phone.call('text_send_read', { intent: job.intent, attempt: job.attempt });
-  assert.equal(read.result, 'read', JSON.stringify(read));
-  const parts = (read.job as { parts: (string | { name: string; size: number; digest: string })[] }).parts;
-  assert.equal(parts[0], 'The reviewed plan is attached.');
-  assert.deepEqual(parts.slice(1), [{ name: pdf.name, mime: 'application/pdf', size: pdf.size, digest: pdf.digest, data: pdf.data }]);
-});
-
-test('a kept handoff replay is refused and cannot authorize another handoff', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { owner, db, phone, line, choice } = f;
-  const approval = {
-    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
-    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
-    request_id: 'kept-approval-1', intent: 'keptintent1', text: 'Kept handoff text.', confirm: true,
-  };
-  assert.equal((await owner.call('text_send', approval)).result, 'accepted');
-  const pending = await phone.call('text_send_pending', {});
-  const job = (pending.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === approval.intent)!;
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job.intent, attempt: job.attempt, request_id: 'kept-reserve-1',
-  })).result, 'reserved');
-  const read = await phone.call('text_send_read', { intent: job.intent, attempt: job.attempt });
-  assert.equal(read.result, 'read');
-  const ack = await acknowledgeSmsJob(read.job);
-  assert.ok(ack);
-  assert.equal((await phone.call('text_send_ack', {
-    intent: job.intent, attempt: job.attempt, digest: ack.digest, request_id: 'kept-ack-1',
-  })).result, 'adopted');
-  assert.equal((await phone.call('text_send_claim', {
-    intent: job.intent, attempt: job.attempt, request_id: 'kept-claim-1',
-  })).result, 'claimed');
-  const handoff = { intent: job.intent, attempt: job.attempt, request_id: 'kept-handoff-1' };
-  assert.equal((await phone.call('text_send_handoff', handoff)).result, 'handed_off');
-
-  // The retained answer for the same request is explicitly non-actionable.
-  const replay = await phone.call('text_send_handoff', handoff);
-  assert.equal(replay.result, 'refused', JSON.stringify(replay));
-  assert.match(String(replay.description), /already recorded/i);
-  assert.deepEqual((await db.prepare("SELECT COUNT(*) AS n FROM activity WHERE operation = 'text_send_handoff'").all()).results,
-    [{ n: 1 }]);
-  assert.deepEqual((await db.prepare('SELECT handed_off FROM effects_sms_attempts WHERE intent = ?').bind(approval.intent).all()).results,
-    [{ handed_off: 1 }]);
-  assert.deepEqual((await db.prepare('SELECT COUNT(*) AS n FROM effects_sms_outbox').all()).results, [{ n: 1 }]);
-  assert.equal((await owner.call('text_send_status', { intent: approval.intent })).result, 'found');
-  assert.equal((await owner.call('text_send_attempt_status', { intent: approval.intent })).result, 'found');
-});
-
-test('a full predecessor with near-limit PDFs can be replaced with another near-limit PDF set', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { owner, db, phone, line, choice, cookie, view, inspect } = f;
-  const oldSet = [pdfOfSize('old-north.pdf', 16_384, 'o'), pdfOfSize('old-south.pdf', 16_384, 'p')];
-  const newSet = [pdfOfSize('new-north.pdf', 16_384, 'n'), pdfOfSize('new-south.pdf', 16_384, 's')];
-  const oldAttachments = attachmentsJson(oldSet);
-  const newAttachments = attachmentsJson(newSet);
-  assert.ok(oldAttachments.length <= 44_800 && newAttachments.length <= 44_800);
-  assert.notEqual(oldAttachments, newAttachments);
-
-  const base = {
-    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
-    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
-  };
-  const earlier = {
-    ...base, request_id: 'full-old-1', intent: 'fullold1', text: 'Old near-limit plans.',
-    confirm: true, attachments: oldAttachments,
-  };
-  assert.equal((await owner.call('text_send', earlier)).result, 'accepted');
-  const queued = await owner.call('text_send_status', { intent: earlier.intent });
-  assert.equal((queued.status as { state: string }).state, 'queued');
-  await db.prepare('UPDATE assembly_sms_clock SET elapsed = ?').bind(SMS_PICKUP_WINDOW_MS).run();
-  const expired = await owner.call('text_send_status', { intent: earlier.intent });
-  assert.equal((expired.status as { state: string }).state, 'expired');
-  const inspectedEarlier = await inspect(earlier, 'status', expired);
-  assert.equal(inspectedEarlier.result, 'verified', JSON.stringify(inspectedEarlier));
-  const source = inspectedEarlier.source;
-
-  const replacement = {
-    ...base, request_id: 'full-new-2', intent: 'fullnew2', replaces: earlier.intent,
-    text: 'New near-limit plans.', confirm: true, attachments: newAttachments,
-  };
-  const evidenceFor = (approval: object, observed: object, input = replacement) => ({
-    session: view, scope: f.mount, approval, input, observed, source, choice,
-    draft: { version: 'full-draft-1', text: input.text },
-  });
-  const replace = (approval: object, observed: object, input = replacement) =>
-    post(f.install, 'local_sms_replace', {
-      request_id: input.request_id,
-      proof: JSON.stringify(evidenceFor(approval, observed, input)),
-    }, { cookie, 'x-diligent-view-session': view });
-
-  // A stale or mismatched prior identity is refused without recording a new approval.
-  const wrongIdentity = await replace({ intent: earlier.intent, request_id: 'wrong-request-id-1' }, expired,
-    { ...replacement, request_id: 'full-wrong-2' });
-  assert.equal(wrongIdentity.answer.result, 'refused', JSON.stringify(wrongIdentity.answer));
-  assert.match(String((wrongIdentity.answer as { description?: string }).description), /previous approval changed/i);
-  const staleObserved = await replace({ intent: earlier.intent, request_id: earlier.request_id }, queued,
-    { ...replacement, request_id: 'full-stale-2' });
-  assert.equal(staleObserved.answer.result, 'refused', JSON.stringify(staleObserved.answer));
-  assert.match(String((staleObserved.answer as { description?: string }).description), /previous approval changed/i);
-  assert.deepEqual((await db.prepare('SELECT COUNT(*) AS n FROM effects_sms_outbox WHERE intent = ?').bind(replacement.intent).all()).results,
-    [{ n: 0 }]);
-
-  // The predecessor is identified by its existing durable identity; only the new
-  // bytes travel in the replacement body, under the 65,536-byte Host cap.
-  const compact = { intent: earlier.intent, request_id: earlier.request_id };
-  const compactEvidence = evidenceFor(compact, expired);
-  const compactProof = JSON.stringify(compactEvidence);
-  assert.ok(Buffer.byteLength(JSON.stringify({ request_id: replacement.request_id, proof: compactProof })) < 65_536);
-  const replaced = await replace(compact, expired);
-  assert.equal(replaced.answer.result, 'accepted', JSON.stringify(replaced.answer));
-  const disposition = await post(f.install, 'local_sms_inspect', {
-    proof: JSON.stringify({ purpose: 'disposition', request: { request_id: replacement.request_id, proof: compactProof } }),
-  }, { cookie, 'x-diligent-view-session': view });
-  assert.equal(disposition.answer.result, 'verified', JSON.stringify(disposition.answer));
-  assert.equal((disposition.answer.kept as { result: string }).result, 'accepted');
-  const newStatus = await owner.call('text_send_status', { intent: replacement.intent });
-  assert.equal((newStatus.status as { state: string }).state, 'queued');
-  assert.equal(Date.parse((newStatus.status as { expires_at: string }).expires_at) -
-    Date.parse((newStatus.status as { accepted_at: string }).accepted_at), SMS_PICKUP_WINDOW_MS);
-  assert.equal(((await owner.call('text_send_status', { intent: earlier.intent })).status as { state: string }).state, 'expired');
-
-  const pending = await phone.call('text_send_pending', {});
-  const job = (pending.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === replacement.intent);
-  assert.ok(job);
-  assert.equal((await phone.call('text_send_reserve', {
-    intent: job.intent, attempt: job.attempt, request_id: 'full-reserve-2',
-  })).result, 'reserved');
-  const read = await phone.call('text_send_read', { intent: job.intent, attempt: job.attempt });
-  assert.equal(read.result, 'read', JSON.stringify(read));
-  const parts = (read.job as { parts: (string | { name: string; size: number; digest: string; data: string })[] }).parts;
-  assert.equal(parts[0], replacement.text);
-  const files = parts.slice(1) as { name: string; size: number; digest: string; data: string }[];
-  assert.deepEqual(files.map(({ name, size, digest }) => [name, size, digest]),
-    newSet.map(({ name, size, digest }) => [name, size, digest]));
-  for (let index = 0; index < files.length; index++) {
-    const bytes = Buffer.from(files[index]!.data, 'base64url');
-    assert.ok(bytes.equals(Buffer.from(newSet[index]!.bytes)));
-    assert.ok(opensAsPdf(bytes));
-  }
-});
-
-test('pending lists a waiting text and an ordinary Host declares unavailable', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { owner, phone, line, choice } = f;
-  const approval = {
-    origin: 'conversation', thread: 'contract-thread', line, phone: choice.phone,
-    sender_binding: choice.sender_binding, to: choice.to, revision: choice.revision,
-    request_id: 'pending-approval-1', intent: 'pendingintent1', text: 'Fictional pending text.', confirm: true,
-  };
-  assert.equal((await owner.call('text_send', approval)).result, 'accepted');
-  const listed = await phone.call('text_send_pending', {});
-  assert.equal(listed.result, 'listed', JSON.stringify(listed));
-  assert.equal((listed.jobs as { intent: string }[]).some((job) => job.intent === approval.intent), true);
-
-  const ordinary = await startInstall();
-  t.after(() => ordinary.close());
-  const ordinaryOwner = screen(ordinary);
-  assert.equal((await ordinaryOwner.call('password_set', { code: ordinary.setupCode, password: madeUp('password') })).result, 'set');
-  const started = await ordinaryOwner.call('capture_pair_start', { name: 'Ordinary Host phone', kind: 'phone' });
-  assert.equal(started.result, 'pair_this');
-  const { answer: paired } = await post(ordinary, 'capture_pair_finish', { code: started.code });
-  assert.equal(paired.result, 'paired');
-  const unavailable = await screen(ordinary, String(paired.token)).call('text_send_pending', {});
-  assert.equal(unavailable.result, 'unavailable');
-  assert.equal(unavailable.description, 'The install cannot list text work now.');
-});
-
-test('overlapping conversation proposals stay with their captured line and one phone takes its job', async (t) => {
-  const f = await startContractHost();
-  t.after(() => f.install.close());
-  const { install, owner, phone: phoneA, line: lineA } = f;
-  const secondStart = await owner.call('capture_pair_start', { name: 'Second overlap phone', kind: 'phone' });
-  const { answer: secondPaired } = await post(install, 'capture_pair_finish', { code: secondStart.code });
-  assert.equal(secondPaired.result, 'paired');
-  const lineB = String(secondPaired.line);
-  const phoneB = screen(install, String(secondPaired.token));
-  const thread = 'overlap-thread';
-  const happened_at = new Date(Date.now() - 1_000).toISOString();
-  for (const [dev, line, pid] of [[phoneA, lineA, 'overlap-source-a'], [phoneB, lineB, 'overlap-source-b']] as const) {
-    const added = await dev.call('text_add', {
-      line, provider_id: pid, thread, via: 'sms', direction: 'in', happened_at,
-      with: recipient, sender: recipient, words: `Message on ${line}`, attachments: 0,
+  for (const operation of ['text_send_pending', 'text_send_read']) {
+    await t.test(operation, async () => {
+      const pair = await f.queue(await f.seed(operation));
+      await f.db.prepare('UPDATE effects_sms_items SET approved_ms = ?, last_ms = ? WHERE id = ?')
+        .bind(previous, previous, pair.intent).run();
+      const { answer } = await post(f.install, operation, operation.endsWith('_read') ? pair : { protocol: 2 },
+        { authorization: `Bearer ${f.token}`, ...atCutoff });
+      if (operation.endsWith('_read')) assert.equal(answer.result, 'not_found');
+      else assert.deepEqual(answer.jobs, []);
+      assert.deepEqual((await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?')
+        .bind(pair.intent).all()).results[0], { state: 'expired', payload: null });
     });
-    assert.equal(added.result, 'added', JSON.stringify(added));
   }
-  const created = await owner.call('agent_create', { name: 'Overlap proposer', level: 'prepare' });
-  assert.equal(created.result, 'created');
-  const agent = screen(install, String(created.token));
-  const preparedA = await agent.call('text_action_prepare', {
-    origin: 'conversation', line: lineA, thread, text: 'Reply from line A.',
-  });
-  const preparedB = await agent.call('text_action_prepare', {
-    origin: 'conversation', line: lineB, thread, text: 'Reply from line B.',
-  });
-  assert.equal(preparedA.result, 'prepared', JSON.stringify(preparedA));
-  assert.equal(preparedB.result, 'prepared', JSON.stringify(preparedB));
-  const listed = await owner.call('text_action_list', {});
-  const actions = listed.actions as { action: string; line: string; thread: string }[];
-  assert.deepEqual(actions.map((one) => [one.action, one.line, one.thread]).sort(),
-    [[preparedA.action, lineA, thread], [preparedB.action, lineB, thread]].sort());
-  const gotA = await owner.call('text_action_get', { action: String(preparedA.action) });
-  const gotB = await owner.call('text_action_get', { action: String(preparedB.action) });
-  assert.deepEqual([gotA.text, gotA.line], ['Reply from line A.', lineA]);
-  assert.deepEqual([gotB.text, gotB.line], ['Reply from line B.', lineB]);
+});
 
-  const decided = await owner.call('text_action_decide', {
-    action: String(preparedA.action), digest: String(preparedA.digest), decision: 'approve',
-  });
-  assert.equal(decided.result, 'accepted', JSON.stringify(decided));
-  const intent = String((decided.status as { intent: string }).intent);
-  const pendingA = await phoneA.call('text_send_pending', {});
-  const pendingB = await phoneB.call('text_send_pending', {});
-  assert.equal((pendingA.jobs as { intent: string }[]).some((job) => job.intent === intent), true);
-  assert.equal((pendingB.jobs as { intent: string }[]).some((job) => job.intent === intent), false);
-  const job = (pendingA.jobs as { intent: string; attempt: string }[]).find((one) => one.intent === intent)!;
-  assert.equal((await phoneA.call('text_send_reserve', {
-    intent: job.intent, attempt: job.attempt, request_id: 'overlap-reserve-a',
-  })).result, 'reserved');
-  const read = await phoneA.call('text_send_read', { intent: job.intent, attempt: job.attempt });
-  assert.equal(read.result, 'read');
-  assert.equal((read.job as { line: string }).line, lineA);
+test('the ordinary Worker schedule scrubs expired proposals and idle-session texts with SMS off', async (t) => {
+  const f = await hostedSms(t);
+  const api = await f.owner.call('agent_create', { name: 'Fictional preparer', level: 'prepare' });
+  const agent = await agentConnection(f.install, String(api.token));
+  t.after(() => agent.close());
+  const proposal = await agent.call('text_action_prepare', { ...await f.seed('idle-proposal'), text: 'Synthetic expired words.' });
+  assert.equal(proposal.result, 'prepared');
+  await f.db.prepare(`UPDATE effects_sms_items SET created_ms = (${SMS_NOW_MS}) - ?, last_ms = (${SMS_NOW_MS}) - ? WHERE id = ?`)
+    .bind(SMS_PICKUP_WINDOW_MS, SMS_PICKUP_WINDOW_MS, String(proposal.action)).run();
+  const pair = await f.queue(await f.seed('idle-queue'));
+  await f.db.prepare(`UPDATE effects_sms_items SET approved_ms = (${SMS_NOW_MS}) - ?, last_ms = (${SMS_NOW_MS}) - ? WHERE id = ?`)
+    .bind(SMS_PICKUP_WINDOW_MS, SMS_PICKUP_WINDOW_MS, pair.intent).run();
+  const idleDraft = await f.draft(await f.seed('idle-draft'));
+  const idleQueue = await f.queue(await f.seed('idle-session-queue'));
+  const claimed = await f.queue(await f.seed('idle-session-claimed'));
+  assert.equal((await f.phone.call('text_send_claim', await f.claimInput(claimed))).result, 'claimed');
+  const fresh = await f.second();
+  const freshDraft = await f.draft(await f.seed('fresh-draft'), fresh);
+  const liveProposal = await agent.call('text_action_prepare', { ...await f.seed('unbound-proposal'), text: 'Synthetic unbound words.' });
+  assert.equal(liveProposal.result, 'prepared');
+  await f.db.prepare("UPDATE access_sessions SET used_at = '2000-01-01T00:00:00.000Z' WHERE id = (SELECT session_id FROM effects_sms_items WHERE id = ?)")
+    .bind(String(idleDraft.id)).run();
+  assert.equal((await f.owner.call('whoami')).result, 'not_signed_in');
+  await f.install.changeVars({ HOSTED_SMS: 'off' });
+  await f.install.scheduled(new Date());
+  const db = await f.install.database();
+  for (const [id, state, hasPayload] of [
+    [proposal.action, 'expired', 0], [pair.intent, 'expired', 0], [idleDraft.id, 'cancelled', 0],
+    [idleQueue.intent, 'revoked', 0], [freshDraft.id, 'draft', 1], [liveProposal.action, 'proposed', 1],
+    [claimed.intent, 'claimed', 0],
+  ]) {
+    const rows = await db.prepare('SELECT state, payload IS NOT NULL AS hasPayload FROM effects_sms_items WHERE id = ?')
+      .bind(String(id)).all();
+    assert.deepEqual(rows.results, [{ state, hasPayload }], `scheduled handling of ${state}`);
+  }
+  const retained = await db.prepare('SELECT s.used_at FROM access_sessions s JOIN effects_sms_items i ON i.session_id = s.id WHERE i.id = ?')
+    .bind(String(idleDraft.id)).all();
+  assert.deepEqual(retained.results, [{ used_at: '2000-01-01T00:00:00.000Z' }]);
+  assert.deepEqual((await db.prepare('SELECT session_id FROM effects_sms_items WHERE id = ?').bind(String(liveProposal.action)).all()).results,
+    [{ session_id: null }]);
+});
 
-  // A call proposal may explicitly choose another paired outgoing line.
-  const call = await phoneA.call('call_add', {
-    line: lineA, provider_id: 'overlap-call-1', happened_at, direction: 'in', via: 'missed', number: recipient,
-  });
-  assert.equal(call.result, 'added', JSON.stringify(call));
-  const callProposal = await agent.call('text_action_prepare', {
-    origin: 'call', call: String(call.message), line: lineB, text: 'Call reply on line B.',
-  });
-  assert.equal(callProposal.result, 'prepared', JSON.stringify(callProposal));
-  const callShown = await owner.call('text_action_get', { action: String(callProposal.action) });
-  assert.equal(callShown.line, lineB);
-  assert.equal(callShown.text, 'Call reply on line B.');
+test('a SQL-derived claim refusal uses the daily budget without bounding a genuine grant', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('refusal-bound'));
+  const claim = await f.claimInput(pair);
+  const device = (await f.db.prepare('SELECT phone FROM effects_sms_items WHERE id = ?')
+    .bind(pair.intent).all<{ phone: string }>()).results[0]!.phone;
+  const actor = `device:${device}`;
+  const atBound = `SELECT recorded FROM operations_refusal_day WHERE actor = ? AND day = strftime('%Y-%m-%d', 'now')`;
+  await f.db.prepare(`INSERT INTO operations_refusal_day (actor, day, recorded, seen)
+    VALUES (?, strftime('%Y-%m-%d', 'now'), ?, 60) ON CONFLICT (actor, day) DO UPDATE SET recorded = excluded.recorded, seen = excluded.seen`)
+    .bind(actor, REFUSAL_ACTIVITY_PER_DAY - 1).run();
+  const request_id = 'claim-daily-limit';
+  const wrong = { ...claim, digest: 'a'.repeat(64), request_id };
+  assert.equal((await f.phone.call('text_send_claim', { ...wrong, request_id: 'claim-before-daily-limit' })).result, 'refused');
+  assert.deepEqual((await f.db.prepare(atBound).bind(actor).all()).results[0], { recorded: REFUSAL_ACTIVITY_PER_DAY });
+  const refused = await f.phone.call('text_send_claim', wrong);
+  assert.deepEqual([refused.result, refused.answer_kept], ['refused', false]);
+  assert.equal((await f.phone.call('text_send_claim', wrong)).answer_kept, false);
+  assert.deepEqual((await f.db.prepare(atBound).bind(actor).all()).results[0], { recorded: REFUSAL_ACTIVITY_PER_DAY + 1 });
+  assert.equal((await f.phone.call('text_send_claim', { ...claim, request_id })).result, 'claimed');
+  const activity = await f.db.prepare("SELECT operation, result FROM activity WHERE who = ? AND operation IN ('text_send_claim', 'refusal_limit') ORDER BY rowid")
+    .bind(actor).all();
+  assert.deepEqual(activity.results, [
+    { operation: 'text_send_claim', result: 'refused' },
+    { operation: 'refusal_limit', result: 'reached' },
+    { operation: 'text_send_claim', result: 'claimed' },
+  ]);
+});
+
+test('the proposal cap budgets its refusals, leaves live rows alone, and admits another proposal when a slot opens', async (t) => {
+  const f = await hostedSms(t);
+  const api = await f.owner.call('agent_create', { name: 'Fictional cap preparer', level: 'prepare' });
+  const headers = { authorization: `Bearer ${api.token}` };
+  const source = await f.seed('proposal-budget');
+  const prepare = (request_id: string) => post(f.install, 'text_action_prepare',
+    { ...source, text: 'Synthetic capped proposal.', request_id }, headers);
+  const first = await prepare('proposal-cap-fill-0');
+  assert.equal(first.answer.result, 'prepared');
+  for (let index = 1; index < 20; index += 1) {
+    assert.equal((await prepare(`proposal-cap-fill-${index}`)).answer.result, 'prepared');
+  }
+  const actor = (await f.db.prepare("SELECT 'agent:' || maker_id AS actor FROM effects_sms_items WHERE id = ?")
+    .bind(String(first.answer.action)).all<{ actor: string }>()).results[0]!.actor;
+  const day = "day = strftime('%Y-%m-%d', 'now')";
+  await f.db.prepare(`INSERT INTO operations_refusal_day (actor, day, recorded, seen)
+    VALUES (?, strftime('%Y-%m-%d', 'now'), ?, 60) ON CONFLICT (actor, day) DO UPDATE SET recorded = excluded.recorded`)
+    .bind(actor, REFUSAL_ACTIVITY_PER_DAY - 1).run();
+  const proposals = async () => (await f.db.prepare("SELECT id, last_ms FROM effects_sms_items WHERE state = 'proposed' ORDER BY id").all()).results;
+  const original = await proposals();
+  const below = await prepare('proposal-cap-below');
+  const threshold = await prepare('proposal-cap-threshold');
+  const exhausted = await prepare('proposal-cap-past');
+  const replay = await prepare('proposal-cap-past');
+  assert.deepEqual([below.answer.result, threshold.answer.result, exhausted.answer.result], ['too_many', 'too_many', 'too_many']);
+  assert.deepEqual([below.answer.answer_kept, threshold.answer.answer_kept, exhausted.answer.answer_kept, replay.answer.answer_kept],
+    [undefined, false, false, false]);
+  assert.deepEqual(await proposals(), original);
+  assert.equal(exhausted.response.headers.get('x-test-d1-changes'), '0');
+  assert.equal(replay.response.headers.get('x-test-d1-changes'), '0');
+  assert.equal(exhausted.response.headers.get('x-test-d1-write-statements'), '0');
+  assert.equal(replay.response.headers.get('x-test-d1-write-statements'), '0');
+  assert.deepEqual((await f.db.prepare(`SELECT recorded FROM operations_refusal_day WHERE actor = ? AND ${day}`)
+    .bind(actor).all()).results, [{ recorded: REFUSAL_ACTIVITY_PER_DAY + 1 }]);
+  assert.deepEqual((await f.db.prepare(`SELECT operation, result FROM activity WHERE who = ?
+    AND result IN ('too_many', 'reached') ORDER BY rowid`).bind(actor).all()).results, [
+    { operation: 'text_action_prepare', result: 'too_many' },
+    { operation: 'refusal_limit', result: 'reached' },
+  ]);
+  await f.db.prepare(`UPDATE effects_sms_items SET created_ms = (${SMS_NOW_MS}) - ?, last_ms = (${SMS_NOW_MS}) - ? WHERE id = ?`)
+    .bind(SMS_PICKUP_WINDOW_MS, SMS_PICKUP_WINDOW_MS, String(first.answer.action)).run();
+  assert.equal((await prepare('proposal-cap-past')).answer.result, 'prepared');
+  assert.equal((await proposals()).length, 20);
+  assert.deepEqual((await f.db.prepare('SELECT state, payload FROM effects_sms_items WHERE id = ?')
+    .bind(String(first.answer.action)).all()).results, [{ state: 'expired', payload: null }]);
+});
+
+test('SMS admission and changed-input reuse fail closed on unrelated refusal constraints', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('admission-constraints'));
+  const claim = { ...await f.claimInput(pair), request_id: 'fictional-kept-claim' };
+  const phone = { authorization: `Bearer ${f.token}` };
+  assert.equal((await post(f.install, 'text_send_claim', claim, phone)).answer.result, 'claimed');
+  const cookie = cookieOf(f.owner);
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  await f.db.prepare('CREATE TABLE sms_refusal_probe (value INTEGER NOT NULL CHECK (value > 0)) STRICT').run();
+  for (const [label, operation, input, headers, fault] of [
+    ['token malformed input', 'text_send_claim', {}, phone, 'not-null'],
+    ['owner malformed input', 'text_draft_save', {}, { cookie, 'x-diligent-view-session': view }, 'activity-check'],
+    ['token disallowed', 'text_draft_save', {}, phone, 'not-null'],
+    ['changed-input reuse', 'text_send_claim', { ...claim, part_count: 2 }, phone, 'derived-check'],
+  ] as const) {
+    await t.test(label, async () => {
+      const snapshot = async () => (await f.db.prepare(`SELECT
+        (SELECT count(*) FROM activity) AS lines, (SELECT count(*) FROM operations_requests) AS kept,
+        (SELECT count(*) FROM operations_refusal_day) AS budgets`).all()).results;
+      const before = await snapshot();
+      const { status, answer, response } = await post(f.install, operation, input, { ...headers, 'x-test-refusal-fault': fault });
+      assert.deepEqual({ status, faults: response.headers.get('x-test-d1-refusal-faults'), answer },
+        { status: 503, faults: '1', answer: { result: 'unavailable', description: 'The install could not finish this now.' } });
+      assert.deepEqual(await snapshot(), before);
+    });
+  }
+});
+
+test('unrelated constraints in SMS refusal landings fail once and roll back completely', async (t) => {
+  const f = await hostedSms(t);
+  const pair = await f.queue(await f.seed('refusal-constraints'));
+  const claim = await f.claimInput(pair);
+  const actor = (await f.db.prepare("SELECT 'device:' || phone AS actor FROM effects_sms_items WHERE id = ?")
+    .bind(pair.intent).all<{ actor: string }>()).results[0]!.actor;
+  await f.db.prepare('CREATE TABLE sms_refusal_probe (value INTEGER NOT NULL CHECK (value > 0)) STRICT').run();
+  for (const kind of ['derived-check', 'ordinary-not-null', 'checks-only']) {
+    await t.test(kind, async () => {
+      const recorded = kind === 'checks-only' ? REFUSAL_ACTIVITY_PER_DAY + 1 : REFUSAL_ACTIVITY_PER_DAY - 1;
+      const today = "day = strftime('%Y-%m-%d', 'now')";
+      await f.db.prepare(`INSERT INTO operations_refusal_day (actor, day, recorded, seen)
+        VALUES (?, strftime('%Y-%m-%d', 'now'), ?, 60) ON CONFLICT (actor, day) DO UPDATE SET recorded = excluded.recorded, seen = 60`)
+        .bind(actor, recorded).run();
+      const { n: keptBefore } = (await f.db.prepare('SELECT count(*) AS n FROM operations_requests').all<{ n: number }>()).results[0]!;
+      const { n: linesBefore } = (await f.db.prepare('SELECT count(*) AS n FROM activity').all<{ n: number }>()).results[0]!;
+      const response = await f.install.fetch('/api/text_send_claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${f.token}`,
+          'x-test-refusal-fault': kind === 'ordinary-not-null' ? 'not-null' : kind },
+        body: JSON.stringify({ ...claim, digest: 'a'.repeat(64), request_id: kind,
+          ...(kind === 'ordinary-not-null' ? { attempt: 'fictional-different-attempt' } : {}) }),
+      });
+      const diagnostic = { status: response.status, faults: response.headers.get('x-test-d1-refusal-faults'),
+        changes: response.headers.get('x-test-d1-changes'), body: await response.json() };
+      assert.deepEqual(diagnostic, { status: 503, faults: '1', changes: '0',
+        body: { result: 'unavailable', description: 'The install could not finish this now.' } });
+      assert.deepEqual((await f.db.prepare('SELECT count(*) AS n FROM operations_requests').all()).results, [{ n: keptBefore }]);
+      assert.deepEqual((await f.db.prepare('SELECT count(*) AS n FROM activity').all()).results, [{ n: linesBefore }]);
+      assert.deepEqual((await f.db.prepare(`SELECT recorded, seen FROM operations_refusal_day WHERE actor = ? AND ${today}`)
+        .bind(actor).all()).results, [{ recorded, seen: 60 }]);
+      assert.deepEqual((await f.db.prepare('SELECT state, claimed_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results,
+        [{ state: 'queued', claimed_ms: null }]);
+    });
+  }
+});
+
+test('owner status, attempt and origin return the row from the decision that observes the cutoff', async (t) => {
+  const f = await hostedSms(t);
+  const cookie = cookieOf(await f.second());
+  const view = (await post(f.install, 'whoami', {}, { cookie })).response.headers.get('x-diligent-view-session')!;
+  const proof = { cookie, 'x-diligent-view-session': view };
+  const cutoff = Date.now() + 300_000;
+  const approved = cutoff - SMS_PICKUP_WINDOW_MS;
+  for (const operation of ['text_send_status', 'text_send_attempt_status', 'text_send_origin']) {
+    await t.test(operation, async () => {
+      const source = await f.seed(operation);
+      const pair = await f.queue(source);
+      const input = { intent: pair.intent, ...(operation === 'text_send_attempt_status' ? { attempt: pair.attempt } : {}) };
+      await f.db.prepare('UPDATE effects_sms_items SET approved_ms = ?, last_ms = ? WHERE id = ?')
+        .bind(approved, approved, pair.intent).run();
+      const before = await post(f.install, operation, input, { ...proof, 'x-test-read-cutoff': String(cutoff - 1) });
+      assert.equal(before.answer.result, 'found');
+      if (operation !== 'text_send_origin') assert.equal(before.answer.state, 'queued');
+      const { answer, response } = await post(f.install, operation, input, { ...proof, 'x-test-read-cutoff': String(cutoff) });
+      assert.equal(answer.result, 'found');
+      assert.equal(answer.intent, pair.intent);
+      assert.equal(answer.attempt, pair.attempt);
+      assert.equal(answer.expires_at, new Date(cutoff).toISOString());
+      if (operation === 'text_send_origin') {
+        assert.deepEqual(answer.origin, { kind: source.origin, thread: source.thread });
+        assert.equal(answer.source_line, source.source_line);
+      } else assert.equal(answer.state, 'expired');
+      assert.deepEqual((await f.db.prepare('SELECT state, payload, last_ms FROM effects_sms_items WHERE id = ?')
+        .bind(pair.intent).all()).results, [{ state: 'expired', payload: null, last_ms: cutoff }]);
+      assert.equal(response.headers.get('x-test-d1-late-reads'), '0');
+      const closed = await post(f.install, operation, input, { ...proof, 'x-test-read-cutoff': String(cutoff - 1) });
+      assert.deepEqual(closed.answer, answer);
+      assert.deepEqual((await f.db.prepare('SELECT last_ms FROM effects_sms_items WHERE id = ?').bind(pair.intent).all()).results,
+        [{ last_ms: cutoff }]);
+      if (operation === 'text_send_attempt_status') {
+        assert.equal((await post(f.install, operation, { ...input, attempt: 'fictional-different-attempt' }, proof)).answer.result, 'not_found');
+      }
+    });
+  }
 });

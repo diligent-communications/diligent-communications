@@ -272,6 +272,13 @@ test('a request released after the close timed out fails that page, and the next
   const server = createServer((request, response) => {
     request.resume();
     const url = request.url ?? '';
+    if (url === '/api/whoami') {
+      response.writeHead(200, {
+        'content-type': 'application/json',
+        'x-diligent-view-session': 'fixture-view',
+      }).end(JSON.stringify({ result: 'you', signin: 'fixture-signin' }));
+      return;
+    }
     const minutes = answerNow ? 45 : 15;
     const payload = url.includes('agent_list')
       ? { result: 'listed', agents: [] }
@@ -295,7 +302,7 @@ test('a request released after the close timed out fails that page, and the next
   const first = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }), media: wide });
   let second: StandInPage | undefined;
   try {
-    await first.until(() => first.sent() >= 2, 'settings was asked for');
+    await first.until(() => pending.length >= 2, 'the Settings requests reached the server');
     await assert.rejects(first.close(50), /waited 50 milliseconds, when it was closed, for \d+ requests? still in the air/);
     answerNow = true;
     second = await openPage({ html, script, hash: '#/settings', origin, headers: () => ({ origin }), media: wide });

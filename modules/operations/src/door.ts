@@ -5,7 +5,7 @@ import type { Answer, AnyOperationResult, Call, KeptAnswerCheck, Operation, Outc
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
-import { stillTrue } from '../../store/src/store.ts';
+import { guardsHold, stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { operationList } from './list.ts';
 
@@ -113,8 +113,9 @@ export function openDoor(options: {
   operations?: readonly Operation[];
   keptChecks?: Readonly<Record<string, KeptAnswerCheck>>;
   ownerViewGuard?: Write;
+  disabledScope?: Operation['request_scope'];
 }): Door {
-  const { store, work, keptChecks, ownerViewGuard } = options;
+  const { store, work, keptChecks, ownerViewGuard, disabledScope } = options;
   const now = options.now ?? (() => new Date());
   const operations = new Map((options.operations ?? operationList).map((operation) => [operation.name, operation]));
   for (const name of operations.keys()) {
@@ -321,7 +322,7 @@ export function openDoor(options: {
   // refusals write zero rows. `kept` says whether the refusal's answer was
   // kept: it is kept only while its line is, and a guard in the same landing
   // makes that exact when refusals land at the same time.
-  async function landBoundedRefusal(plan: BoundedRefusal): Promise<{ landed: 'landed' | 'clash'; kept: boolean }> {
+  async function landBoundedRefusal(plan: BoundedRefusal, strict?: 'guard-or-request'): Promise<{ landed: 'landed' | 'clash'; kept: boolean }> {
     const { actor, at, entries, takeSeen, returnSeen, leadingChecks = [], kept, finalCheck } = plan;
     const checks = [...leadingChecks, ...(finalCheck === undefined ? [] : [finalCheck])];
 
@@ -369,7 +370,7 @@ export function openDoor(options: {
 
       let landed: 'landed' | 'clash' = 'clash';
       try {
-        landed = await store.land(writes);
+        landed = await store.land(writes, strict);
       } finally {
         if (landed !== 'landed' || !writeSeen) {
           returnSeen(taken);
@@ -392,7 +393,7 @@ export function openDoor(options: {
       state = next;
     }
 
-    return { landed: checks.length > 0 ? await store.land(checks) : 'landed', kept: false };
+    return { landed: checks.length > 0 ? await store.land(checks, strict) : 'landed', kept: false };
   }
 
   // A request's landings. What access noted of the caller being seen goes
@@ -400,7 +401,8 @@ export function openDoor(options: {
   // one does not land, so it lands once, even while the request's calls run
   // at the same time. `after` lands it by itself when no landing of a call
   // has. A protected replay takes its note out of this fallback.
-  type Landing = (writes: readonly Write[], finalCheck?: Write) => Promise<'landed' | 'clash'>;
+  type Landing = (writes: readonly Write[], finalCheck?: Write, strict?: 'guard-or-request',
+    receive?: (results: unknown[][]) => void) => Promise<'landed' | 'clash'>;
   function noting(seen: readonly Write[]): { land: Landing; after(): Promise<void>; takeSeen(): readonly Write[]; returnSeen(writes: readonly Write[]): void } {
     let unseen = seen;
     const takeSeen = () => {
@@ -411,11 +413,11 @@ export function openDoor(options: {
     const returnSeen = (writes: readonly Write[]) => {
       unseen = [...writes, ...unseen];
     };
-    const land: Landing = async (writes, finalCheck) => {
+    const land: Landing = async (writes, finalCheck, strict, receive) => {
       const taken = takeSeen();
       let landed: 'landed' | 'clash' = 'clash';
       try {
-        landed = await store.land([...writes, ...taken, ...(finalCheck === undefined ? [] : [finalCheck])]);
+        landed = await store.land([...writes, ...taken, ...(finalCheck === undefined ? [] : [finalCheck])], strict, receive);
         return landed;
       } finally {
         if (landed !== 'landed') {
@@ -461,6 +463,7 @@ export function openDoor(options: {
     at: Date,
     answer: Answer,
   ): Promise<Ran> {
+    const strict = operation.request_scope === 'sms_v2' ? 'guard-or-request' : undefined;
     if (actor !== null) {
       skipSeenFallback();
       await landBoundedRefusal({
@@ -469,10 +472,15 @@ export function openDoor(options: {
         entries: recordEntry(operation, who, at, answer.result),
         takeSeen: notes.takeSeen,
         returnSeen: notes.returnSeen,
-      });
+      }, strict);
       return { answer };
     }
-    await notes.land(record(operation, who, at, answer.result));
+    try {
+      await notes.land(record(operation, who, at, answer.result), undefined, strict);
+    } catch (error) {
+      if (strict !== undefined) skipSeenFallback();
+      throw error;
+    }
     return { answer };
   }
 
@@ -498,8 +506,9 @@ export function openDoor(options: {
       const answer = switchedOff(caller);
       const at = now();
       const iso = at.toISOString();
-      const lines: ActivityEntry[] = names
-        .map((name) => operations.get(name))
+      const called = names.map((name) => operations.get(name));
+      const strict = called.some((operation) => operation?.request_scope === 'sms_v2') ? 'guard-or-request' : undefined;
+      const lines: ActivityEntry[] = called
         .filter((operation) => operation !== undefined && operation.changes)
         .map((operation) => ({ at: iso, who, operation: operation!.name, on: null, result: answer.result }));
       let pending = seen;
@@ -515,7 +524,7 @@ export function openDoor(options: {
         returnSeen: (writes) => {
           pending = [...writes, ...pending];
         },
-      });
+      }, strict);
       return answer;
     },
   };
@@ -590,6 +599,9 @@ export function openDoor(options: {
     if (turned !== null && (caller.kind !== 'device' || operation.device !== true || !operation.request_id)) {
       return refuseAdmission(turned, who);
     }
+    if (disabledScope !== undefined && operation.request_scope === disabledScope) {
+      return turned === null ? { answer: refusal('unavailable') } : refuseAdmission(turned, who);
+    }
     const requiresStanding = caller.kind === 'device' || (caller.kind === 'agent' && (operation.level === 'act' || operation.agent_standing === true));
     if (turned === null && requiresStanding && standing === undefined) {
       throw new Error('A protected caller was let in with no standing to check its landing by.');
@@ -604,7 +616,18 @@ export function openDoor(options: {
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
     // A slash cannot occur in a caller-supplied request ID. The person and
     // agents keep their existing keys, including those already in the store.
-    const requestKey = requestId !== null && caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
+    const scope = caller.kind === 'you' ? `session:${caller.session}` : actor;
+    const requestKey = requestId === null ? null : operation.request_scope === 'sms_v2' && scope !== null
+      ? `sms:v2/${scope}/${requestId}` : caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
+    const strict = operation.request_scope === 'sms_v2' ? 'guard-or-request' : undefined;
+    const landWorkRefusal = async (plan: BoundedRefusal) => {
+      try {
+        return await landBoundedRefusal(plan, strict);
+      } catch (error) {
+        if (strict !== undefined) skipSeenFallback();
+        throw error;
+      }
+    };
     // The fallback may write seen only after a lookup establishes that a
     // protected request has no matching reply. Once matched, the replay owns
     // the note across all retries, including a failed lookup or refresh.
@@ -692,7 +715,7 @@ export function openDoor(options: {
           // the caller was seen. A protected caller gets its reply only while its
           // standing and any part-specific guard hold.
           if (!requiresStanding) {
-            if (ownerViewGuard !== undefined && (await store.land([ownerViewGuard])) !== 'landed') continue;
+            if (ownerViewGuard !== undefined && (await store.land([ownerViewGuard], strict)) !== 'landed') continue;
             const answer = JSON.parse(kept.answer) as Answer;
             const checked = await hooks[KEPT_REPLAY]?.({ caller: reader, input: check.input, now: at, run, authority: ownerViewGuard }, answer);
             if (checked === 'clash') continue;
@@ -704,19 +727,25 @@ export function openDoor(options: {
               const sameAnswer = stillTrue('SELECT 1 FROM operations_requests WHERE request_id = ? AND fingerprint = ? AND answer = ?',
                 [requestKey, kept.fingerprint, kept.answer]);
               // Keep the original request, fingerprint and retention time.
-              if ((await store.land([ownerViewGuard, sameAnswer, ...checked.checks, {
-                sql: 'UPDATE operations_requests SET answer = ? WHERE request_id = ?', values: [JSON.stringify(checked.answer), requestKey],
-              }])) !== 'landed') continue;
+              try {
+                if ((await store.land([ownerViewGuard, sameAnswer, ...checked.checks, {
+                  sql: 'UPDATE operations_requests SET answer = ? WHERE request_id = ?', values: [JSON.stringify(checked.answer), requestKey],
+                }], strict)) !== 'landed') continue;
+              } catch (error) {
+                if (strict !== undefined) skipSeenFallback();
+                throw error;
+              }
               return { answer: checked.answer };
             }
             return { answer };
           }
-          const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run });
+          const saved = JSON.parse(kept.answer) as Answer;
+          const checked = await keptChecks?.[name]?.({ caller: reader, input: check.input, now: at, run }, saved);
           const guard = checked === undefined ? [] : [checked.guard];
           const checks = [...standingNow(), ...guard];
           const denied = checked?.refusal;
-          const answer = denied ?? (JSON.parse(kept.answer) as Answer);
-          if ((await store.land(denied === undefined ? [...checks, ...replay!.seen] : checks)) === 'landed') {
+          const answer = denied ?? saved;
+          if ((await store.land(denied === undefined ? [...checks, ...replay!.seen] : checks, strict)) === 'landed') {
             return { answer };
           }
           const turned = await readAgain();
@@ -758,7 +787,71 @@ export function openDoor(options: {
       // unbounded.
       const isWorkRefusal = actor !== null && (WORK_REFUSALS.has(answer.result) || (operation.refusals ?? []).includes(answer.result));
       const conditional = (outcome as Outcome & { [CONDITIONAL_OUTCOME]?: ConditionalFallback })[CONDITIONAL_OUTCOME];
-      if (conditional !== undefined) {
+      if (outcome.recordedAnswer !== undefined) {
+        if (strict === undefined || requestKey === null || fingerprint === null || isUnkept || !operation.changes ||
+            who === null || outcome.afterLanding !== undefined || outcome.landingRead !== undefined || (operation.shown_once ?? []).length > 0) {
+          throw new Error(`${name} cannot derive a kept answer in its landing.`);
+        }
+        const atText = at.toISOString();
+        const vacant = stillTrue('SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM operations_requests WHERE request_id = ?)', [requestKey]);
+        const saved: Write = {
+          sql: `INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
+            VALUES (?, ?, (${outcome.recordedAnswer.sql}), ?)`,
+          values: [requestKey, fingerprint, ...outcome.recordedAnswer.values, atText],
+        };
+        const activity: Write = {
+          sql: `INSERT INTO activity (at, who, operation, on_what, result)
+            SELECT ?, ?, ?, ?, json_extract(answer, '$.result') FROM operations_requests WHERE request_id = ?`,
+          values: [atText, who, name, outcome.on ?? null, requestKey],
+        };
+        const view = ownerViewGuard === undefined ? [] : [ownerViewGuard];
+        const authorityChecks = [...view, ...standingNow(), vacant];
+        const checks = [...authorityChecks, ...(outcome.writes ?? [])];
+        const refused = outcome.recordedRefusal?.answer;
+        if (actor !== null && (operation.refusals ?? []).length > 0 &&
+            (refused === undefined || operation.refusals?.length !== 1 || operation.refusals[0] !== refused.result)) {
+          throw new Error(`${name} must account for its recorded refusal.`);
+        }
+        const matchRefusal = (keepRefusal: boolean) => stillTrue(
+          `SELECT 1 WHERE json_extract((${outcome.recordedAnswer!.sql}), '$.result') ${keepRefusal ? '=' : '<>'} ?`,
+          [...outcome.recordedAnswer!.values, refused!.result]);
+        const refusalChecks = outcome.recordedRefusal?.checks;
+        // A proposal refusal has independent checks that need no deciding
+        // writes. Read those with authority, key vacancy and today's exhausted
+        // budget in one snapshot. Either write path still decides in its batch.
+        if (refused !== undefined && actor !== null && outcome.recordedRefusal?.possible && refusalChecks !== undefined &&
+            await guardsHold(store, [
+              stillTrue(`SELECT 1 WHERE ${RECORDED_TODAY} > ?`, [actor, REFUSAL_ACTIVITY_PER_DAY]),
+              ...authorityChecks, ...refusalChecks,
+              ...(outcome.finalCheck === undefined ? [] : [outcome.finalCheck]),
+            ])) {
+          skipSeenFallback();
+          return { answer: notKept(refused) };
+        }
+        const writes = [...checks, ...(refused === undefined ? [] : [matchRefusal(false)]), saved, activity];
+        if ((await land(writes, outcome.finalCheck, strict)) === 'landed') {
+          const committed = await readKept();
+          if (committed?.fingerprint !== fingerprint) throw new Error(`${name} did not keep its landed answer.`);
+          const derived = JSON.parse(committed.answer) as Answer;
+          if (!Object.hasOwn(operation.results, derived.result)) throw new Error(`${name} kept an unnamed result.`);
+          return { answer: derived };
+        }
+        if (refused !== undefined && actor !== null && outcome.recordedRefusal?.possible) {
+          // Prove the refusal again inside its landing. Both paths roll back
+          // if the result changes, including at a cutoff.
+          const bounded = await landWorkRefusal({
+            actor, at, entries: recordEntry(operation, who, at, refused.result, outcome.on),
+            takeSeen: notes.takeSeen, returnSeen: notes.returnSeen,
+            leadingChecks: refusalChecks === undefined ? [...checks, matchRefusal(true)] : [...authorityChecks, ...refusalChecks],
+            finalCheck: outcome.finalCheck,
+            kept: { requestKey, fingerprint, answerJson: JSON.stringify(refused), keptAt: atText },
+          });
+          if (bounded.landed === 'landed') {
+            skipSeenFallback();
+            return { answer: bounded.kept ? refused : notKept(refused) };
+          }
+        }
+      } else if (conditional !== undefined) {
         const alt = conditional.otherwise.answer;
         if (!Object.hasOwn(operation.results, alt.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, alt.result)) {
           throw new Error(`${name} answered ${alt.result}, which is not one of its named results.`);
@@ -849,7 +942,7 @@ export function openDoor(options: {
           throw new Error(`${name} landed an unexpected conditional answer.`);
         }
       } else if (isWorkRefusal) {
-        const landing = await landBoundedRefusal({
+        const landing = await landWorkRefusal({
           actor,
           at,
           entries: recordEntry(operation, outcome.as ?? who, at, answer.result, outcome.on),
@@ -886,7 +979,33 @@ export function openDoor(options: {
         // its kept answer. A protected result with nothing to write still goes
         // through a landing, which is then the check alone.
         const view = ownerViewGuard === undefined ? [] : [ownerViewGuard];
-        if ((await land([...view, ...standingNow(), ...writes], outcome.finalCheck)) === 'landed') {
+        const landing = [...view, ...standingNow(), ...writes];
+        const readback = outcome.landingRead;
+        const readIndex = landing.length;
+        let landedRows: unknown[] | undefined;
+        if (readback !== undefined) {
+          if (requestKey !== null || operation.changes || outcome.afterLanding !== undefined) throw new Error(`${name} cannot read in its landing.`);
+          landing.push(...('sql' in readback.statement ? [readback.statement] : readback.statement));
+        }
+        if ((await land(landing, outcome.finalCheck, strict,
+          readback === undefined ? undefined : (results) => {
+            const readResults = results.slice(readIndex, landing.length);
+            if (readResults.length === landing.length - readIndex) landedRows = readResults.flat();
+          })) === 'landed') {
+          if (readback !== undefined) {
+            if (landedRows === undefined) throw new Error(`${name} did not return its landed rows.`);
+            const read = await readback.answer(landedRows);
+            if (!Object.hasOwn(operation.results, read.result)) throw new Error(`${name} read an unnamed result.`);
+            return { answer: read };
+          }
+          if (outcome.afterLanding !== undefined) {
+            if (requestKey !== null || operation.changes) throw new Error(`${name} cannot read after its landing.`);
+            const read = await outcome.afterLanding();
+            if (!Object.hasOwn(operation.results, read.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, read.result)) {
+              throw new Error(`${name} read an unnamed result.`);
+            }
+            return { answer: read };
+          }
           return outcome.session === undefined ? { answer } : { answer, session: outcome.session };
         }
       }

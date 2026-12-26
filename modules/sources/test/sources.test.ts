@@ -183,15 +183,17 @@ test('waiting messages come oldest first, an outcome is given only to a message 
 
 test("the real entry's reader is the Gmail reader, fixed in code: no setting, variable or header gives an install another", async () => {
   // The settings file names the real entry, and binds the program to the
-  // database and the one secret only.
+  // database, required secrets and the outbound SMS flag.
   const settings = await readFile(path.join(REPOSITORY, 'wrangler.jsonc'), 'utf8');
   assert.ok(settings.includes('"main": "modules/host/src/worker.ts"'));
-  assert.equal(/"vars"|"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
+  const configuration = JSON.parse(settings.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'));
+  assert.deepEqual(configuration.vars, { HOSTED_SMS: 'off' });
+  assert.equal(/"services"|"kv_namespaces"|"r2_buckets"/.test(settings), false);
   // The real entry's reader is written there, and the program is built from it alone.
   const worker = await readFile(path.join(REPOSITORY, 'modules', 'host', 'src', 'worker.ts'), 'utf8');
   // The entry fixes the Gmail reader, and composes Google and GitHub clients
   // over the runtime's fetch.
-  assert.match(worker, /export default program\(gmailReader, googleSignIn\(\(request\) => fetch\(request\)\),\s+\(connections\) => googleCalendar\(connections\.calendarGrants\(\), googleCalendarClient\(\(request\) => fetch\(request\)\)\),\s+\(env\) => githubIssues\(env, \(request\) => fetch\(request\)\),\s+undefined, undefined,\s+\(connections, key\) => googleContacts\(connections\.contactsSignIn, \(request\) => fetch\(request\), key\),\s+\);/);
+  assert.match(worker, /export default program\(gmailReader, googleSignIn\(\(request\) => fetch\(request\)\),\s+\(connections\) => googleCalendar\(connections\.calendarGrants\(\), googleCalendarClient\(\(request\) => fetch\(request\)\)\),\s+\(env\) => githubIssues\(env, \(request\) => fetch\(request\)\),\s+undefined,\s+\(connections, key\) => googleContacts\(connections\.contactsSignIn, \(request\) => fetch\(request\), key\),\s+\);/);
   assert.equal(Array.from(worker.matchAll(/\bprogram\(/g)).length, 2, 'the program is declared once and built once');
   assert.equal(/reader\s*=|env\.[A-Z_]*READER|headers\.get\([^)]*reader/i.test(worker), false);
   // One place chooses the reader of a request: the program's own, made from
@@ -209,7 +211,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
   );
   // The additions a test entry may make are the last argument, and the running
   // program gives none: the reader and the Google client are the ones above.
-  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, smsFor, recoveryClock, contactsFor, tally\.operation, log \? tally\.sentMessageId : undefined(?:, added)?\)/);
+  assert.match(worker, /answer\(request, env, ctx, readerFor, google\.observe\?\.\(tally\.google\) \?\? google, calendarFor, githubFor, recoveryClock, contactsFor, tally\.operation, log \? tally\.sentMessageId : undefined(?:, added)?\)/);
   // What the real entry reads of a request and of its settings is a fixed list.
   assert.ok(worker.includes("const VIEW_SESSION_HEADER = 'x-diligent-view-session';"));
   const allowedHeaders = new Set(['authorization', 'cookie', 'origin', 'sec-fetch-site', 'content-type', 'Diligent-Capture-Origin', 'VIEW_SESSION_HEADER']);
@@ -217,7 +219,7 @@ test("the real entry's reader is the Gmail reader, fixed in code: no setting, va
     assert.ok(allowedHeaders.has(name!.replace(/^'|'$/g, '')), `worker.ts reads the header ${name}`);
   }
   for (const [, name] of worker.matchAll(/\benv\.([A-Za-z_]+)/g)) {
-    assert.ok(['DB', 'SETUP_CODE', 'SIGN_IN_KEY'].includes(name!), `worker.ts reads env.${name}`);
+    assert.ok(['DB', 'SETUP_CODE', 'SIGN_IN_KEY', 'HOSTED_SMS'].includes(name!), `worker.ts reads env.${name}`);
   }
   assert.equal(/headers\.has\(|headers\.entries|headers\.forEach|headers\.keys|headers\.values|\[\.\.\.\s*request\.headers|\benv\[|Object\.(keys|entries|values)\(env/.test(worker), false);
   // The whole of a request's headers goes only into the copy the agent connection is handed.

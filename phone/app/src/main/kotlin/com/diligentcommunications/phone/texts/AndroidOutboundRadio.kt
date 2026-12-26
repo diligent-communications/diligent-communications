@@ -15,63 +15,41 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/**
- * Sends plain texts through Android's own SMS service. Picture texts are not
- * sent: this build has no qualified MMS transport (a carrier MMS configuration
- * and an on-device check are unreadied), so a job with files reports every part
- * not sent and the install closes it. Nothing is converted to a link or dropped.
- *
- * The carrier answers each part through a sent broadcast. They are collected
- * here under one receiver, bounded by [WAIT_SECONDS]; a part with no answer is
- * left `unknown`, never `sent`.
- */
-class AndroidOutboundRadio(private val context: Context) : OutboundRadio {
+internal fun outboundPartResult(resultCode: Int): String = when (resultCode) {
+    Activity.RESULT_OK -> "sent"
+    SmsManager.RESULT_ERROR_NO_SERVICE,
+    SmsManager.RESULT_ERROR_NULL_PDU,
+    SmsManager.RESULT_ERROR_RADIO_OFF,
+    SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+    SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED,
+    SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "not_sent"
+    else -> "unknown"
+}
 
+/** Plans the SMS parts and observes one Android sent callback for each part. */
+class AndroidOutboundRadio(private val context: Context) : OutboundRadio {
     override fun canSendText(): Boolean =
         context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 
-    override fun canSendFiles(): Boolean = false
-
-    override fun fileSupportReason(): String =
-        "Picture messages need a qualified MMS transport (carrier MMS configuration and a device check), which this build does not have."
-
-    override fun send(job: OutboundJob): RadioOutcome {
-        if (job.files.isNotEmpty()) {
-            // The whole picture text or none of it: the words are not sent alone.
-            return RadioOutcome.Reported(job.parts.indices.map { ReceiptPart(it, "not_sent", false) }, fileSupportReason())
-        }
-        if (!canSendText()) {
-            return RadioOutcome.Reported(job.parts.indices.map { ReceiptPart(it, "not_sent", false) }, "SMS permission is not granted.")
-        }
-        val manager = smsManager() ?: return RadioOutcome.Unknown("This phone has no SMS service.")
-        val carrierParts = try {
+    override fun prepare(job: OutboundJob): OutboundSubmission? {
+        if (!canSendText()) return null
+        val manager = smsManager() ?: return null
+        val parts = try {
             manager.divideMessage(job.text).filter { it.isNotEmpty() }
         } catch (_: Exception) {
-            emptyList()
+            return null
         }
-        if (carrierParts.isEmpty()) {
-            return RadioOutcome.Reported(job.parts.indices.map { ReceiptPart(it, "not_sent", false) }, "The text had nothing to send.")
+        if (parts.size !in 1..OutboundLimits.MAX_PARTS) return null
+        return OutboundSubmission(parts.size) {
+            if (!canSendText()) RadioOutcome.NotSubmitted
+            else RadioOutcome.Reported(sendParts(manager, job.to, parts).mapIndexed { index, result ->
+                ReceiptPart(index, result ?: "unknown", false)
+            })
         }
-        val results = sendParts(manager, job.to, carrierParts)
-        val send = when {
-            results.all { it == true } -> "sent"
-            results.all { it == false } -> "not_sent"
-            else -> "unknown"
-        }
-        val detail = when {
-            results.any { it == null } -> "The carrier did not answer for every part."
-            send == "not_sent" -> "The carrier refused the text."
-            else -> null
-        }
-        // The install's evidence unit is a job part. The phone's own split of
-        // the words happens inside one send, so each words part shares its outcome.
-        return RadioOutcome.Reported(job.parts.indices.map { index ->
-            ReceiptPart(index, if (job.parts[index] is OutboundPart.Words) send else "not_sent", false)
-        }, detail)
     }
 
-    private fun sendParts(manager: SmsManager, to: String, parts: List<String>): List<Boolean?> {
-        val results = MutableList<Boolean?>(parts.size) { null }
+    private fun sendParts(manager: SmsManager, to: String, parts: List<String>): List<String?> {
+        val results = MutableList<String?>(parts.size) { null }
         val latch = CountDownLatch(parts.size)
         val action = "${context.packageName}.SMS_SENT.${UUID.randomUUID()}"
         val receiver = object : BroadcastReceiver() {
@@ -81,7 +59,7 @@ class AndroidOutboundRadio(private val context: Context) : OutboundRadio {
                 if (index !in parts.indices) return
                 synchronized(results) {
                     if (results[index] != null) return
-                    results[index] = resultCode == Activity.RESULT_OK
+                    results[index] = outboundPartResult(resultCode)
                     latch.countDown()
                 }
             }

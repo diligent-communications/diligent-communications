@@ -106,9 +106,15 @@ test('a change without a request ID is refused, and a read refuses one', async (
     requestFor(operation: string, input: unknown): { path: string; init: RequestInit };
   };
   const cookie = person.setCookies.at(-1)!.split(';')[0]!;
+  const who = requestFor('whoami', {});
+  const identity = await install.fetch(who.path, { ...who.init, headers: { ...(who.init.headers as Record<string, string>), cookie } });
+  const proof = identity.headers.get('x-diligent-view-session');
+  assert.ok(proof);
   const send = async (operation: string, input: unknown): Promise<string> => {
     const { path, init } = requestFor(operation, input);
-    const response = await install.fetch(path, { ...init, headers: { ...(init.headers as Record<string, string>), cookie } });
+    const headers = { ...(init.headers as Record<string, string>), cookie,
+      ...(operation === 'sign_out' ? { 'x-diligent-view-session': proof } : {}) };
+    const response = await install.fetch(path, { ...init, headers });
     return ((await response.json()) as { result: string }).result;
   };
   assert.equal(await send('agent_create', { name: 'no-id', level: 'read' }), 'invalid_input');

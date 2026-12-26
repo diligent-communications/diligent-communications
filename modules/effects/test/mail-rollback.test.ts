@@ -16,7 +16,7 @@ const gitOptions = { cwd: REPOSITORY, env: { ...process.env, GIT_NO_LAZY_FETCH: 
 const fixtureImport = JSON.stringify(path.resolve(import.meta.dirname, 'helpers/mail-rollback-entry.ts').replaceAll('\\', '/'));
 const accountId = PRETEND_ACCOUNTS.work;
 
-function fixtureSource(root: string) {
+function fixtureSource(root: string, historical: boolean) {
   const from = (file: string) => JSON.stringify(`${root}/modules/${file}`);
   return `import { program } from ${from('host/src/worker.ts')};
 import { gmailReader } from ${from('sources/src/reader.ts')};
@@ -32,7 +32,7 @@ const google = pretendGoogle({ gmail: fixture.gmail, behave(form) {
   }
   return 'answer';
 } });
-export default fixture.entry(program(gmailReader, google, undefined, undefined, undefined, '(SELECT at FROM fixture_clock)'));
+export default fixture.entry(program(gmailReader, google, undefined, undefined, ${historical ? 'undefined, ' : ''}'(SELECT at FROM fixture_clock)'));
 `;
 }
 
@@ -48,7 +48,7 @@ function historicalEntry(pin: typeof candidate, dependencies: string[]) {
   symlinkSync(path.join(REPOSITORY, 'node_modules'), link, 'junction');
   dependencies.push(link);
   const entry = path.join(folder, 'fixture.ts');
-  writeFileSync(entry, fixtureSource('.'));
+  writeFileSync(entry, fixtureSource('.', true));
   return entry;
 }
 
@@ -69,7 +69,7 @@ for (const original of [true, false]) {
     });
     const prior = historicalEntry(candidate, dependencies);
     const successor = path.join(newFolder('mail-rollback-successor'), 'fixture.ts');
-    writeFileSync(successor, fixtureSource(REPOSITORY.replaceAll('\\', '/')));
+    writeFileSync(successor, fixtureSource(REPOSITORY.replaceAll('\\', '/'), false));
     let db = await install.database();
     const first = new Date().toISOString();
     const cutoff = new Date(Date.parse(first) + 24 * 60 * 60_000);
@@ -163,6 +163,7 @@ for (const original of [true, false]) {
         { name: 'effects_reply_recovery_disconnect' },
         { name: 'effects_reply_recovery_expire' },
         { name: 'effects_reply_recovery_reset' },
+        { name: 'effects_sms_items_end_session' },
       ]);
       assert.equal((await owner.call('brief_reply_recovery', expiring.key)).expires_at, cutoff.toISOString());
       assert.deepEqual(await copies(), captured);

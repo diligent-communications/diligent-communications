@@ -82,6 +82,8 @@ type OperationFields = {
   // the type below the fields says: which door a device's call comes through.
   // True when it takes a request ID and its answer is kept, so a repeat is safe.
   request_id: boolean;
+  // A protocol with independent request keys for each authenticated actor.
+  request_scope?: 'sms_v2';
   input: Readonly<Record<string, InputField>>;
   // Its own named results, and what each one means.
   results: Readonly<Record<string, string>>;
@@ -189,6 +191,7 @@ export function isOperation(value: unknown): value is Operation {
   if (typeof value.changes !== 'boolean' || typeof value.request_id !== 'boolean') {
     return false;
   }
+  if (value.request_scope !== undefined && value.request_scope !== 'sms_v2') return false;
   // Only an operation that changes something takes a request ID.
   if (value.request_id && !value.changes) {
     return false;
@@ -357,6 +360,16 @@ export type Outcome = {
   writes?: readonly Write[];
   // A guard checked after every other statement of the landing.
   finalCheck?: Write;
+  // A keyed operation's one-column SELECT of its saved Answer (JSON). The
+  // door runs it after the deciding write, in the same landing as activity.
+  recordedAnswer?: Write;
+  // A possible refusal from recordedAnswer. It lands under the token budget.
+  // If supplied, checks prove the refusal without running the deciding writes.
+  recordedRefusal?: { answer: Answer; possible: boolean; checks?: readonly Write[] };
+  // Read rows in statement order in the same landing as the authority check.
+  landingRead?: { statement: Write | readonly Write[]; answer: (rows: unknown[]) => Answer | Promise<Answer> };
+  // An unkeyed read that must persist bookkeeping before reading its answer.
+  afterLanding?: () => Promise<Answer>;
   // Who this call is recorded under, when it is not the caller as identified:
   // `you` when the call itself proved the person, `device:<id>` when it
   // proved a capture device by its pairing code, `diligent` when the install
@@ -403,4 +416,4 @@ export type Work = (call: Call) => Promise<Outcome>;
 // can be answered. The guard holds the decision in the landing. A refusal
 // withholds the kept answer without running work or writing any rows. A replay
 // that is interrupted also leaves no writes.
-export type KeptAnswerCheck = (call: Call) => Promise<{ guard: Write; refusal?: Answer }>;
+export type KeptAnswerCheck = (call: Call, kept?: Answer) => Promise<{ guard: Write; refusal?: Answer }>;

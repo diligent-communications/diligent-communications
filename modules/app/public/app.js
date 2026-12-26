@@ -6,8 +6,8 @@
 
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
-import { mountSmsComposer, smsPreviewScope } from './sms-composer.js';
-import { smsDraftStore } from './sms-drafts.js';
+import { mountSmsComposer } from './sms-composer.js';
+import { replySource } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { makeContactsView } from './contacts.js';
 import { parseProjectsRoute, projectPicker, projectsView } from './projects.js';
@@ -568,18 +568,24 @@ function beginsSession(operation, input, answer) {
 // new session ends the one before it on the screen the same way, so nothing
 // asked for in it reaches the new one.
 const SMS_VIEW_HEADER = 'x-diligent-view-session';
-const SMS_VIEW = Symbol('sms view');
-let simulatedSms = false;
-let smsDrafts = null;
+let viewProof = null;
+let viewSignin = null;
+let hostedSms = false;
+let smsConcealed = false;
+let smsVisibility = 0;
+let proofRead = 0;
 let smsMount = null;
 
-async function send(operation, input, signal, smsView) {
+async function send(operation, input, signal, smsView, { checkSignedOut = false } = {}) {
   const session = drawn.session;
+  const signin = viewSignin;
   const { path, init } = requestFor(operation, input);
   let answer;
   let framed = false;
+  const proof = smsView ?? (operation === 'sign_out' ? viewProof : null);
+  const probe = operation === 'whoami' && !checkSignedOut ? ++proofRead : 0;
   try {
-    if (smsView !== undefined) init.headers[SMS_VIEW_HEADER] = smsView;
+    if (proof !== null) init.headers[SMS_VIEW_HEADER] = proof;
     const response = await fetch(path, signal === undefined ? init : { ...init, signal });
     // A file comes as a file frame: whole, or not a file. Its bytes travel
     // beside the answer, under a name no answer field can have.
@@ -589,21 +595,27 @@ async function send(operation, input, signal, smsView) {
       answer = frame === null ? FILE_BROKEN : { ...frame.answer, [FILE_BYTES]: frame.bytes };
     } else {
       answer = await response.json();
-      if (session === drawn.session) {
-        simulatedSms ||= response.headers.get('x-diligent-local-sms') === 'simulated';
-        const scope = response.headers.get(SMS_VIEW_HEADER);
-        if (scope !== null && answer && typeof answer === 'object') answer[SMS_VIEW] = scope;
+      if (session === drawn.session && probe !== 0 && probe === proofRead && answer?.result === 'you') {
+        const next = response.headers.get(SMS_VIEW_HEADER);
+        const nextSignin = typeof answer.signin === 'string' ? answer.signin : null;
+        if ((viewProof !== null && next !== viewProof) || (viewSignin !== null && nextSignin !== viewSignin)) {
+          forgetSession({ fromPeer: true });
+        }
+        if (next !== null && next !== viewProof && document.visibilityState !== 'hidden') {
+          smsConcealed = false;
+        }
+        viewProof = next;
+        viewSignin = nextSignin;
+        hostedSms = next !== null && response.headers.get('x-diligent-hosted-sms') === 'v2';
       }
     }
   } catch {
     answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
-  if (session !== drawn.session) {
-    if (operation === 'sign_out' && answer?.result === 'signed_out') {
-      tellTabs({ kind: 'signed-out', confirmed: true });
-    }
+  if (session !== drawn.session || (probe !== 0 && probe !== proofRead && answer?.result === 'not_signed_in')) {
     return SESSION_ENDED;
   }
+  if (checkSignedOut) return answer;
   // How many requests of this session the install answered, and how many it
   // did not: a draw compares them before and after, to know whether its own
   // requests were answered.
@@ -622,10 +634,13 @@ async function send(operation, input, signal, smsView) {
       refusedWhileBeginning = true;
       location.hash = SIGN_IN_FIRST;
     } else {
-      signInFirst();
+      signInFirst({ signin: signin ?? viewSignin, refused: true });
     }
   } else if (answer?.result === 'signed_out') {
-    signInFirst({ confirmedSignOut: true });
+    signInFirst({ confirmedSignOut: true, proof, signin });
+  } else if (answer?.result === 'session_changed') {
+    forgetSession({ fromPeer: true });
+    void rerender();
   } else if (beginsSession(operation, input, answer)) {
     forgetSession({ began: true });
   } else if (answer !== NO_ANSWER) {
@@ -901,12 +916,13 @@ function latest(token) {
 // of Settings and Mailboxes, with any request ID a form kept. Any answer
 // still on its way is let go. This is done when the person
 // signs out, and when the install answers that no one is signed in here.
-function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false } = {}) {
+function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false, proof = viewProof, signin = viewSignin, refused = false } = {}) {
   closeAttachmentAccess();
   retireSmsMount();
-  smsDrafts?.store.retire();
-  smsDrafts = null;
-  simulatedSms = false;
+  viewProof = null;
+  viewSignin = null;
+  hostedSms = false;
+  proofRead += 1;
   drawn.latest += 1;
   drawn.session += 1;
   // What was taken away is this session, unless a new one began: then there is
@@ -1032,7 +1048,7 @@ function forgetSession({ fromPeer = false, confirmedSignOut = false, began = fal
   sources.matter = null;
   sources.states = new Map();
   // Every mail this device kept, the Mail tab's screen, and the Texts tab's screen.
-  forgetMail({ fromPeer, confirmedSignOut });
+  forgetMail({ fromPeer, confirmedSignOut, proof, signin, refused });
   forgetTexts();
   forgetSuggestions();
   clearGoogleContacts();
@@ -5695,6 +5711,7 @@ async function renderMatter(id, params, box, state, token, stateRefresh, keepMat
     agentNamesFor(got.history.map((line) => line.who), view.agents, loadAgents),
     otherMatters(matter.id),
     Promise.all(got.people.map(async (link) => ({ ...link, found: await call('person_get', { person: link.person }) }))),
+    viewProof === null && got.messages.some((message) => ['text', 'call'].includes(message.reply_channel)) ? call('whoami') : null,
   ]);
   if (!latest(token) || route !== location.hash || olderDisposition(matter) || olderObservation(matter)) {
     return;
@@ -6130,55 +6147,36 @@ function retireSmsMount() {
 }
 
 function smsReplyControl(input) {
-  if (!simulatedSms || !window.navigator?.locks) return null;
+  const proof = viewProof;
+  const session = drawn.session;
+  const route = location.hash;
+  if (!hostedSms || proof === null) return null;
+  const source = replySource(input);
   const host = el('div', { class: 'sms-reply' });
   const button = el('button', { type: 'button', class: 'button button-quiet', text: 'Reply by text' });
   const result = el('div', { role: 'status' });
   const slot = el('div');
   host.append(button, result, slot);
+  const current = () => hostedSms && proof === viewProof && session === drawn.session &&
+    route === location.hash && host.isConnected;
+  const scoped = async (operation, data, live = current) => {
+    if (smsConcealed || !live()) return SESSION_ENDED;
+    const answer = await send(operation, data, undefined, proof);
+    return live() ? answer : SESSION_ENDED;
+  };
   button.addEventListener('click', async () => {
-    const session = drawn.session;
-    const route = location.hash;
-    const current = () => session === drawn.session && route === location.hash && (host.isConnected ?? host.parentElement !== null);
-    if (button.disabled || !current()) return;
+    if (button.disabled || smsConcealed || !current()) return;
     button.disabled = true;
     try {
-      const owner = await send('whoami', {}, undefined, 'read');
-      const proof = owner[SMS_VIEW];
-      if (!current() || owner.result !== 'you' || typeof proof !== 'string') return;
-      const ownerCurrent = () => session === drawn.session;
-      const scoped = async (operation, data, live) => {
-        if (!ownerCurrent() || !live()) return SESSION_ENDED;
-        const answer = await send(operation, data, undefined, proof);
-        return ownerCurrent() && live() && (answer[SMS_VIEW] === proof || answer.result === 'session_changed')
-          ? answer : SESSION_ENDED;
-      };
-      const resolve = () => scoped('text_send_preview', input, current);
-      const lookup = await resolve();
-      if (!current()) return;
-      const scope = smsPreviewScope(lookup, input);
-      if (scope === null) {
-        result.textContent = lookup.description ?? 'The original could not be verified.';
+      const preview = await scoped('text_send_preview', source);
+      if (smsConcealed || !current()) return;
+      if (!['eligible', 'no_line'].includes(preview.result)) {
+        result.textContent = preview.description;
         return;
       }
-      if (smsDrafts?.proof !== proof) {
-        smsDrafts?.store.retire();
-        const store = smsDraftStore(window, proof, ownerCurrent,
-          (data) => scoped('local_sms_inspect', { proof: JSON.stringify(data) }, ownerCurrent),
-          (data, live) => scoped('local_sms_replace', data, live));
-        if (store === null) {
-          result.textContent = 'This browser could not open the simulated reply store.';
-          return;
-        }
-        smsDrafts = { proof, store };
-      }
-      const drafts = smsDrafts.store;
-      if (lookup.result === 'no_line' && !(await drafts.read(scope.key).catch(() => null))?.active) {
-        if (current()) result.textContent = lookup.description;
-        return;
-      }
-      if (!current()) return;
-      result.textContent = '';
+      const draft = await scoped('text_draft_get', { key: preview.key });
+      if (smsConcealed || !current()) return;
+      result.textContent = preview.result === 'no_line' ? preview.description : '';
       retireSmsMount();
       const opened = { route, editor: null, restore: (focus) => {
         button.hidden = false;
@@ -6187,22 +6185,15 @@ function smsReplyControl(input) {
       smsMount = opened;
       button.hidden = true;
       const live = () => smsMount === opened && current();
+      opened.live = live;
       opened.editor = mountSmsComposer(slot, {
-        scope, store: drafts, resolve, isCurrent: live, proposals: true,
-        call: (operation, data) => operation === 'text_send_status' ? (async () => {
-          const local = await drafts.readSmsStatus(scope.key, scope, data.intent);
-          // A named approval is kept by the install, not as a local draft.
-          return local.result === 'unavailable' ? scoped(operation, data, live) : local;
-        })()
-          // The waiting-proposal operations are ordinary owner calls, not SMS editor reads.
-          : operation.startsWith('text_action_') || operation === 'text_send_cancel' ? send(operation, data)
-          : scoped(operation, data, live),
-        openOriginal(_original, target) {
-          if (!live()) return;
+        source, preview, draft, isCurrent: live, canAct: () => !smsConcealed,
+        call: (operation, data) => scoped(operation, data, live),
+        openOriginal(target) {
+          if (smsConcealed || !live()) return;
           const destination = target.kind === 'conversation'
             ? textsHref({ view: texts.mode, openLine: target.line, thread: target.thread, message: target.message })
             : target.kind === 'call' ? `#/calls/${target.call}` : `#/matter/${target.matter}?at=messages`;
-          if (!destination) return;
           retireSmsMount();
           if (destination === location.hash) button.focus();
           else location.hash = destination;
@@ -6218,6 +6209,30 @@ function smsReplyControl(input) {
     }
   });
   return host;
+}
+
+function concealSms() {
+  smsVisibility += 1;
+  smsConcealed = true;
+  smsMount?.editor?.conceal();
+}
+
+async function revalidateSms() {
+  if (document.visibilityState === 'hidden') return;
+  const proof = viewProof;
+  const session = drawn.session;
+  concealSms();
+  const visibility = smsVisibility;
+  const answer = await call('whoami');
+  if (visibility !== smsVisibility || document.visibilityState === 'hidden') return;
+  if (answer.result === 'you' && session === drawn.session && proof === viewProof) {
+    smsConcealed = false;
+    if (smsMount?.live()) smsMount.editor.reveal();
+    else retireSmsMount();
+  } else if (viewProof !== null && (proof === null || session !== drawn.session)) {
+    smsConcealed = false;
+    void rerender();
+  }
 }
 
 let briefMailLaunch = null;
@@ -8897,16 +8912,27 @@ function forgetMailbox() {
 // Clear this page's mail. A tab that ends its own session also deletes the
 // shared store and notifies peers. A delete that fails or is blocked leaves
 // the store marked for deletion when next opened.
-function forgetMail({ fromPeer, confirmedSignOut }) {
+function forgetMail({ fromPeer, confirmedSignOut, proof, signin, refused }) {
   clearTimeout(mail.poll);
   clearTimeout(mail.sweep);
   const cache = mail.cache;
   mail.claims += 1;
-  if (fromPeer) {
-    cache?.drop();
+  if (!fromPeer || confirmedSignOut) {
+    if (cache !== null) void cache.wipe();
+    else if (signin !== null) void wipeDevice(window, signin);
+    else if (refused) {
+      const session = drawn.session;
+      void wipeDevice(window, null, async () => {
+        if (session !== drawn.session || beginning > 0) return false;
+        const answer = await send('whoami', {}, undefined, undefined, { checkSignedOut: true });
+        return session === drawn.session && beginning === 0 && answer.result === 'not_signed_in';
+      });
+    }
   } else {
-    void (cache !== null ? cache.wipe() : wipeDevice(window));
-    tellTabs(confirmedSignOut ? { kind: 'signed-out', confirmed: true } : { kind: 'signed-out' });
+    cache?.drop();
+  }
+  if (!fromPeer) {
+    tellTabs(confirmedSignOut ? { kind: 'signed-out', confirmed: true, proof } : { kind: 'signed-out', proof });
   }
   forgetMailbox();
   Object.assign(mail, { cache: null, cacheFor: -1, claiming: null, pace: pacer(), accounts: [], place: 'primary', search: '', warmed: -1, listedIn: -1, cuts: new Map(), poll: 0, sweep: 0, sweepFor: -1, uncertain: new Map() });
@@ -8938,8 +8964,9 @@ function mailLost(cache) {
 
 // What another tab said.
 function heardFromTabs(message) {
-  if (message?.kind === 'signed-out' && message.confirmed === true) {
-    forgetSession({ fromPeer: true });
+  const signedOutHere = viewProof !== null && message?.kind === 'signed-out' && message.proof === viewProof;
+  if (signedOutHere && message.confirmed === true) {
+    forgetSession({ fromPeer: true, confirmedSignOut: true });
     const session = drawn.session;
     // The browser may have signed in again before this message arrived.
     void call('whoami').then((answer) => {
@@ -8950,8 +8977,9 @@ function heardFromTabs(message) {
         location.hash = SIGN_IN_FIRST;
       }
     });
-  } else if (message?.kind === 'signed-out') {
+  } else if (signedOutHere) {
     letGoOfMail();
+    if (hostedSms) void revalidateSms();
   } else if (message?.kind === 'disconnected' && typeof message.account === 'string') {
     void mailDisconnected(message.account, false);
   }
@@ -12317,6 +12345,11 @@ async function rerender(counts = null, { stateRefresh = false, keepMatter = null
     location.hash = '#/';
     return;
   }
+  const signedInWalk = views.start && walkStep(path, params) !== 'signin';
+  if (viewProof === null && (views.texts || views.calls || views.settings || signedInWalk)) {
+    await call('whoami');
+    if (!current()) return;
+  }
   const open = path.startsWith('/matter/') ? path.slice('/matter/'.length) : null;
   const badgeReply = stateRefresh && !views.brief ? call('brief_list') : null;
   const anchor = briefRefreshMatter(counts);
@@ -12649,6 +12682,13 @@ if (typeof document !== 'undefined') {
   });
   window.addEventListener('message', (event) => heardFromFrame(event));
   window.addEventListener('pagehide', writer.suspend);
+  window.addEventListener('pagehide', concealSms);
+  window.addEventListener('pageshow', (event) => { if (event.persisted) void revalidateSms(); });
+  window.addEventListener('focus', () => { if (hostedSms || smsConcealed) void revalidateSms(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') concealSms();
+    else if (hostedSms || smsConcealed) void revalidateSms();
+  });
   window.addEventListener('pageshow', (event) => { if (event.persisted && mailShown()) writer.enter(mail.place); });
   // Gmail's own letters, when focus is not in a field, and Escape in Texts.
   document.addEventListener('keydown', (event) => {

@@ -36,7 +36,7 @@ export function matchesSmsSendingIdentity(confirmed: SmsSendingIdentity, current
     confirmed.line === current.line && confirmed.phone === current.phone && confirmed.sender_binding === current.sender_binding;
 }
 
-type SmsOrigin =
+export type SmsOrigin =
   | Readonly<{ kind: 'conversation'; thread: string; message?: never }>
   | Readonly<{ kind: 'conversation'; message: string; thread?: never }>
   | Readonly<{ kind: 'brief_text'; matter: string; message: string; thread: string | null }>
@@ -53,7 +53,7 @@ export type SmsIntent = Readonly<SmsSendingIdentity & {
   attachments?: readonly SmsFile[];
 }>;
 
-function isSmsOrigin(value: unknown): value is SmsOrigin {
+export function isSmsOrigin(value: unknown): value is SmsOrigin {
   if (!isRecord(value)) {
     return false;
   }
@@ -399,6 +399,51 @@ export type SmsReceiptEvidence = Readonly<{
 
 // Only the install stamps an authenticated observation.
 export type SmsReceipt = Readonly<SmsReceiptEvidence & { at: string }>;
+
+export type SmsJob = Readonly<SmsAcceptance & {
+  protocol: 2;
+  attempt: string;
+  expires_at: string;
+  to: string;
+  text: string;
+}>;
+
+const JOB_FIELDS = ['protocol', 'intent', ...SENDING_IDENTITY_FIELDS, 'accepted_at', 'attempt', 'expires_at', 'to', 'text'] as const;
+
+export function isSmsJob(value: unknown): value is SmsJob {
+  return isRecord(value) && hasFields(value, JOB_FIELDS) && value.protocol === 2 && hasSendingIdentity(value) &&
+    isId(value.intent) && isId(value.attempt) && typeof value.to === 'string' && smsNumberOf(value.to) === value.to &&
+    isUtcTime(value.accepted_at) && isUtcTime(value.expires_at) &&
+    Date.parse(value.expires_at) === Date.parse(value.accepted_at) + SMS_PICKUP_WINDOW_MS && isSmsText(value.text);
+}
+
+export async function smsHash(value: unknown): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(JSON.stringify(value))));
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function smsJobDigest(job: SmsJob): Promise<string> {
+  return smsHash(JOB_FIELDS.map((field) => job[field]));
+}
+
+export function checkSmsEvidence(input: unknown, identity: Pick<SmsReceiptEvidence, 'intent' | 'attempt' | 'line' | 'phone'>,
+  count: number): { evidence: SmsReceiptEvidence; state: 'sent' | 'not_sent' | 'unknown' } | null {
+  if (!isRecord(input) || !hasFields(input, RECEIPT_EVIDENCE_FIELDS) || !isPartCount(count) ||
+      input.intent !== identity.intent || input.attempt !== identity.attempt || input.line !== identity.line || input.phone !== identity.phone) return null;
+  if (input.parts === 'not_submitted') return { evidence: { ...identity, parts: input.parts }, state: 'not_sent' };
+  if (!Array.isArray(input.parts) || input.parts.length !== count || Reflect.ownKeys(input.parts).length !== count + 1) return null;
+  const parts: SmsPartEvidence[] = [];
+  for (let index = 0; index < count; index++) {
+    const field = Object.getOwnPropertyDescriptor(input.parts, index);
+    if (field === undefined || !Object.hasOwn(field, 'value') || !isPartEvidence(field.value, index)) return null;
+    const { send, delivery } = field.value;
+    parts.push({ index, send, delivery } as SmsPartEvidence);
+  }
+  const [first, ...rest] = parts;
+  if (first === undefined) return null;
+  const state = parts.every(({ send }) => send === 'sent') ? 'sent' : parts.every(({ send }) => send === 'not_sent') ? 'not_sent' : 'unknown';
+  return { evidence: { ...identity, parts: [first, ...rest] }, state };
+}
 
 const RECEIPT_EVIDENCE_FIELDS = ['intent', 'line', 'attempt', 'phone', 'parts'] as const;
 const RECEIPT_FIELDS = [...RECEIPT_EVIDENCE_FIELDS, 'at'] as const;

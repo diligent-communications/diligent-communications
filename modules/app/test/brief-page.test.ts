@@ -8019,7 +8019,10 @@ for (const [how, end] of [
     const own = await startBriefInstall();
     try {
       const id = own.brief.matters.lumber!;
-      await withPage(`#/matter/${id}`, { wide: true, on: own }, async (page) => {
+      await withPage('#/settings', { wide: true, on: own }, async (page) => {
+        // Establish the view proof before submitting the hidden sign-out form from a matter.
+        await page.idle();
+        page.go(`#/matter/${id}`);
         const panel = q(page, '[data-panel-matter]');
         await page.until(() => panel.getAttribute('data-shows') === id, 'the matter beside the grid');
         // "More" is open on the matter beside the grid, with a day picked.
@@ -11627,6 +11630,8 @@ test('signing out closes the views and fields sheets, and lets go of what was ty
     assert.equal((await own.atCommandLine.call('view_save', { name: 'Kept views', layout: JSON.stringify({ columns: [], sort: [], group: '' }) })).result, 'saved');
     await withPage('#/', { wide: true, grid: keepingGrid(), on: own, window: { localStorage: recordingStorage().storage } }, async (page) => {
       await page.until(() => tabsOf(page).length === 2, 'the strip');
+      // This test submits the hidden Settings form while both sheets stay open.
+      await page.idle();
       await q(page, '[data-fields-open]').fire('click');
       q(page, '[data-field-name]').value = 'MARK-typed';
       await q(page, '[data-views-open]').fire('click');

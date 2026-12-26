@@ -3,7 +3,6 @@ import { OPERATION_PATH, SESSION_COOKIE } from '../../../host/src/addresses.ts';
 import { originalAddress } from '../../../connections/src/google.ts';
 import { gmailReader } from '../../../sources/src/reader.ts';
 import { pretendGoogle } from '../../../connections/test/helpers/pretend-google.ts';
-import { simulate, simulatedPhone, SIMULATED_PHONE_PATH, SIMULATED_RADIO_SCHEMA } from '../../../host/test/helpers/assembly-sms.ts';
 import type { Answer } from '../../../../contracts/operation.ts';
 import { northbank, northbankMailboxAddress } from '../fixtures/northbank.ts';
 import { openNorthbankGitHub } from './northbank-github.ts';
@@ -24,7 +23,7 @@ async function openSample(env: SampleEnv) {
   const morning = env.NORTHBANK_MORNING === undefined ? undefined : Number(env.NORTHBANK_MORNING);
   if (db === undefined && sample === undefined && mode === undefined && late === undefined) {
     const gmail = await openNorthbankMail(morning);
-    return { app: program(gmailReader, pretendGoogle({ gmail })), phone: false, mailWrites: undefined };
+    return { app: program(gmailReader, pretendGoogle({ gmail })), mailWrites: undefined };
   }
   if (db === undefined || sample === undefined || morning === undefined || (mode !== 'fresh' && mode !== 'reopen') ||
       (late !== undefined && late !== 'armed')) {
@@ -32,9 +31,7 @@ async function openSample(env: SampleEnv) {
   }
   const gmail = await openNorthbankMail(morning, { db, sample, reopen: mode === 'reopen', lateReplacement: late === 'armed' });
   const github = await openNorthbankGitHub(db);
-  if (mode === 'fresh') await env.DB.prepare(SIMULATED_RADIO_SCHEMA).run();
-  else await env.DB.prepare('SELECT intent, attempt, phone, receipt FROM assembly_sms_radio LIMIT 0').all();
-  return { app: program(gmailReader, pretendGoogle({ gmail }), undefined, () => github, simulate), phone: true, mailWrites: gmail.mailWrites };
+  return { app: program(gmailReader, pretendGoogle({ gmail }), undefined, () => github), mailWrites: gmail.mailWrites };
 }
 
 let opened: ReturnType<typeof openSample> | undefined;
@@ -48,7 +45,6 @@ export default {
       return Response.json({ result: 'unavailable', description: 'The fictional Northbank state could not be opened.' }, { status: 503 });
     }
     const path = new URL(request.url).pathname;
-    if (sample.phone && path === SIMULATED_PHONE_PATH) return simulatedPhone(request, env);
     if (sample.mailWrites && path === '/_northbank_mail_writes' && request.method === 'GET') return Response.json(sample.mailWrites());
     const scope = env.NORTHBANK_COOKIE_SCOPE;
     const sampleCookie = scope === undefined ? SESSION_COOKIE : `northbank_${scope}`;

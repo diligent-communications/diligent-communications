@@ -243,6 +243,12 @@ test('writes that rest on something read earlier land only while it is still tru
   assert.equal(await store.land([asRead, other]), 'clash');
   assert.equal(await store.land([other, asRead]), 'clash');
   assert.deepEqual(await store.rows('SELECT state FROM guarded_rows'), [{ state: 'changed by me' }]);
+  assert.equal(await store.land([other, asRead], 'guard-or-request'), 'clash');
+  await assert.rejects(store.land([
+    other,
+    { sql: "INSERT INTO guarded_rows (id, state) VALUES ('unrelated', NULL)", values: [] },
+  ], 'guard-or-request'), /The database could not land the operation/);
+  assert.deepEqual(await store.rows('SELECT state FROM guarded_rows'), [{ state: 'changed by me' }]);
   // The guard itself never keeps a row.
   assert.deepEqual(await store.rows('SELECT held FROM store_guard'), []);
 });

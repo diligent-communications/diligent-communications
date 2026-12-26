@@ -291,36 +291,70 @@ export function indexedBackend(idb, signin = null) {
       db.close();
     }
   };
+  function deleteDatabase() {
+    return new Promise((resolve) => {
+      const request = idb.deleteDatabase(MAIL_DB);
+      request.onsuccess = () => resolve(true);
+      request.onerror = () => resolve(false);
+      request.onblocked = () => resolve(false);
+    });
+  }
+  async function wipeOwned(expected) {
+    try {
+      const result = await run('readwrite', (store, done) => {
+        const owner = store.get(OWNER);
+        owner.onsuccess = () => {
+          if ((owner.result?.data ?? null) !== expected) {
+            done(null);
+            return;
+          }
+          store.put({ id: CONDEMNED, kind: 'meta', account: '', key: 'condemned', read_at: Infinity, used_at: 0, size: 0, data: true });
+          // Queue deletion while this transaction still holds the owner
+          // check. An open for a new store queues behind this deletion.
+          done({ deleted: deleteDatabase() });
+        };
+      }, { owned: false });
+      return result === null ? 'changed' : (await result.deleted) ? 'deleted' : 'blocked';
+    } catch (error) {
+      return error?.code === STORE_LOST ? 'missing' : 'blocked';
+    }
+  }
+  async function observeOwner() {
+    try {
+      return await run('readonly', (store, done) => {
+        const owner = store.get(OWNER);
+        const condemned = store.get(CONDEMNED);
+        condemned.onsuccess = () => done({ owner: owner.result?.data ?? null, condemned: condemned.result !== undefined });
+      }, { owned: false });
+    } catch (error) {
+      if (error?.code === STORE_LOST) return null;
+      throw error;
+    }
+  }
   const backend = {
     kind: 'indexeddb',
+    observeOwner,
     // Makes this sign-in's store: a store of another sign-in, one a wipe
     // marked, or one from before stores had owners is deleted first. False
     // when that delete did not happen: nothing of it is read.
     async claim() {
-      let found = null;
-      try {
-        found = await run(
-          'readonly',
-          (store, done) => {
-            const owner = store.get(OWNER);
-            const condemned = store.get(CONDEMNED);
-            condemned.onsuccess = () => done({ owner: owner.result?.data ?? null, condemned: condemned.result !== undefined });
-          },
-          { owned: false },
-        );
-      } catch (error) {
-        if (error?.code !== STORE_LOST) {
-          throw error;
-        }
-      }
+      const found = await observeOwner();
       if (found !== null && found.owner === signin && !found.condemned) {
         return true;
       }
-      if (found !== null && !(await backend.wipe())) {
-        return false;
+      if (found !== null) {
+        const wiped = await wipeOwned(found.owner);
+        if (wiped !== 'deleted' && wiped !== 'missing') return false;
       }
-      await run('readwrite', (store) => store.put({ id: OWNER, kind: 'meta', account: '', key: 'owner', read_at: Infinity, used_at: 0, size: 0, data: signin }), { make: true, owned: false });
-      return true;
+      return run('readwrite', (store, done) => {
+        const owner = store.get(OWNER);
+        const condemned = store.get(CONDEMNED);
+        condemned.onsuccess = () => {
+          if (condemned.result !== undefined || (owner.result !== undefined && owner.result.data !== signin)) return done(false);
+          store.put({ id: OWNER, kind: 'meta', account: '', key: 'owner', read_at: Infinity, used_at: 0, size: 0, data: signin });
+          done(true);
+        };
+      }, { make: true, owned: false });
     },
     get: (id) =>
       run('readonly', (store, done) => {
@@ -394,19 +428,9 @@ export function indexedBackend(idb, signin = null) {
       }),
     // Deletes the store, after marking it, so that if the delete fails or
     // is blocked by another tab, the store is still never read again and is
-    // deleted at its next claim. True only when it was deleted.
-    async wipe() {
-      try {
-        await run('readwrite', (store) => store.put({ id: CONDEMNED, kind: 'meta', account: '', key: 'condemned', read_at: Infinity, used_at: 0, size: 0, data: true }), { owned: false });
-      } catch {
-        // No store, or one that cannot be opened: the delete below says which.
-      }
-      return new Promise((resolve) => {
-        const request = idb.deleteDatabase(MAIL_DB);
-        request.onsuccess = () => resolve(true);
-        request.onerror = () => resolve(false);
-        request.onblocked = () => resolve(false);
-      });
+    // deleted at its next claim. A different owner's store is already safe.
+    async wipe(expected = signin) {
+      return (await wipeOwned(expected)) !== 'blocked';
     },
   };
   return backend;
@@ -421,9 +445,18 @@ export function deviceBackend(win, signin) {
 // Deletes what this device keeps of mail, store and all, when no cache of
 // this page holds it: a store an earlier page kept. True when it was
 // deleted, or there was none to delete.
-export async function wipeDevice(win) {
-  const backend = indexedBackend(win?.indexedDB);
-  return backend === null ? true : backend.wipe();
+export async function wipeDevice(win, signin, confirmSignedOut) {
+  const backend = indexedBackend(win?.indexedDB, signin);
+  if (backend === null) return true;
+  if (signin !== null) return backend.wipe();
+  try {
+    // For a freshly loaded signed-out page, observe the old owner before
+    // asking the install again. A new sign-in or a new owner vetoes the wipe.
+    const observed = await backend.observeOwner();
+    return observed === null || (await confirmSignedOut() && await backend.wipe(observed.owner));
+  } catch {
+    return false;
+  }
 }
 
 // When a record, or a part of one, was read from Gmail, and whether that is
