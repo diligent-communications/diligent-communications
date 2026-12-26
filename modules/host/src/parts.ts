@@ -19,7 +19,7 @@ import { githubIssueWork } from '../../effects/src/github-issues.ts';
 import { preparedWork } from '../../effects/src/prepared.ts';
 import { replyRecoveryPrivacyStep, replyRecoveryRollbackStep } from '../../effects/src/reply-recovery.ts';
 import { sentReplyReceipt, sendWork } from '../../effects/src/send.ts';
-import { hostedSmsStep, smsOutbox } from '../../effects/src/sms.ts';
+import { hostedSmsReadIndexes, hostedSmsStep, smsOutbox } from '../../effects/src/sms.ts';
 import { smsDeviceKeptChecks, smsDeviceWork } from '../../effects/src/sms-device.ts';
 import { textActionWork } from '../../effects/src/text-actions.ts';
 import { previewSms } from '../../effects/src/sms-preview.ts';
@@ -64,6 +64,7 @@ const assembledEffectsTables: Tables = {
     replyRecoveryPrivacyStep,
     ...effectsTables.steps.slice(HOST_EFFECTS_PRIVACY_INDEX),
     hostedSmsStep,
+    hostedSmsReadIndexes,
   ],
 };
 

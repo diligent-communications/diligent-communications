@@ -5,7 +5,7 @@ import type { Answer, AnyOperationResult, Call, KeptAnswerCheck, Operation, Outc
 import { OPEN_DOORS, levelOf, levelReaches, whoOf } from '../../../contracts/who.ts';
 import type { Caller, OpenDoor, Who } from '../../../contracts/who.ts';
 import { activityWrite } from '../../store/src/activity.ts';
-import { guardsHold, stillTrue } from '../../store/src/store.ts';
+import { guardsHold, readWithGuards, stillTrue } from '../../store/src/store.ts';
 import type { Store, Tables } from '../../store/src/store.ts';
 import { operationList } from './list.ts';
 
@@ -616,9 +616,7 @@ export function openDoor(options: {
     const requestId = operation.request_id ? String(check.input[REQUEST_ID_FIELD]) : null;
     // A slash cannot occur in a caller-supplied request ID. The person and
     // agents keep their existing keys, including those already in the store.
-    const scope = caller.kind === 'you' ? `session:${caller.session}` : actor;
-    const requestKey = requestId === null ? null : operation.request_scope === 'sms_v2' && scope !== null
-      ? `sms:v2/${scope}/${requestId}` : caller.kind === 'device' ? `device:${caller.id}/${requestId}` : requestId;
+    const requestKey = requestId === null ? null : keyFor(operation, caller, requestId);
     const strict = operation.request_scope === 'sms_v2' ? 'guard-or-request' : undefined;
     const landWorkRefusal = async (plan: BoundedRefusal) => {
       try {
@@ -757,7 +755,25 @@ export function openDoor(options: {
       }
 
       const [authority] = reader.kind === 'agent' ? standingNow() : [];
-      const outcome = await work[name]!({ caller: reader, input: check.input, now: at, run, ...(authority === undefined ? {} : { authority }) });
+      const result = await work[name]!({ caller: reader, input: check.input, now: at, run, ...(authority === undefined ? {} : { authority }) });
+      let outcome = result;
+      if (result.requestResolution !== undefined) {
+        if (reader.kind !== 'you' || ownerViewGuard === undefined) return { answer: refusal('not_allowed') };
+        if (operation.request_scope !== 'sms_v2' || operation.bookkeeping !== true || operation.changes || requestKey !== null) {
+          throw new Error(`${name} cannot resolve a saved request.`);
+        }
+        const resolution = result.requestResolution;
+        const target = operations.get(resolution.operation);
+        if (target?.request_scope !== 'sms_v2' || target.level !== 'you' || !target.request_id ||
+            (work[target.name] as WorkWithKeptHooks)[KEPT_FINGERPRINT] !== undefined) {
+          throw new Error(`${name} cannot resolve requests for ${resolution.operation}.`);
+        }
+        const approval = checkInput(target, resolution.input);
+        if (!approval.ok) return { answer: refusal('invalid_input', approval.about) };
+        const key = keyFor(target, reader, String(approval.input[REQUEST_ID_FIELD]));
+        const fingerprint = await fingerprintOf(target.name, who, approval.input);
+        outcome = { ...result, ...resolveKeptRequest(key, fingerprint, at, resolution, result.answer) };
+      }
       const { answer } = outcome;
       if (!Object.hasOwn(operation.results, answer.result) && !Object.hasOwn(ANY_OPERATION_RESULTS, answer.result)) {
         throw new Error(`${name} answered ${answer.result}, which is not one of its named results.`);
@@ -767,6 +783,23 @@ export function openDoor(options: {
       // back is an error, so no answer of that name is ever kept.
       if (answer.result === DOOR_OFF) {
         throw new Error(`The work of ${name} answered ${DOOR_OFF}, which only the door answers.`);
+      }
+      if (outcome.snapshotRead !== undefined) {
+        if (requestKey !== null || operation.changes || outcome.writes !== undefined || outcome.finalCheck !== undefined ||
+            outcome.afterLanding !== undefined || outcome.landingRead !== undefined || outcome.recordedAnswer !== undefined) {
+          throw new Error(`${name} cannot combine a read snapshot with a landing.`);
+        }
+        skipSeenFallback();
+        const rows = await readWithGuards(store, [...(ownerViewGuard === undefined ? [] : [ownerViewGuard]), ...standingNow()],
+          outcome.snapshotRead.statement);
+        if (rows !== null) {
+          const read = await outcome.snapshotRead.answer(rows);
+          if (!Object.hasOwn(operation.results, read.result)) throw new Error(`${name} read an unnamed result.`);
+          return { answer: read };
+        }
+        const turned = await readAgain();
+        if (turned !== null) return turned;
+        continue;
       }
       const isUnkept = (operation.not_kept ?? []).includes(answer.result);
       let keptEntry: { requestKey: string; fingerprint: string; answerJson: string; keptAt: string } | undefined;
@@ -1027,6 +1060,39 @@ export function openDoor(options: {
   }
 
   return door;
+}
+
+function keyFor(operation: Operation, caller: Caller, request: string): string {
+  const scope = caller.kind === 'you' ? `session:${caller.session}` : whoOf(caller);
+  if (operation.request_scope === 'sms_v2' && scope !== null) return `sms:v2/${scope}/${request}`;
+  return caller.kind === 'device' ? `device:${caller.id}/${request}` : request;
+}
+
+function resolveKeptRequest(
+  key: string, fingerprint: string, at: Date, resolution: NonNullable<Outcome['requestResolution']>, absent: Answer,
+): Pick<Outcome, 'writes' | 'landingRead'> {
+  const { visible, answer } = resolution;
+  // The original request treats this reserved fingerprint as a reused ID.
+  // The primary key and its approval's vacant-key guard serialize both landings.
+  const retired = `retired:${fingerprint}`;
+  return {
+    writes: [{
+      sql: `INSERT INTO operations_requests (request_id, fingerprint, answer, kept_at)
+        SELECT ?, ?, ?, ? WHERE EXISTS (${visible.sql}) ON CONFLICT(request_id) DO NOTHING`,
+      values: [key, retired, JSON.stringify(refusal('request_id_reused')), at.toISOString(), ...visible.values],
+    }],
+    landingRead: {
+      statement: {
+        sql: `SELECT fingerprint, answer FROM operations_requests WHERE request_id = ? AND EXISTS (${visible.sql})`,
+        values: [key, ...visible.values],
+      },
+      answer(rows) {
+        const [kept] = rows as { fingerprint: string; answer: string }[];
+        if (kept?.fingerprint === retired) return answer(null);
+        return kept?.fingerprint === fingerprint ? answer(JSON.parse(kept.answer) as Answer) : absent;
+      },
+    },
+  };
 }
 
 // A fingerprint of who asked for what. The same request ID with a different

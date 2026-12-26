@@ -51,7 +51,7 @@
         <div class="brief-main">
           <header class="view-head">
             <a class="back" href="#/settings?part=activity" data-brief-history-back hidden>Back to Settings</a>
-            <h1 id="brief-title" data-brief-title>The Brief</h1>
+            <h1 id="brief-title" data-brief-title tabindex="-1">The Brief</h1>
           </header>
           <!-- The saved views, then one row of tools: the filter and the grid's own controls, and at its end the controls for views and for the person's own fields. The views and those two controls are shown with any Brief, an empty one too. How many matters the filter shows has a place of its own, kept whether it says anything or not, so nothing moves when it does. The filter's label is also its hint, shown in the box where the row has no room for the label beside it. -->
           <div class="brief-bars">
@@ -63,6 +63,7 @@
                 <span class="filter-label">Filter these matters</span>
                 <input type="search" data-filter maxlength="200" autocomplete="off" spellcheck="false" placeholder="Filter these matters">
               </label>
+              <button type="button" class="button button-quiet" data-sms-pending-review aria-haspopup="dialog" hidden>Pending review</button>
               <!-- The grid component's own controls: grouping, columns and its layout. -->
               <div class="grid-tools" data-grid-toolbar></div>
             </div>

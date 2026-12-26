@@ -368,6 +368,16 @@ export type Outcome = {
   recordedRefusal?: { answer: Answer; possible: boolean; checks?: readonly Write[] };
   // Read rows in statement order in the same landing as the authority check.
   landingRead?: { statement: Write | readonly Write[]; answer: (rows: unknown[]) => Answer | Promise<Answer> };
+  // Read the answer and check standing in one snapshot, with no bookkeeping writes.
+  snapshotRead?: { statement: Write; answer: (rows: unknown[]) => Answer | Promise<Answer> };
+  // An owner view's bookkeeping read of a particular SMS approval. If the
+  // request is missing, reserve its key in the same landing as the read.
+  requestResolution?: {
+    operation: string;
+    input: Record<string, unknown>;
+    visible: Write;
+    answer: (saved: Answer | null) => Answer;
+  };
   // An unkeyed read that must persist bookkeeping before reading its answer.
   afterLanding?: () => Promise<Answer>;
   // Who this call is recorded under, when it is not the caller as identified:

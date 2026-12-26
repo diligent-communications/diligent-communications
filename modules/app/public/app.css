@@ -2646,6 +2646,18 @@ main > section[data-view="texts"] {
   margin: var(--base-size-12) 0 var(--base-size-8);
 }
 
+[data-sms-pending-review] {
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .brief-tools:has(> [data-sms-pending-review]:not([hidden])) > .filter {
+    flex: 1 1 min(10rem, 55%);
+    min-width: 0;
+  }
+}
+
 .filter {
   display: inline-flex;
   align-items: center;

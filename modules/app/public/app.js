@@ -6,7 +6,7 @@
 
 import { FILE_BYTES, FILE_FRAME_TYPE, FRAME_PAGES, FRAME_SANDBOX, MAIL_FILE_LIMIT, MAIL_KEEP_MS, canDownload, fileFrameOf, fileSizeWords, bodiesAhead, rowFromThread, changeLine, changeTurns, changedRow, deviceBackend, followChanges, frameReport, isPlaceKey, joinThread, labelChoices, leavesPlace, mailActions, mailCache, mailCost, mailRowWords, mailWhen, oppositeChange, orderPutBack, pacer, placeInput, placeIsStale, placeList, placeName, rowsItChanged, stampThread, threadReadAt, tooOld, warmOrder, wipeDevice } from './mail.js';
 import { mailWriter } from './mail-write.js';
-import { mountSmsComposer } from './sms-composer.js';
+import { drawSmsProposalList, mountSmsComposer, smsProposalWords } from './sms-composer.js';
 import { replySource } from './sms-drafts.js';
 import { callDirection, callOriginal, makeCallsView } from './calls.js';
 import { makeContactsView } from './contacts.js';
@@ -575,6 +575,7 @@ let smsConcealed = false;
 let smsVisibility = 0;
 let proofRead = 0;
 let smsMount = null;
+const smsPending = new Map();
 
 async function send(operation, input, signal, smsView, { checkSignedOut = false } = {}) {
   const session = drawn.session;
@@ -604,14 +605,22 @@ async function send(operation, input, signal, smsView, { checkSignedOut = false 
         if (next !== null && next !== viewProof && document.visibilityState !== 'hidden') {
           smsConcealed = false;
         }
+        const previousHostedSms = hostedSms;
         viewProof = next;
         viewSignin = nextSignin;
         hostedSms = next !== null && response.headers.get('x-diligent-hosted-sms') === 'v2';
+        if (hostedSms && !previousHostedSms) startBriefSmsReview();
+        if (!hostedSms && previousHostedSms) {
+          smsPending.clear();
+          resetBriefSmsReview();
+          retireSmsMount();
+        }
       }
     }
   } catch {
     answer = framed ? FILE_BROKEN : NO_ANSWER;
   }
+  if (smsView !== undefined && signal?.aborted) return SESSION_ENDED;
   if (session !== drawn.session || (probe !== 0 && probe !== proofRead && answer?.result === 'not_signed_in')) {
     return SESSION_ENDED;
   }
@@ -918,7 +927,9 @@ function latest(token) {
 // signs out, and when the install answers that no one is signed in here.
 function forgetSession({ fromPeer = false, confirmedSignOut = false, began = false, proof = viewProof, signin = viewSignin, refused = false } = {}) {
   closeAttachmentAccess();
+  smsPending.clear();
   retireSmsMount();
+  resetBriefSmsReview();
   viewProof = null;
   viewSignin = null;
   hostedSms = false;
@@ -5187,6 +5198,7 @@ async function renderBrief(token, current, counts, stateRefresh, { deferCountEff
   document.querySelector('[data-brief-history-back]').hidden = show !== 'history';
   if (answer.result !== 'brief') {
     view.brief = null;
+    resetBriefSmsReview();
     state.textContent = 'The Brief could not be loaded.';
     state.hidden = false;
     retry.hidden = false;
@@ -5213,6 +5225,7 @@ async function renderBrief(token, current, counts, stateRefresh, { deferCountEff
     lineLabels: view.lineLabels, fields: view.fields, values: answer.values ?? {}, calendar: view.calendar, github: view.github });
   view.matters = new Map(answer.groups.flatMap((group) => group.matters).map((matter) => [matter.id, matter]));
   rowsReady = true;
+  if (show === 'brief') startBriefSmsReview();
   if (pendingBriefBack?.origin === (location.hash || '#/')) pendingBriefBack.token = token;
   await drawBrief(stateRefresh ? current : null, rowContinuation);
   return { list: answer, prepainted: prepaintCounts && paint.some(({ old, value }) => old !== value) ? paint : null };
@@ -5240,7 +5253,7 @@ async function drawBriefRows(current, rowContinuation) {
   const total = KIND_ORDER.reduce((sum, kind) => sum + view.brief[kind].length, 0);
   const shown = Object.fromEntries(KIND_ORDER.map((kind) => [kind, filterRows(view.brief[kind], view.filter)]));
   const showing = KIND_ORDER.reduce((sum, kind) => sum + shown[kind].length, 0);
-  tools.hidden = total === 0;
+  tools.hidden = total === 0 && document.querySelector('[data-sms-pending-review]').hidden;
   kinds.hidden = showing === 0;
   if (total === 0) {
     state.textContent = view.show === 'history' ? 'No completed or dismissed matters.' : emptyLine(view.show === 'waiting');
@@ -6157,25 +6170,32 @@ function smsReplyControl(input) {
   const result = el('div', { role: 'status' });
   const slot = el('div');
   host.append(button, result, slot);
-  const current = () => hostedSms && proof === viewProof && session === drawn.session &&
-    route === location.hash && host.isConnected;
-  const scoped = async (operation, data, live = current) => {
+  const sameSession = () => hostedSms && proof === viewProof && session === drawn.session;
+  const current = () => sameSession() && route === location.hash && host.isConnected;
+  const scoped = async (operation, data, live, write = false) => {
     if (smsConcealed || !live()) return SESSION_ENDED;
+    const visibility = smsVisibility;
     const answer = await send(operation, data, undefined, proof);
-    return live() ? answer : SESSION_ENDED;
+    if (!sameSession()) return SESSION_ENDED;
+    return write || (live() && visibility === smsVisibility) ? answer : SESSION_ENDED;
   };
   button.addEventListener('click', async () => {
     if (button.disabled || smsConcealed || !current()) return;
     button.disabled = true;
     try {
-      const preview = await scoped('text_send_preview', source);
-      if (smsConcealed || !current()) return;
+      const generation = briefSmsRouteGeneration;
+      const visibility = smsVisibility;
+      const opening = () => current() && generation === briefSmsRouteGeneration && visibility === smsVisibility && !smsConcealed;
+      const owner = await call('whoami');
+      if (!opening() || owner.result !== 'you') return;
+      const preview = await scoped('text_send_preview', source, opening);
+      if (!opening()) return;
       if (!['eligible', 'no_line'].includes(preview.result)) {
         result.textContent = preview.description;
         return;
       }
-      const draft = await scoped('text_draft_get', { key: preview.key });
-      if (smsConcealed || !current()) return;
+      const draft = await scoped('text_draft_get', { key: preview.key }, opening);
+      if (!opening()) return;
       result.textContent = preview.result === 'no_line' ? preview.description : '';
       retireSmsMount();
       const opened = { route, editor: null, restore: (focus) => {
@@ -6184,11 +6204,21 @@ function smsReplyControl(input) {
       } };
       smsMount = opened;
       button.hidden = true;
-      const live = () => smsMount === opened && current();
+      const live = () => smsMount === opened && current() && generation === briefSmsRouteGeneration;
       opened.live = live;
       opened.editor = mountSmsComposer(slot, {
-        source, preview, draft, isCurrent: live, canAct: () => !smsConcealed,
-        call: (operation, data) => scoped(operation, data, live),
+        source, preview, draft, unresolved: smsPending, isCurrent: live, canAct: () => !smsConcealed,
+        async call(operation, data) {
+          const trackedWrite = ['text_send', 'text_action_decide', 'text_send_cancel'].includes(operation);
+          const answer = await scoped(operation, data, live, trackedWrite);
+          const recoveredProposal = operation === 'text_send_resolve' && data.approval === 'text_action_decide' &&
+            answer.result === 'resolved' && answer.outcome === 'approved';
+          if ((operation === 'text_action_decide' || recoveredProposal) && sameSession()) {
+            const scope = briefSmsScope();
+            if (scope) void readBriefSmsProposals(scope);
+          }
+          return answer;
+        },
         openOriginal(target) {
           if (smsConcealed || !live()) return;
           const destination = target.kind === 'conversation'
@@ -6211,9 +6241,161 @@ function smsReplyControl(input) {
   return host;
 }
 
+const BRIEF_SMS_REFRESH_MS = 30_000;
+let briefSmsRead = null;
+let briefSmsTimer;
+let briefSmsDialog = null;
+let briefSmsActions = null;
+let briefSmsRoute = null;
+let briefSmsRouteGeneration = 0;
+
+function briefSmsHere() {
+  const { path, params } = readRoute();
+  return briefListMode(params) === 'brief' && viewsFor(path, screenIs(MATTER_BESIDE)).brief;
+}
+
+function paintBriefSmsCount(count) {
+  const button = document.querySelector('[data-sms-pending-review]');
+  button.hidden = count === 0;
+  const label = `Pending review (${count})`;
+  if (count > 0 && button.textContent !== label) button.textContent = label;
+  if (view.brief !== null) {
+    const tools = document.querySelector('[data-brief-tools]');
+    tools.hidden = count === 0 && !KIND_ORDER.some((kind) => view.brief[kind].length > 0);
+  }
+}
+
+function closeBriefSmsReview(review, restore) {
+  if (briefSmsDialog !== review) return;
+  briefSmsDialog = null;
+  review.detail.abort();
+  if (review.dialog.open) review.dialog.close();
+  review.dialog.remove();
+  if (restore && review.current()) {
+    const target = [review.button, document.querySelector('[data-filter]'), document.querySelector('[data-brief-title]')]
+      .find((node) => node?.isConnected && !node.disabled && visibleControl(node));
+    target?.focus({ preventScroll: true });
+  }
+}
+
+function resetBriefSmsReview() {
+  clearInterval(briefSmsTimer);
+  briefSmsTimer = undefined;
+  briefSmsRead?.abort();
+  briefSmsRead = null;
+  briefSmsActions = null;
+  if (briefSmsDialog) closeBriefSmsReview(briefSmsDialog, false);
+  paintBriefSmsCount(0);
+}
+
+function briefSmsScope() {
+  const visible = () => hostedSms && !smsConcealed && document.visibilityState !== 'hidden' && briefSmsHere() && view.brief !== null;
+  if (viewProof === null || !visible()) return null;
+  const proof = viewProof;
+  const session = drawn.session;
+  const route = location.hash;
+  const generation = briefSmsRouteGeneration;
+  const visibility = smsVisibility;
+  const current = () => proof === viewProof && session === drawn.session && route === location.hash &&
+    generation === briefSmsRouteGeneration && visibility === smsVisibility && visible();
+  return { current, read: (operation, input = {}, signal) => send(operation, input, signal, proof) };
+}
+
+async function readBriefSmsProposals(scope) {
+  if (!scope.current() || briefSmsRead !== null) return;
+  const read = new AbortController();
+  briefSmsRead = read;
+  const answer = await scope.read('text_action_list', {}, read.signal);
+  if (read !== briefSmsRead || !scope.current()) return;
+  briefSmsRead = null;
+  if (answer?.result !== 'listed' || !Array.isArray(answer.actions)) {
+    briefSmsDialog?.renderList?.(null);
+    return;
+  }
+  briefSmsActions = answer.actions;
+  paintBriefSmsCount(briefSmsActions.length);
+  briefSmsDialog?.renderList?.(briefSmsActions);
+}
+
+function startBriefSmsReview() {
+  if (briefSmsTimer !== undefined) return;
+  const scope = briefSmsScope();
+  if (!scope) return;
+  briefSmsTimer = setInterval(() => void readBriefSmsProposals(scope), BRIEF_SMS_REFRESH_MS);
+  void readBriefSmsProposals(scope);
+}
+
+async function openBriefSmsReview(button) {
+  const scope = briefSmsScope();
+  if (!scope || button.hidden || briefSmsDialog) return;
+  const content = el('div', { class: 'sms-composer-actions' });
+  const status = el('p', { class: 'field-value', role: 'status', text: 'Loading proposed texts…' });
+  const close = el('button', { type: 'button', class: 'button', text: 'Close', autofocus: true });
+  const dialog = el('dialog', { class: 'agent-dialog', 'aria-labelledby': 'sms-pending-heading', 'data-sms-pending-dialog': true },
+    el('h3', { id: 'sms-pending-heading', text: 'Pending review' }), status, content,
+    el('div', { class: 'agent-dialog-actions' }, close));
+  const detail = new AbortController();
+  const review = { current: scope.current, dialog, button, detail, renderList: null };
+  const current = () => briefSmsDialog === review && scope.current();
+  const dismiss = () => closeBriefSmsReview(review, true);
+  briefSmsDialog = review;
+  close.addEventListener('click', dismiss);
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener('close', dismiss);
+  document.body.append(dialog);
+  dialog.showModal();
+
+  const addButton = (where, label, handler) => {
+    const item = el('button', { type: 'button', class: 'button button-quiet', text: label, onclick: () => {
+      if (current() && !item.disabled && where.contains(item)) return handler(item);
+    } });
+    where.append(item);
+  };
+  let detailRead = 0;
+  const drawList = () => {
+    detailRead += 1;
+    close.focus({ preventScroll: true });
+    content.replaceChildren();
+    status.textContent = 'Loading proposed texts…';
+    let displayedList;
+    review.renderList = (actions) => {
+      if (!current()) return;
+      if (actions === null) {
+        if (displayedList === undefined) status.textContent = 'Proposed texts could not be loaded.';
+        return;
+      }
+      const list = JSON.stringify(actions);
+      if (list === displayedList) return;
+      displayedList = list;
+      if (content.contains(document.activeElement)) close.focus({ preventScroll: true });
+      content.replaceChildren();
+      status.textContent = '';
+      drawSmsProposalList(content, actions, addButton, readAction);
+    };
+    review.renderList(briefSmsActions);
+  };
+  const readAction = async (action) => {
+    review.renderList = null;
+    const ticket = ++detailRead;
+    const answer = await scope.read('text_action_get', { action }, detail.signal);
+    if (!current() || ticket !== detailRead) return;
+    content.replaceChildren();
+    status.textContent = answer?.result === 'action' && answer.action?.id === action
+      ? smsProposalWords(answer.action, view.lineLabels.get(answer.action.line))
+      : 'This proposal could not be opened. Check the list again.';
+    addButton(content, 'Back to proposed texts', drawList);
+    content.querySelector('button').focus({ preventScroll: true });
+  };
+  drawList();
+}
+
 function concealSms() {
   smsVisibility += 1;
   smsConcealed = true;
+  resetBriefSmsReview();
   smsMount?.editor?.conceal();
 }
 
@@ -6229,6 +6411,7 @@ async function revalidateSms() {
     smsConcealed = false;
     if (smsMount?.live()) smsMount.editor.reveal();
     else retireSmsMount();
+    startBriefSmsReview();
   } else if (viewProof !== null && (proof === null || session !== drawn.session)) {
     smsConcealed = false;
     void rerender();
@@ -12328,6 +12511,10 @@ function wireBriefColumnMotion(toolbar) {
 
 async function rerender(counts = null, { stateRefresh = false, keepMatter = null, reconcile = true, afterBrief = null, rowContinuation = null } = {}) {
   if (smsMount?.route !== location.hash) retireSmsMount();
+  if (briefSmsRoute !== location.hash || !briefSmsHere()) {
+    resetBriefSmsReview();
+    briefSmsRoute = location.hash;
+  }
   if (briefMailLaunch !== null && briefMailLaunch.route !== location.hash) {
     const recovery = mailRecoveryRoute(briefMailLaunch.account);
     if (recovery?.thread !== briefMailLaunch.thread || recovery?.message !== briefMailLaunch.message) briefMailLaunch = null;
@@ -12656,6 +12843,8 @@ if (typeof document !== 'undefined') {
       message: texts.selected?.thread ? '' : (texts.selected?.message ?? ''),
     });
   });
+  const pendingReview = document.querySelector('[data-sms-pending-review]');
+  pendingReview.addEventListener('click', () => openBriefSmsReview(pendingReview));
   document.querySelector('[data-texts-search]').addEventListener('submit', (event) => {
     event.preventDefault();
     const words = document.querySelector('[data-texts-words]').value.trim();
@@ -12967,7 +13156,15 @@ if (typeof document !== 'undefined') {
     }
     if (pendingBriefBack && !event.target.closest('.tabulator-row')) pendingBriefBack = null;
   });
-  window.addEventListener('hashchange', () => {
+  window.navigation?.addEventListener('navigate', (event) => {
+    if (event.hashChange) briefSmsRouteGeneration += 1;
+  });
+  window.addEventListener('hashchange', (event) => {
+    if (event?.oldURL !== event?.newURL || previousHash !== location.hash) {
+      briefSmsRouteGeneration += 1;
+      resetBriefSmsReview();
+      retireSmsMount();
+    }
     clearSnoozeRefusal();
     briefFocusIntent += 1;
     if (matterLinkEntry?.href === previousHash && matterLinkEntry.origin === location.hash) {

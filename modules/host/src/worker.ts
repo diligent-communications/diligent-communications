@@ -40,6 +40,7 @@ import { trialTallies } from './trial-tallies.ts';
 const COOKIE_SECONDS = 400 * 86_400;
 const VIEW_SESSION_HEADER = 'x-diligent-view-session';
 const SMS_OPERATIONS = new Set(operationList.filter((op) => op.request_scope === 'sms_v2').map((op) => op.name));
+const SMS_ADVISORY = new Set(['text_action_list', 'text_action_get', 'text_send_status']);
 
 async function smsViewSession(session: string): Promise<string> {
   const bytes = new TextEncoder().encode(`diligent-sms-view:${session}`);
@@ -203,7 +204,8 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
 
   // An exhausted proposal refusal can be entirely read-only on an upgraded
   // install, including when the Prepare agent calls it through MCP.
-  const readFirst = env.HOSTED_SMS === 'on' && (name === 'text_action_prepare' || isAgentConnection);
+  const advisory = SMS_ADVISORY.has(name);
+  const readFirst = advisory || (env.HOSTED_SMS === 'on' && (name === 'text_action_prepare' || isAgentConnection));
   const store = await openStore(env.DB, PART_TABLES, undefined, { readFirst });
   const access = openAccess({ store, setupCode: env.SETUP_CODE, ownerReset: eraseAllRecovery });
   const key = await readKey(env.SIGN_IN_KEY);
@@ -324,7 +326,7 @@ async function answer(request: Request, env: InstallEnv, ctx: ExecutionContext, 
     return json(200, refusal(caller.kind === 'nobody' ? 'not_signed_in' : 'not_allowed'));
   }
   const privateReplyGuard = privateReply && caller.kind === 'you' ? access.captureHealth.sessionHolds(caller.session) : ownerViewGuard;
-  const ran = await doorFor(automaticDirectFeeder, privateReplyGuard, privateReply).run(caller, name, input, seen, standing);
+  const ran = await doorFor(automaticDirectFeeder, privateReplyGuard, privateReply).run(caller, name, input, advisory ? [] : seen, standing);
   const file = fileOf(ran.answer);
   if (file !== undefined) {
     return fileFrame(ran.answer, file);
@@ -425,7 +427,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       const tally = trialTallies('schedule');
       try {
         const store = await openStore(env.DB, PART_TABLES);
-        await pruneSmsPayloads(store);
+        await pruneSmsPayloads(store, smsResolution(store));
         await prunePreparedReplies(store, new Date(controller.scheduledTime));
         await pruneCalls(store, new Date(controller.scheduledTime));
         await replyRecovery(store, recoveryClock).prune();

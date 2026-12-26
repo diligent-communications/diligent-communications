@@ -150,6 +150,7 @@ test('the operations list is well formed: unique lowercase names, and the operat
     'effects.text_send_pending',
     'effects.text_send_preview',
     'effects.text_send_read',
+    'effects.text_send_resolve',
     'effects.text_send_settle',
     'effects.text_send_status',
     'links.link_accept_person',
@@ -375,6 +376,7 @@ test('the levels, request IDs and named results are the ones the operations tabl
     text_send: ['you', true, 'accepted changed_since unavailable unresolved'],
     text_send_cancel: ['you', true, 'cancelled found not_found unavailable'],
     text_send_status: ['you', false, 'found not_found unavailable'],
+    text_send_resolve: ['you', false, 'not_found resolved retired unavailable'],
     text_send_origin: ['you', false, 'found not_found unavailable'],
     text_send_attempt_status: ['you', false, 'found not_found unavailable'],
     text_send_preview: ['you', false, 'eligible missing no_line unavailable'],
@@ -458,14 +460,12 @@ test('the levels, request IDs and named results are the ones the operations tabl
       ['effects', 'draft_get', false],
       ['effects', 'send_status', false],
       ['effects', 'text_draft_get', false],
-      ['effects', 'text_send_status', false],
+      ['effects', 'text_send_resolve', false],
       ['effects', 'text_send_origin', false],
       ['effects', 'text_send_attempt_status', false],
       ['effects', 'text_send_pending', false],
       ['effects', 'text_send_read', false],
       ['effects', 'text_send_disposition', false],
-      ['effects', 'text_action_list', false],
-      ['effects', 'text_action_get', false],
       ['effects', 'event_status', false],
       ['effects', 'github_issue_read', false],
     ],
@@ -489,17 +489,17 @@ test("the door's contract names every read that may write bookkeeping, as the op
   const sorting = marked.filter((operation) => operation.part === 'sorting');
   const others = marked.filter((operation) => operation.part !== 'sorting');
   assert.deepEqual(others.map((operation) => operation.name), ['contacts_preview', 'source_open', 'capture_report', 'draft_get',
-    'send_status', 'text_draft_get', 'text_send_status', 'text_send_origin', 'text_send_attempt_status',
-    'text_send_pending', 'text_send_read', 'text_send_disposition', 'text_action_list', 'text_action_get', 'event_status', 'github_issue_read']);
+    'send_status', 'text_draft_get', 'text_send_resolve', 'text_send_origin', 'text_send_attempt_status',
+    'text_send_pending', 'text_send_read', 'text_send_disposition', 'event_status', 'github_issue_read']);
   const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen',
     'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
   // The sentence that says which reads they are, and its count, from the list.
   assert.ok(
-    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_draft_get\`, \`text_send_status\`, \`text_send_origin\`, \`text_send_attempt_status\`, \`text_send_pending\`, \`text_send_read\`, \`text_send_disposition\`, \`text_action_list\`, \`text_action_get\`, \`event_status\` and \`github_issue_read\``),
+    contract.includes(`The ${words[marked.length]} that say so are [sorting](../sorting/CONTEXT.md)'s ${words[sorting.length]} reads, whose step 9 says what is written and why, [people](../people/CONTEXT.md)'s \`contacts_preview\`, [sources](../sources/CONTEXT.md)' \`source_open\` and \`capture_report\`, and [effects](../effects/CONTEXT.md)' \`draft_get\`, \`send_status\`, \`text_draft_get\`, \`text_send_resolve\`, \`text_send_origin\`, \`text_send_attempt_status\`, \`text_send_pending\`, \`text_send_read\`, \`text_send_disposition\`, \`event_status\` and \`github_issue_read\``),
     'the sentence on reads that write bookkeeping',
   );
   // And the check row that names them.
-  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_draft_get\`, \`text_send_status\`, \`text_send_origin\`, \`text_send_attempt_status\`, \`text_send_pending\`, \`text_send_read\`, \`text_send_disposition\`, \`text_action_list\`, \`text_action_get\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
+  assert.ok(contract.includes(`| The reads that say \`bookkeeping\` are sorting's ${words[sorting.length]}, \`contacts_preview\`, \`source_open\`, \`capture_report\`, \`draft_get\`, \`send_status\`, \`text_draft_get\`, \`text_send_resolve\`, \`text_send_origin\`, \`text_send_attempt_status\`, \`text_send_pending\`, \`text_send_read\`, \`text_send_disposition\`, \`event_status\` and \`github_issue_read\` |`), 'the check row');
   // No other count of them is left behind.
   assert.equal(/The (four|five|six|seven|eight) that say so are|are sorting's four \|/.test(contract), false);
 });
