@@ -2345,15 +2345,37 @@ test('a later check closes as withdrawn a claim the refusal closed after the del
   const withdrawal = await slow.run(you, 'send_withdraw', one.where);
   assert.equal(withdrawal.result, 'outcome_unknown');
   assert.equal(one.box.drafts.size, 0);
-  assert.deepEqual((await rows(one)).map((row) => [row.state, row.deleted_at !== null]), [['open', true]]);
+  const afterDelete = await rows(one);
+  assert.deepEqual(afterDelete.map((row) => [row.state, row.deleted_at !== null]), [['open', true]]);
+  const deletedAt = afterDelete[0]!.deleted_at;
   slow.gmailBehaves(() => 'answer');
   release();
   const closed = await sending;
   assert.deepEqual([closed.result, closed.reason], ['not_sent', 'refused']);
-  assert.deepEqual((await rows(one)).map((row) => [row.state, row.deleted_at !== null]), [['not_sent', true]]);
+  const afterRefusal = await rows(one);
+  assert.deepEqual(afterRefusal.map((row) => [row.state, row.deleted_at]), [['not_sent', deletedAt]]);
+
+  // An empty-string continuation leaves the Sent search incomplete.
+  const sentQuery = `rfc822msgid:${afterRefusal[0]!.message_id}`;
+  const partialSearches: URLSearchParams[] = [];
+  slow.gmailBehaves((request, url) => {
+    if (!isSearch(request)) return 'answer';
+    partialSearches.push(url.searchParams);
+    return { status: 200, body: { resultSizeEstimate: 0, messages: [], nextPageToken: '' } };
+  });
+  const checked = await slow.run(you, 'send_status', one.where);
+  assert.deepEqual(partialSearches.map((query) => [query.get('q'), query.getAll('labelIds'), query.get('pageToken')]),
+    [[sentQuery, ['SENT'], null]]);
+  assert.deepEqual([checked.result, checked.reason], ['not_sent', 'refused']);
+  assert.deepEqual((await rows(one)).map((row) => [row.state, row.reason, row.deleted_at]), [['not_sent', 'refused', deletedAt]]);
+
+  slow.gmailBehaves((request) => isSearch(request) ? { status: 200, body: { resultSizeEstimate: 0, messages: [] } } : 'answer');
+  const beforeWholeCheck = slow.gmail.calls.length;
   assert.equal((await slow.run(you, 'send_status', one.where)).result, 'withdrawn');
+  assert.deepEqual(calls(beforeWholeCheck, slow), [`GET messages ${sentQuery}`]);
   assert.deepEqual(await states(one), ['withdrawn']);
   assert.equal(sends(from, slow), 1);
+  assert.equal(slow.gmail.calls.slice(from).filter((request) => request.method === 'DELETE').length, 1);
 });
 
 test("Gmail's own word that it took the mail stands over anything written meanwhile", async (t) => {
