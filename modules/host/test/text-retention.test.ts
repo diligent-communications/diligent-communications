@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Write } from '../../../contracts/operation.ts';
+import { connect, signedInScreen } from '../../connections/test/helpers/connect.ts';
+import { PRETEND_ACCOUNTS, pretendSetup } from '../../connections/test/helpers/pretend-google.ts';
+import { replyRecovery } from '../../effects/src/reply-recovery.ts';
 import { pruneInboundTexts } from '../../sources/src/text-add.ts';
 import { openStore } from '../../store/src/store.ts';
 import type { Store } from '../../store/src/store.ts';
 import { PART_TABLES } from '../src/parts.ts';
-import { startInstall } from './helpers/local-install.ts';
+import { madeUp, startInstall } from './helpers/local-install.ts';
 
 const DAY = 86_400_000;
 const id = (n: number) => n.toString(16).padStart(32, '0');
@@ -15,7 +18,7 @@ const ids = 'WITH RECURSIVE ids(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM id
 const direction = "CASE WHEN n BETWEEN 208 AND 1207 THEN 'out' ELSE 'in' END";
 const via = "CASE WHEN n % 2 = 0 THEN 'sms' ELSE 'mms' END";
 
-test('the Host upgrades a seeded store and catches up on expired inbound bodies in bounded batches', async (t) => {
+test('the Host upgrades and sweeps expired inbound bodies in bounded batches even when reply recovery fails', async (t) => {
   const install = await startInstall();
   t.after(() => install.close());
   const db = await install.database() as unknown as D1Database;
@@ -69,9 +72,22 @@ test('the Host upgrades a seeded store and catches up on expired inbound bodies 
   const preserved = await sample();
   assert.deepEqual(await cleared(), []);
 
+  // Recovery uses the database clock. Its prepared-reply marker is still
+  // live at the simulated wake times, so only the recovery prune hits the fault.
+  assert.equal(await seed.land([
+    { sql: `INSERT INTO effects_reply_recovery (receipt, account, thread, parent, draft, version, words, quote_omitted, expires_at)
+      VALUES ('fixture-recovery', 'fixture-box', 'thread', 'parent', 'draft', 'v1', 'Fixture edit', 0, ?)`,
+      values: [after(2_700_000).toISOString()] },
+    { sql: `CREATE TRIGGER stop_fixture_recovery_prune BEFORE DELETE ON effects_reply_recovery
+      BEGIN SELECT json('fixture recovery prune failure'); END`, values: [] },
+  ]), 'landed');
+  // This runtime error propagates through the store's batch call.
+  await assert.rejects(replyRecovery(seed).prune(), /malformed JSON/);
+  const recovery = () => seed.rows('SELECT receipt FROM effects_reply_recovery');
+
   // The first wake after a missed midnight also applies the index migration.
   await install.scheduled(after(600_000));
-  assert.deepEqual(await cleared(), [...firstThrough(99), id(205)]);
+  assert.deepEqual(await cleared(), [...firstThrough(99), id(205)], 'the first affected wake clears 100 bodies');
   const afterUpgrade = await seed.rows<{ part: string; step: number }>(ledger);
   assert.deepEqual(afterUpgrade.filter(({ part, step }) => part !== 'sources' || step !== 39), beforeUpgrade);
   assert.equal(afterUpgrade.length, 129);
@@ -80,15 +96,20 @@ test('the Host upgrades a seeded store and catches up on expired inbound bodies 
   assert.deepEqual(await seed.rows("SELECT remove_after FROM sources_calls WHERE message = 'fixturecall'"), [{ remove_after: null }]);
   assert.deepEqual(await seed.rows("SELECT message FROM sources_words WHERE message = 'fixturecall'"), []);
 
-  const retryWake = after(900_000);
+  await install.scheduled(after(900_000));
+  const firstTwoBatches = [...firstThrough(199), id(205)];
+  assert.deepEqual(await cleared(), firstTwoBatches, 'the next wake sweeps while the recovery fault persists');
+  assert.deepEqual(await recovery(), [{ receipt: 'fixture-recovery' }]);
+  assert.doesNotMatch(install.logs(), /malformed JSON|Fixture body|Fixture edit/);
+  await seed.landOne({ sql: 'DROP TRIGGER stop_fixture_recovery_prune', values: [] });
+
   await seed.landOne({ sql: `CREATE TRIGGER stop_fixture_sweep BEFORE UPDATE OF words ON sources_words
-    WHEN OLD.message = '${id(150)}' BEGIN SELECT RAISE(ABORT, 'Fixture interrupted sweep'); END`, values: [] });
-  await install.scheduled(retryWake);
-  assert.deepEqual(await cleared(), [...firstThrough(99), id(205)]);
-  await seed.landOne({ sql: 'DROP TRIGGER stop_fixture_sweep', values: [] });
-  await install.scheduled(retryWake);
-  assert.deepEqual(await cleared(), [...firstThrough(199), id(205)]);
+    WHEN OLD.message = '${id(204)}' BEGIN SELECT RAISE(ABORT, 'Fixture interrupted sweep'); END`, values: [] });
   await install.scheduled(after(1_200_000));
+  assert.deepEqual(await cleared(), firstTwoBatches);
+  assert.deepEqual(await recovery(), []);
+  await seed.landOne({ sql: 'DROP TRIGGER stop_fixture_sweep', values: [] });
+  await install.scheduled(after(1_500_000));
   assert.deepEqual(await cleared(), firstThrough(205));
   await install.scheduled(after(DAY - 300_000));
   assert.deepEqual(await cleared(), firstThrough(205));
@@ -114,4 +135,38 @@ test('the Host upgrades a seeded store and catches up on expired inbound bodies 
   };
   // A scheduled cutoff in the future still cannot clear an unexpired body.
   await pruneInboundTexts(measured, after(366 * DAY));
+});
+
+test('a failed text sweep leaves the scheduled mail check usable and retries on the next wake', async (t) => {
+  const install = await startInstall({ pretendGoogle: true });
+  t.after(() => install.close());
+  const person = await signedInScreen(install);
+  await connect(install, person, { label: 'Fixture mailbox', ...pretendSetup(madeUp('secret')) }, PRETEND_ACCOUNTS.work);
+  const store = await openStore(await install.database() as unknown as D1Database, PART_TABLES);
+  const expired = new Date(Date.now() - DAY).toISOString();
+  const happened = new Date(Date.now() - 366 * DAY).toISOString();
+  assert.equal(await store.land([
+    { sql: "INSERT INTO sources_lines (id, label, device) VALUES (?, 'Fixture line', 'fixture-device')", values: [firstLine] },
+    { sql: `INSERT INTO sources_messages (id, kind, account, provider_id, thread, happened_at, noticed_at, hints, reachable)
+      VALUES (?, 'text', ?, 'sms:fixture', 'fixture-thread', ?, ?, '["in","sms"]', 'yes')`,
+      values: [id(1), firstLine, happened, happened] },
+    { sql: `INSERT INTO sources_words (message, "with", sender, direction, words, attachments, words_by, by, remove_after)
+      VALUES (?, '+13605550120', 'Fixture sender', 'in', 'Fixture SMS body', 0, '', 'you', ?)`,
+      values: [id(1), expired] },
+    { sql: `CREATE TRIGGER stop_fixture_sweep BEFORE UPDATE OF words ON sources_words
+      BEGIN SELECT RAISE(ABORT, 'Fixture interrupted sweep'); END`, values: [] },
+  ]), 'landed');
+  const body = () => store.rows('SELECT words FROM sources_words WHERE message = ?', id(1));
+  const mailAttempt = () => store.rows('SELECT tried, tried_by FROM sources_mail_checks WHERE tried_at IS NOT NULL');
+  assert.deepEqual(await mailAttempt(), []);
+
+  const wake = new Date(Math.ceil(Date.now() / 900_000) * 900_000);
+  await install.scheduled(wake);
+  assert.deepEqual(await body(), [{ words: 'Fixture SMS body' }]);
+  assert.deepEqual(await mailAttempt(), [{ tried: 'checked', tried_by: 'diligent' }]);
+  assert.doesNotMatch(install.logs(), /Fixture interrupted sweep|Fixture SMS body/);
+
+  await store.landOne({ sql: 'DROP TRIGGER stop_fixture_sweep', values: [] });
+  await install.scheduled(new Date(wake.getTime() + 300_000));
+  assert.deepEqual(await body(), [{ words: '' }]);
 });

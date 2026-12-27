@@ -427,10 +427,7 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
       try {
         const store = await openStore(env.DB, PART_TABLES);
         const at = new Date(controller.scheduledTime);
-        await pruneSmsPayloads(store, smsResolution(store));
-        await prunePreparedReplies(store, at);
-        await pruneCalls(store, at);
-        await replyRecovery(store, recoveryClock).prune();
+        // Give text retention a chance before any unrelated prune can abort the wake.
         const textCutoff = new Date(at);
         textCutoff.setUTCHours(0, 0, 0, 0);
         try {
@@ -438,6 +435,10 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
         } catch {
           // The next wake retries the sweep. Keep the mail check on schedule.
         }
+        await pruneSmsPayloads(store, smsResolution(store));
+        await prunePreparedReplies(store, at);
+        await pruneCalls(store, at);
+        await replyRecovery(store, recoveryClock).prune();
         const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });
         await scheduledMailCheck(store, connections, at, tally.schedule);
       } catch {
