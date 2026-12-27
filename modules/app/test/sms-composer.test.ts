@@ -513,3 +513,1212 @@ test('fix01: closing a composer during Cancel leaves no unsaved words in the sha
   assert.equal(unresolved.size, 0);
   reopened.destroy();
 });
+
+for (const committed of [true, false]) {
+  test(`item1085: Check stays usable when Cancel hangs ${committed ? 'after server commit' : 'after drop before commit'}`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const section = new PageNode('div');
+    const unresolved = new Map<string, unknown>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const hungCancel = Promise.withResolvers<{ result: string; intent?: string }>();
+    t.after(() => hungCancel.resolve({ result: 'unavailable' }));
+    const trace: { operation: string; input: Record<string, unknown> }[] = [];
+    const unexpected: string[] = [];
+    const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+    let aState = 'queued';
+    let cancelCalls = 0;
+    const composer = mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+      isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        trace.push({ operation, input });
+        switch (operation) {
+          case 'text_draft_save':
+            return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+          case 'text_action_list':
+            return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+          case 'text_action_get':
+            return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+              text: 'Proposed B', to: '+13605550131', line: 'line' } };
+          case 'text_send_status':
+            return input.intent === 'A' ? statusOf('A', aState) : notFound;
+          case 'text_draft_get':
+            return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          case 'text_send_cancel':
+            cancelCalls += 1;
+            if (cancelCalls === 1) {
+              if (committed) aState = 'cancelled';
+              cancelStarted.resolve();
+              return hungCancel.promise;
+            }
+            aState = 'cancelled';
+            return { result: 'cancelled' };
+          default:
+            unexpected.push(operation);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => composer.destroy());
+    await composer.ready;
+    const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    const words = section.querySelector('textarea')!;
+    words.value = 'Draft B words';
+    await words.fire('input');
+    await button('Review text').fire('click');
+    await button('Review proposed texts').fire('click');
+    await button('Review text from Bob').fire('click');
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+    assert.equal(button('Cancel queued text').hidden, false);
+    assert.equal(button('Cancel queued text').disabled, false);
+
+    const cancelling = button('Cancel queued text').fire('click');
+    await cancelStarted.promise;
+
+    // While Cancel is hung, Check send status must stay enabled, both approvals stay fenced, draft B stays editable.
+    assert.equal(button('Check send status').hidden, false);
+    assert.equal(button('Check send status').disabled, false);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+    assert.equal(words.value, 'Draft B words');
+
+    await button('Check send status').fire('click');
+    assert.equal(cancelCalls, 1);
+    assert.equal(words.value, 'Draft B words');
+
+    if (committed) {
+      assert.equal(unresolved.size, 0);
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.equal(button('Cancel queued text').hidden, true);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+      assert.doesNotMatch(section.textContent, /Resolve the previous text before sending another\./);
+      assert.deepEqual(
+        { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+          status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+        { cancel: 1, send: 0, decide: 0, status: 2, draftGet: 1 },
+      );
+    } else {
+      assert.match(section.textContent, /The text is queued\. The phone has not sent it yet\./);
+      assert.match(section.textContent, /Resolve the previous text before sending another\./);
+      assert.equal(button('Cancel queued text').hidden, false);
+      assert.equal(button('Cancel queued text').disabled, false);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+      // Zero automatic retries until an explicit user click.
+      assert.equal(cancelCalls, 1);
+      await button('Cancel queued text').fire('click');
+      assert.equal(cancelCalls, 2);
+      const cancelRequests = trace.filter(({ operation }) => operation === 'text_send_cancel');
+      assert.equal(cancelRequests[1]!.input.request_id, cancelRequests[0]!.input.request_id);
+      assert.equal(unresolved.size, 0);
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.equal(button('Cancel queued text').hidden, true);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+      assert.equal(words.value, 'Draft B words');
+      assert.deepEqual(
+        { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+          status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+        { cancel: 2, send: 0, decide: 0, status: 3, draftGet: 2 },
+      );
+    }
+    hungCancel.resolve({ result: 'unavailable' });
+    await cancelling;
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+for (const committed of [true, false]) {
+  test(`item1085: reopen in same sign-in reconciles immediately while Cancel hangs ${committed ? 'after server commit' : 'after drop before commit'}`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const section = new PageNode('div');
+    const unresolved = new Map<string, unknown>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const hungCancel = Promise.withResolvers<{ result: string; intent?: string }>();
+    t.after(() => hungCancel.resolve({ result: 'unavailable' }));
+    const trace: { operation: string; input: Record<string, unknown> }[] = [];
+    const unexpected: string[] = [];
+    const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+    let aState = 'queued';
+    let cancelCalls = 0;
+    const savedB = {
+      result: 'found', id: 'B', version: 1, digest: 'B-exact',
+      draft: { to: '+13605550131', line: 'line', phone: 'phone', text: 'Saved B words' },
+    };
+    const open = () => mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...savedB, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } },
+      unresolved, isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        trace.push({ operation, input });
+        switch (operation) {
+          case 'text_draft_save':
+            return { result: 'saved', id: 'B', version: 2, digest: 'B-exact-2' };
+          case 'text_action_list':
+            return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+          case 'text_action_get':
+            return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+              text: 'Proposed B', to: '+13605550131', line: 'line' } };
+          case 'text_send_status':
+            return input.intent === 'A' ? statusOf('A', aState) : notFound;
+          case 'text_draft_get':
+            return { ...savedB, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          case 'text_send_cancel':
+            cancelCalls += 1;
+            if (cancelCalls === 1) {
+              if (committed) aState = 'cancelled';
+              cancelStarted.resolve();
+              return hungCancel.promise;
+            }
+            aState = 'cancelled';
+            return { result: 'cancelled' };
+          default:
+            unexpected.push(operation);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    const first = open();
+    t.after(() => first.destroy());
+    await first.ready;
+    const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    const cancelling = button('Cancel queued text').fire('click');
+    await cancelStarted.promise;
+    await button('Close').fire('click');
+    assert.equal(unresolved.size, 1);
+
+    const reopened = open();
+    t.after(() => reopened.destroy());
+    let readySettled = false;
+    void reopened.ready.then(() => { readySettled = true; });
+    for (let i = 0; i < 25 && !readySettled; i += 1) await Promise.resolve();
+    assert.equal(readySettled, true, 'reopened.ready must not await the hung Cancel promise');
+    await reopened.ready;
+
+    assert.equal(section.querySelector('textarea')!.value, 'Saved B words');
+    assert.equal(cancelCalls, 1);
+    await button('Review text').fire('click');
+    await button('Review proposed texts').fire('click');
+    await button('Review text from Bob').fire('click');
+
+    if (committed) {
+      assert.equal(unresolved.size, 0);
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.equal(button('Cancel queued text').hidden, true);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+      assert.deepEqual(
+        { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+          status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+        { cancel: 1, send: 0, decide: 0, status: 2, draftGet: 1 },
+      );
+    } else {
+      assert.match(section.textContent, /The text is queued\. The phone has not sent it yet\./);
+      assert.equal(button('Cancel queued text').hidden, false);
+      assert.equal(button('Cancel queued text').disabled, false);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+      await button('Cancel queued text').fire('click');
+      assert.equal(cancelCalls, 2);
+      const cancelRequests = trace.filter(({ operation }) => operation === 'text_send_cancel');
+      assert.equal(cancelRequests[1]!.input.request_id, cancelRequests[0]!.input.request_id);
+      assert.equal(unresolved.size, 0);
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+      assert.deepEqual(
+        { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+          status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+        { cancel: 2, send: 0, decide: 0, status: 3, draftGet: 2 },
+      );
+    }
+    hungCancel.resolve({ result: 'unavailable' });
+    await cancelling;
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+for (const settlement of ['resolve', 'reject'] as const) {
+  for (const timing of ['after-reconcile', 'after-second-cancel'] as const) {
+    test(`item1085: late ${settlement} of hung Cancel ${timing} is completely ignored`, async (t) => {
+      const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+      t.after(() => {
+        if (prior) Object.defineProperty(globalThis, 'document', prior);
+        else Reflect.deleteProperty(globalThis, 'document');
+      });
+      const section = new PageNode('div');
+      const unresolved = new Map<string, unknown>();
+      const firstStarted = Promise.withResolvers<void>();
+      const firstCancel = Promise.withResolvers<{ result: string }>();
+      const secondStarted = Promise.withResolvers<void>();
+      const secondCancel = Promise.withResolvers<{ result: string }>();
+      t.after(() => {
+        firstCancel.resolve({ result: 'unavailable' });
+        secondCancel.resolve({ result: 'cancelled' });
+      });
+      const trace: { operation: string; input: Record<string, unknown> }[] = [];
+      const unexpected: string[] = [];
+      const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+      let aState = 'queued';
+      let cancelCalls = 0;
+      const composer = mountSmsComposer(section, {
+        source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+        preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+        draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+        isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+        async call(operation: string, input: Record<string, unknown>) {
+          trace.push({ operation, input });
+          switch (operation) {
+            case 'text_draft_save':
+              return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+            case 'text_send_status':
+              return input.intent === 'A' ? statusOf('A', aState) : notFound;
+            case 'text_draft_get':
+              return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+            case 'text_send_cancel':
+              cancelCalls += 1;
+              if (cancelCalls === 1) {
+                if (timing === 'after-reconcile') aState = 'cancelled';
+                firstStarted.resolve();
+                return firstCancel.promise;
+              }
+              secondStarted.resolve();
+              const answer = await secondCancel.promise;
+              aState = 'cancelled';
+              return answer;
+            default:
+              unexpected.push(operation);
+              return { result: 'unavailable' };
+          }
+        },
+      });
+      t.after(() => composer.destroy());
+      await composer.ready;
+      const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+      const words = section.querySelector('textarea')!;
+      words.value = 'Keep B safe';
+      await words.fire('input');
+      await button('Review text').fire('click');
+
+      const firstClick = button('Cancel queued text').fire('click');
+      await firstStarted.promise;
+      assert.equal(button('Check send status').disabled, false);
+      await button('Check send status').fire('click');
+
+      let secondClick: Promise<unknown> | undefined;
+      if (timing === 'after-second-cancel') {
+        assert.equal(button('Cancel queued text').hidden, false);
+        assert.equal(button('Cancel queued text').disabled, false);
+        secondClick = button('Cancel queued text').fire('click');
+        await secondStarted.promise;
+        assert.equal(unresolved.size, 1);
+      } else {
+        assert.equal(unresolved.size, 0);
+        assert.equal(button('Confirm and queue').disabled, false);
+      }
+
+      const callsBeforeLate = trace.length;
+      const statusBeforeLate = section.querySelector('.sms-composer-status')!.textContent;
+      const textBeforeLate = section.textContent;
+      if (settlement === 'resolve') firstCancel.resolve({ result: 'not_found' });
+      else firstCancel.reject(new Error('Late hung cancel failure'));
+      await firstClick;
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+      assert.equal(trace.length, callsBeforeLate, 'late settlement must trigger zero extra requests');
+      assert.equal(words.value, 'Keep B safe');
+      assert.equal(section.querySelector('.sms-composer-status')!.textContent, statusBeforeLate);
+      assert.equal(section.textContent, textBeforeLate);
+
+      if (timing === 'after-second-cancel') {
+        assert.equal(unresolved.size, 1, 'late settlement must not clear the newer pending Cancel');
+        assert.equal(button('Confirm and queue').disabled, true);
+        secondCancel.resolve({ result: 'cancelled' });
+        await secondClick;
+        assert.equal(unresolved.size, 0);
+        assert.match(section.textContent, /The queued text was cancelled\./);
+        assert.equal(button('Confirm and queue').disabled, false);
+        assert.deepEqual(
+          { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+            status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+          { cancel: 2, send: 0, decide: 0, status: 3, draftGet: 2 },
+        );
+      } else {
+        assert.equal(unresolved.size, 0);
+        assert.equal(button('Confirm and queue').disabled, false);
+        assert.deepEqual(
+          { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+            status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+          { cancel: 1, send: 0, decide: 0, status: 2, draftGet: 1 },
+        );
+      }
+      assert.deepEqual(unexpected, []);
+    });
+  }
+}
+
+for (const via of ['check', 'reopen'] as const) {
+  test(`item1085-fix01: Cancel committing between text_send_status and text_draft_get reconciles via ${via}`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const section = new PageNode('div');
+    const unresolved = new Map<string, unknown>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const hungCancel = Promise.withResolvers<{ result: string; intent?: string }>();
+    t.after(() => hungCancel.resolve({ result: 'unavailable' }));
+    const trace: { operation: string; input: Record<string, unknown> }[] = [];
+    const unexpected: string[] = [];
+    const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+    let aState = 'queued';
+    let commitOnNextOriginRead = false;
+    const savedB = {
+      result: 'found', id: 'B', version: 1, digest: 'B-exact',
+      draft: { to: '+13605550131', line: 'line', phone: 'phone', text: 'Draft B words' },
+    };
+    const open = () => mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...savedB, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } },
+      unresolved, isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        trace.push({ operation, input });
+        switch (operation) {
+          case 'text_draft_save':
+            return { result: 'saved', id: 'B', version: 2, digest: 'B-exact-2' };
+          case 'text_action_list':
+            return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+          case 'text_action_get':
+            return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+              text: 'Proposed B', to: '+13605550131', line: 'line' } };
+          case 'text_send_cancel':
+            cancelStarted.resolve();
+            return hungCancel.promise;
+          case 'text_send_status':
+            return input.intent === 'A' ? statusOf('A', aState) : notFound;
+          case 'text_draft_get':
+            if (commitOnNextOriginRead) {
+              commitOnNextOriginRead = false;
+              aState = 'cancelled';
+            }
+            return { ...savedB, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          default:
+            unexpected.push(operation);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    const first = open();
+    t.after(() => first.destroy());
+    await first.ready;
+    const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    await button('Review text').fire('click');
+    await button('Review proposed texts').fire('click');
+    await button('Review text from Bob').fire('click');
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+    const cancelling = button('Cancel queued text').fire('click');
+    await cancelStarted.promise;
+    const callsBeforeReconcile = trace.length;
+    commitOnNextOriginRead = true;
+
+    if (via === 'check') {
+      assert.equal(button('Check send status').disabled, false);
+      await button('Check send status').fire('click');
+    } else {
+      await button('Close').fire('click');
+      const reopened = open();
+      t.after(() => reopened.destroy());
+      let readySettled = false;
+      void reopened.ready.then(() => { readySettled = true; });
+      for (let i = 0; i < 25 && !readySettled; i += 1) await Promise.resolve();
+      assert.equal(readySettled, true, 'reopened.ready must settle without awaiting the hung Cancel promise');
+      await reopened.ready;
+      await button('Review text').fire('click');
+      await button('Review proposed texts').fire('click');
+      await button('Review text from Bob').fire('click');
+    }
+
+    assert.deepEqual(
+      trace.slice(callsBeforeReconcile, callsBeforeReconcile + 3).map(({ operation }) => operation),
+      ['text_send_status', 'text_draft_get', 'text_send_status'],
+    );
+    assert.match(section.textContent, /The queued text was cancelled\./);
+    assert.doesNotMatch(section.textContent, /Resolve the previous text before sending another\./);
+    assert.equal(button('Cancel queued text').hidden, true);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+    assert.equal(section.querySelector('textarea')!.value, 'Draft B words');
+    assert.equal(unresolved.size, 0);
+    assert.deepEqual(
+      { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+        status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+      { cancel: 1, send: 0, decide: 0, status: 3, draftGet: 1 },
+    );
+
+    const callsBeforeLate = trace.length;
+    hungCancel.resolve({ result: 'cancelled' });
+    await cancelling;
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    assert.equal(trace.length, callsBeforeLate);
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+for (const order of ['first-commits-while-second-pending', 'second-commits-before-first-resumes'] as const) {
+  test(`item1085-fix01: explicit retry reuses the same Cancel request_id (${order})`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const section = new PageNode('div');
+    const unresolved = new Map<string, unknown>();
+    const firstStarted = Promise.withResolvers<void>();
+    const firstGate = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    t.after(() => {
+      firstGate.resolve();
+      secondGate.resolve();
+    });
+    const trace: { operation: string; input: Record<string, unknown> }[] = [];
+    const unexpected: string[] = [];
+    const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+    let aState = 'queued';
+    let cancelCalls = 0;
+    const keptCancelAnswer = new Map<string, { result: string; intent: string }>();
+    const composer = mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+      isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        trace.push({ operation, input });
+        switch (operation) {
+          case 'text_draft_save':
+            return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+          case 'text_action_list':
+            return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+          case 'text_action_get':
+            return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+              text: 'Proposed B', to: '+13605550131', line: 'line' } };
+          case 'text_send_status':
+            return input.intent === 'A' ? statusOf('A', aState) : notFound;
+          case 'text_draft_get':
+            return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          case 'text_send_cancel': {
+            cancelCalls += 1;
+            const reqId = String(input.request_id);
+            if (cancelCalls === 1) {
+              firstStarted.resolve();
+              await firstGate.promise;
+            } else {
+              secondStarted.resolve();
+              await secondGate.promise;
+            }
+            const replay = keptCancelAnswer.get(reqId);
+            if (replay) return replay;
+            aState = 'cancelled';
+            const answer = { result: 'cancelled', intent: String(input.intent) };
+            keptCancelAnswer.set(reqId, answer);
+            return answer;
+          }
+          default:
+            unexpected.push(operation);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => composer.destroy());
+    await composer.ready;
+    const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    const words = section.querySelector('textarea')!;
+    words.value = 'Draft B preserved';
+    await words.fire('input');
+    await button('Review text').fire('click');
+    await button('Review proposed texts').fire('click');
+    await button('Review text from Bob').fire('click');
+
+    const firstClick = button('Cancel queued text').fire('click');
+    await firstStarted.promise;
+    assert.equal(button('Check send status').disabled, false);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+    await button('Check send status').fire('click');
+    assert.equal(cancelCalls, 1);
+    assert.equal(button('Cancel queued text').hidden, false);
+    assert.equal(button('Cancel queued text').disabled, false);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+    const secondClick = button('Cancel queued text').fire('click');
+    await secondStarted.promise;
+    assert.equal(cancelCalls, 2);
+    const cancelRequests = trace.filter(({ operation }) => operation === 'text_send_cancel');
+    assert.equal(cancelRequests[1]!.input.request_id, cancelRequests[0]!.input.request_id,
+      'explicit retry for the same queued intent must reuse the exact same request_id');
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+    if (order === 'first-commits-while-second-pending') {
+      const callsBeforeFirstResumes = trace.length;
+      firstGate.resolve();
+      await firstClick;
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      assert.equal(trace.length, callsBeforeFirstResumes, 'late first Cancel must not trigger extra requests while second is pending');
+      assert.equal(unresolved.size, 1);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+      secondGate.resolve();
+      await secondClick;
+    } else {
+      secondGate.resolve();
+      await secondClick;
+      assert.equal(unresolved.size, 0);
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+
+      const callsBeforeLateFirst = trace.length;
+      firstGate.resolve();
+      await firstClick;
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      assert.equal(trace.length, callsBeforeLateFirst, 'late first Cancel must trigger zero extra requests after second reconciled');
+    }
+
+    assert.equal(keptCancelAnswer.size, 1, 'backend must observe only one logical Cancel request_id');
+    assert.match(section.textContent, /The queued text was cancelled\./);
+    assert.equal(button('Cancel queued text').hidden, true);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+    assert.equal(words.value, 'Draft B preserved');
+    assert.equal(unresolved.size, 0);
+    assert.deepEqual(
+      { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+        status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+      { cancel: 2, send: 0, decide: 0, status: 3, draftGet: 2 },
+    );
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+for (const inFlight of ['text_send_cancel', 'text_send_status', 'text_draft_get'] as const) {
+  test(`item1085-fix01: view and session invalidation while ${inFlight} is in flight causes zero updates or leaks`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const oldSection = new PageNode('div');
+    const newSection = new PageNode('div');
+    const oldSessionPending = new Map<string, unknown>();
+    const newSessionPending = new Map<string, unknown>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const hungCancel = Promise.withResolvers<{ result: string; intent?: string }>();
+    const readStarted = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    t.after(() => {
+      hungCancel.resolve({ result: 'unavailable' });
+      readGate.resolve();
+    });
+    const oldTrace: { operation: string; input: Record<string, unknown> }[] = [];
+    const newTrace: { operation: string; input: Record<string, unknown> }[] = [];
+    const unexpected: string[] = [];
+    let current = true;
+    let holdRead = false;
+    let aState = 'queued';
+
+    const oldComposer = mountSmsComposer(oldSection, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } },
+      unresolved: oldSessionPending, isCurrent: () => current, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        oldTrace.push({ operation, input });
+        switch (operation) {
+          case 'text_send_cancel':
+            cancelStarted.resolve();
+            return hungCancel.promise;
+          case 'text_send_status':
+            if (holdRead && inFlight === 'text_send_status') {
+              readStarted.resolve();
+              await readGate.promise;
+              return statusOf('A', 'cancelled');
+            }
+            return input.intent === 'A' ? statusOf('A', aState) : notFound;
+          case 'text_draft_get':
+            if (holdRead && inFlight === 'text_draft_get') {
+              readStarted.resolve();
+              await readGate.promise;
+              return { ...notFound, latest: { intent: 'A' } };
+            }
+            return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          default:
+            unexpected.push(`old:${operation}`);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => oldComposer.destroy());
+    await oldComposer.ready;
+    const oldButton = (label: string) => oldSection.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    const cancelling = oldButton('Cancel queued text').fire('click');
+    await cancelStarted.promise;
+
+    let checking: Promise<unknown> | undefined;
+    if (inFlight !== 'text_send_cancel') {
+      holdRead = true;
+      checking = oldButton('Check send status').fire('click');
+      await readStarted.promise;
+    }
+
+    // Invalidate the view & sign out (clearing the old session's pending map) before the in-flight call settles.
+    const oldTextBeforeInvalidation = oldSection.textContent;
+    const oldCallsBeforeInvalidation = oldTrace.length;
+    current = false;
+    oldSessionPending.clear();
+
+    // Open a fresh composer in a new view / new sign-in while old calls settle.
+    const newComposer = mountSmsComposer(newSection, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } },
+      unresolved: newSessionPending, isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        newTrace.push({ operation, input });
+        switch (operation) {
+          case 'text_send_status':
+            return input.intent === 'A' ? statusOf('A', 'queued') : notFound;
+          case 'text_draft_get':
+            return { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } };
+          case 'text_send_cancel':
+            return { result: 'cancelled', intent: String(input.intent) };
+          default:
+            unexpected.push(`new:${operation}`);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => newComposer.destroy());
+    await newComposer.ready;
+    const newTextBeforeOldSettles = newSection.textContent;
+    const newCallsBeforeOldSettles = newTrace.length;
+
+    aState = 'cancelled';
+    readGate.resolve();
+    hungCancel.resolve({ result: 'cancelled' });
+    await Promise.all([cancelling, checking ?? Promise.resolve()]);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    assert.equal(oldSection.textContent, oldTextBeforeInvalidation, 'invalidated view must receive zero DOM updates');
+    assert.equal(oldTrace.length, oldCallsBeforeInvalidation, 'invalidated view must issue zero follow-up requests');
+    assert.equal(oldSessionPending.size, 0, 'cleared sign-in map must stay empty');
+    assert.equal(newSection.textContent, newTextBeforeOldSettles, 'new view/session must not be affected by old settlement');
+    assert.equal(newTrace.length, newCallsBeforeOldSettles, 'new view/session must issue zero extra requests');
+    assert.deepEqual(unexpected, []);
+  });
+}
+
+test('item1085-fix01: remembered Cancel request_id is scoped to (sign-in, origin, intent) and clears when no longer cancellable', async (t) => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'document', prior);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const unexpected: string[] = [];
+  const cancelLog: { session: string; origin: string; intent: string; request_id: string }[] = [];
+  const mountFor = (sessionName: string, originKey: string, intentId: string, unresolved: Map<string, unknown>, getState: () => string, pauseCancel: () => Promise<{ result: string }> | null) => {
+    const section = new PageNode('div');
+    const composer = mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: originKey, source_line: 'line' },
+      preview: { key: originKey, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: getState() === 'queued' ? { intent: intentId } : undefined, latest: { intent: intentId } },
+      unresolved, isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        switch (operation) {
+          case 'text_send_status':
+            return input.intent === intentId
+              ? { key: originKey, intent: intentId, attempt: 'attempt-' + intentId, result: 'found',
+                state: getState(), can_cancel: getState() === 'queued' }
+              : notFound;
+          case 'text_draft_get':
+            return { ...notFound, blocker: getState() === 'queued' ? { intent: intentId } : undefined, latest: { intent: intentId } };
+          case 'text_send_cancel': {
+            cancelLog.push({ session: sessionName, origin: originKey, intent: String(input.intent), request_id: String(input.request_id) });
+            const paused = pauseCancel();
+            return paused ?? { result: 'cancelled' };
+          }
+          default:
+            unexpected.push(`${sessionName}:${originKey}:${operation}`);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => composer.destroy());
+    return {
+      section,
+      composer,
+      button: (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean },
+    };
+  };
+
+  const session1 = new Map<string, unknown>();
+  const session2 = new Map<string, unknown>();
+  const s1Gate = Promise.withResolvers<{ result: string }>();
+  t.after(() => s1Gate.resolve({ result: 'unavailable' }));
+  let stateO1A = 'queued';
+  let stateO2A2 = 'queued';
+  let stateO1C = 'queued';
+  let stateS2A = 'queued';
+
+  // 1) Sign-in 1, origin-1, intent A: first Cancel hangs before commit, Check sees still queued.
+  const m1 = mountFor('s1', 'origin-1', 'A', session1, () => stateO1A, () => s1Gate.promise);
+  await m1.composer.ready;
+  const c1 = m1.button('Cancel queued text').fire('click');
+  await m1.button('Check send status').fire('click');
+  const reqS1O1A = cancelLog[0]!.request_id;
+
+  // 2) Same sign-in, DIFFERENT origin (origin-2, intent A2): must NOT reuse reqS1O1A.
+  const m2 = mountFor('s1', 'origin-2', 'A2', session1, () => stateO2A2, () => { stateO2A2 = 'cancelled'; return null; });
+  await m2.composer.ready;
+  await m2.button('Cancel queued text').fire('click');
+  const reqS1O2A2 = cancelLog[1]!.request_id;
+  assert.notEqual(reqS1O2A2, reqS1O1A, 'different origin must mint its own Cancel request_id');
+
+  // 3) DIFFERENT sign-in (session2), same origin-1 & intent A: must NOT reuse reqS1O1A.
+  const m4 = mountFor('s2', 'origin-1', 'A', session2, () => stateS2A, () => { stateS2A = 'cancelled'; return null; });
+  await m4.composer.ready;
+  await m4.button('Cancel queued text').fire('click');
+  const reqS2O1A = cancelLog[2]!.request_id;
+  assert.notEqual(reqS2O1A, reqS1O1A, 'different sign-in must mint its own Cancel request_id');
+
+  // 4) Reopen (sign-in 1, origin-1, intent A) while still queued -> MUST reuse reqS1O1A, then clear once cancelled!
+  m1.composer.destroy();
+  const m1Retry = mountFor('s1', 'origin-1', 'A', session1, () => stateO1A, () => { stateO1A = 'cancelled'; return null; });
+  await m1Retry.composer.ready;
+  await m1Retry.button('Cancel queued text').fire('click');
+  assert.equal(cancelLog[3]!.request_id, reqS1O1A, 'same (sign-in, origin, intent) must reuse its Cancel request_id');
+  assert.equal(session1.size, 0, 'remembered Cancel request_id must clear once intent leaves queued/cancellable state');
+
+  // 5) Same sign-in, same origin-1, DIFFERENT intent C -> must NOT reuse reqS1O1A; clears when sent/non-cancellable.
+  const cGate = Promise.withResolvers<{ result: string }>();
+  t.after(() => cGate.resolve({ result: 'unavailable' }));
+  const m3 = mountFor('s1', 'origin-1', 'C', session1, () => stateO1C, () => cGate.promise);
+  await m3.composer.ready;
+  const c3 = m3.button('Cancel queued text').fire('click');
+  const reqS1O1C = cancelLog[4]!.request_id;
+  assert.notEqual(reqS1O1C, reqS1O1A, 'different intent on same origin must mint its own Cancel request_id');
+  stateO1C = 'sent';
+  await m3.button('Check send status').fire('click');
+  assert.equal(session1.size, 0, 'remembered Cancel request_id must clear when intent becomes sent/non-cancellable');
+  assert.equal(session2.size, 0);
+
+  s1Gate.resolve({ result: 'unavailable' });
+  cGate.resolve({ result: 'unavailable' });
+  await Promise.all([c1, c3]);
+  assert.deepEqual(unexpected, []);
+});
+
+test('item1085-fix02: delayed Cancel success after Check cleared pending.cancel reconciles via guarded fresh read', async (t) => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'document', prior);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const section = new PageNode('div');
+  const unresolved = new Map<string, unknown>();
+  const cancelStarted = Promise.withResolvers<void>();
+  const cancelGate = Promise.withResolvers<void>();
+  t.after(() => cancelGate.resolve());
+  const trace: { operation: string; input: Record<string, unknown> }[] = [];
+  const unexpected: string[] = [];
+  const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+  let aState = 'queued';
+  const composer = mountSmsComposer(section, {
+    source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+    preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+    draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+    isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+    async call(operation: string, input: Record<string, unknown>) {
+      trace.push({ operation, input });
+      switch (operation) {
+        case 'text_draft_save':
+          return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+        case 'text_action_list':
+          return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+        case 'text_action_get':
+          return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+            text: 'Proposed B', to: '+13605550131', line: 'line' } };
+        case 'text_send_status':
+          return input.intent === 'A' ? statusOf('A', aState) : notFound;
+        case 'text_draft_get':
+          return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+        case 'text_send_cancel':
+          cancelStarted.resolve();
+          await cancelGate.promise;
+          aState = 'cancelled';
+          return { result: 'cancelled', intent: String(input.intent) };
+        default:
+          unexpected.push(operation);
+          return { result: 'unavailable' };
+      }
+    },
+  });
+  t.after(() => composer.destroy());
+  await composer.ready;
+  const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+  const words = section.querySelector('textarea')!;
+  words.value = 'Draft B intact';
+  await words.fire('input');
+  await button('Review text').fire('click');
+  await button('Review proposed texts').fire('click');
+  await button('Review text from Bob').fire('click');
+
+  const cancelling = button('Cancel queued text').fire('click');
+  await cancelStarted.promise;
+  await button('Check send status').fire('click');
+
+  // Check observed queued, cleared pending.cancel, retained R1, and kept approvals fenced.
+  const entryAfterCheck = unresolved.get(key) as { cancel: unknown; cancelIds: Record<string, string> };
+  assert.equal(entryAfterCheck.cancel, null);
+  assert.equal(typeof entryAfterCheck.cancelIds.A, 'string');
+  assert.equal(button('Cancel queued text').hidden, false);
+  assert.equal(button('Cancel queued text').disabled, false);
+  assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+  // With NO second click, Cancel #1 commits on server and delivers its successful response.
+  const callsBeforeRelease = trace.length;
+  cancelGate.resolve();
+  await cancelling;
+
+  assert.deepEqual(
+    trace.slice(callsBeforeRelease).map(({ operation }) => operation),
+    ['text_send_status', 'text_draft_get'],
+  );
+  assert.match(section.textContent, /The queued text was cancelled\./);
+  assert.doesNotMatch(section.textContent, /Resolve the previous text before sending another\./);
+  assert.equal(button('Cancel queued text').hidden, true);
+  assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+  assert.equal(words.value, 'Draft B intact');
+  assert.equal(unresolved.has(key), false);
+  assert.equal(unresolved.size, 0);
+  assert.deepEqual(
+    { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+      status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+    { cancel: 1, send: 0, decide: 0, status: 3, draftGet: 2 },
+  );
+  assert.deepEqual(unexpected, []);
+});
+
+test('item1085-fix02: late Cancel rejection after Check cleared pending.cancel while still queued is ignored', async (t) => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'document', prior);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const section = new PageNode('div');
+  const unresolved = new Map<string, unknown>();
+  const cancelStarted = Promise.withResolvers<void>();
+  const cancelReply = Promise.withResolvers<{ result: string }>();
+  t.after(() => cancelReply.resolve({ result: 'unavailable' }));
+  const trace: { operation: string; input: Record<string, unknown> }[] = [];
+  const unexpected: string[] = [];
+  let aState = 'queued';
+  const composer = mountSmsComposer(section, {
+    source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+    preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+    draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+    isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+    async call(operation: string, input: Record<string, unknown>) {
+      trace.push({ operation, input });
+      switch (operation) {
+        case 'text_send_status':
+          return input.intent === 'A' ? statusOf('A', aState) : notFound;
+        case 'text_draft_get':
+          return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+        case 'text_send_cancel':
+          cancelStarted.resolve();
+          return cancelReply.promise;
+        default:
+          unexpected.push(operation);
+          return { result: 'unavailable' };
+      }
+    },
+  });
+  t.after(() => composer.destroy());
+  await composer.ready;
+  const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+  const cancelling = button('Cancel queued text').fire('click');
+  await cancelStarted.promise;
+  await button('Check send status').fire('click');
+
+  const callsBeforeLate = trace.length;
+  const textBeforeLate = section.textContent;
+  const remembered = (unresolved.get(key) as { cancelIds: Record<string, string> }).cancelIds.A;
+  assert.equal(typeof remembered, 'string');
+
+  cancelReply.reject(new Error('late transport failure'));
+  await cancelling;
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+  assert.equal(trace.length, callsBeforeLate, 'late rejection must trigger zero extra requests');
+  assert.equal(section.textContent, textBeforeLate, 'late rejection must not clobber verified queued state');
+  assert.equal((unresolved.get(key) as { cancelIds: Record<string, string> }).cancelIds.A, remembered);
+  assert.equal(button('Cancel queued text').disabled, false);
+  assert.deepEqual(unexpected, []);
+});
+
+test('item1085-fix02: refreshOrigin prunes stale remembered cancelIds when no current blocker exists', async (t) => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'document', prior);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const section = new PageNode('div');
+  const unresolved = new Map<string, unknown>();
+  const cancelStarted = Promise.withResolvers<void>();
+  const hungCancel = Promise.withResolvers<{ result: string; intent?: string }>();
+  t.after(() => hungCancel.resolve({ result: 'unavailable' }));
+  const trace: { operation: string; input: Record<string, unknown> }[] = [];
+  const unexpected: string[] = [];
+  const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+  let blocker: { intent: string } | null = { intent: 'A' };
+  let latest: { intent: string } = { intent: 'A' };
+  const states: Record<string, string> = { A: 'queued', C: 'sent' };
+
+  const open = () => mountSmsComposer(section, {
+    source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+    preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+    draft: { ...notFound, blocker, latest }, unresolved,
+    isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+    async call(operation: string, input: Record<string, unknown>) {
+      trace.push({ operation, input });
+      switch (operation) {
+        case 'text_draft_save':
+          return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+        case 'text_action_list':
+          return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+        case 'text_action_get':
+          return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+            text: 'Proposed B', to: '+13605550131', line: 'line' } };
+        case 'text_send_status': {
+          const id = String(input.intent);
+          return id in states ? statusOf(id, states[id]) : notFound;
+        }
+        case 'text_draft_get':
+          return { ...notFound, blocker, latest };
+        case 'text_send_cancel':
+          cancelStarted.resolve();
+          return hungCancel.promise;
+        default:
+          unexpected.push(operation);
+          return { result: 'unavailable' };
+      }
+    },
+  });
+
+  const first = open();
+  t.after(() => first.destroy());
+  await first.ready;
+  const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+  const cancelling = button('Cancel queued text').fire('click');
+  await cancelStarted.promise;
+  await button('Check send status').fire('click');
+
+  const retained = unresolved.get(key) as { cancel: unknown; cancelIds: Record<string, string> };
+  assert.equal(retained.cancel, null);
+  assert.equal(typeof retained.cancelIds.A, 'string');
+
+  await button('Close').fire('click');
+
+  // A finishes on server and another tab approves and finishes terminal intent C on the same origin.
+  states.A = 'sent';
+  blocker = null;
+  latest = { intent: 'C' };
+
+  const reopened = open();
+  t.after(() => reopened.destroy());
+  await reopened.ready;
+  const words = section.querySelector('textarea')!;
+  words.value = 'Fresh draft after C';
+  await words.fire('input');
+  await button('Review text').fire('click');
+  await button('Review proposed texts').fire('click');
+  await button('Review text from Bob').fire('click');
+
+  assert.match(section.textContent, /The phone reported that the text was sent\./);
+  assert.equal(button('Cancel queued text').hidden, true);
+  assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+  assert.equal(Object.keys(retained.cancelIds).length, 0, 'stale cancelIds must be pruned when origin has no blocker');
+  assert.equal(unresolved.has(key), false, 'unresolved map entry must be pruned when empty');
+  assert.equal(unresolved.size, 0);
+  assert.deepEqual(
+    { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide'),
+      status: countOf('text_send_status'), draftGet: countOf('text_draft_get') },
+    { cancel: 1, send: 0, decide: 0, status: 3, draftGet: 1 },
+  );
+
+  hungCancel.resolve({ result: 'cancelled', intent: 'A' });
+  await cancelling;
+  assert.equal(unresolved.size, 0);
+  assert.deepEqual(unexpected, []);
+});
+
+for (const failure of ['origin-unavailable', 'newer-blocker-status-unavailable'] as const) {
+  test(`item1085-fix03: late Cancel reconciliation keeps approvals fenced when origin check fails (${failure})`, async (t) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: (tag: string) => new PageNode(tag) } });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'document', prior);
+      else Reflect.deleteProperty(globalThis, 'document');
+    });
+    const section = new PageNode('div');
+    const unresolved = new Map<string, unknown>();
+    const cancelStarted = Promise.withResolvers<void>();
+    const cancelGate = Promise.withResolvers<void>();
+    t.after(() => cancelGate.resolve());
+    const trace: { operation: string; input: Record<string, unknown> }[] = [];
+    const reads: [string, string][] = [];
+    const unexpected: string[] = [];
+    const countOf = (op: string) => trace.filter(({ operation }) => operation === op).length;
+    let aState = 'queued';
+    let failNextOrigin = false;
+    let cAvailable = false;
+    const composer = mountSmsComposer(section, {
+      source: { origin: 'conversation', thread: 'sample', source_line: 'line' },
+      preview: { key, choices: [{ line: 'line', phone: 'phone', lineName: 'Fictional line', to: '+13605550131' }] },
+      draft: { ...notFound, blocker: { intent: 'A' }, latest: { intent: 'A' } }, unresolved,
+      isCurrent: () => true, onClose: () => {}, openOriginal: () => {},
+      async call(operation: string, input: Record<string, unknown>) {
+        trace.push({ operation, input });
+        switch (operation) {
+          case 'text_draft_save':
+            return { result: 'saved', id: 'B', version: 1, digest: 'B-exact' };
+          case 'text_action_list':
+            return { result: 'listed', actions: [{ action: 'P', made_by_name: 'Bob' }] };
+          case 'text_action_get':
+            return { result: 'action', action: { key, id: 'P', version: 1, digest: 'P-exact',
+              text: 'Proposed B', to: '+13605550131', line: 'line' } };
+          case 'text_send_status':
+            reads.push(['text_send_status', String(input.intent)]);
+            if (input.intent === 'A') return statusOf('A', aState);
+            if (failure === 'newer-blocker-status-unavailable' && input.intent === 'C') {
+              return cAvailable ? statusOf('C', 'queued') : { result: 'unavailable' };
+            }
+            unexpected.push(`text_send_status:${String(input.intent)}`);
+            return { result: 'unavailable' };
+          case 'text_draft_get':
+            reads.push(['text_draft_get', String(input.key)]);
+            if (failNextOrigin) {
+              failNextOrigin = false;
+              if (failure === 'origin-unavailable') return { result: 'unavailable' };
+              return { ...notFound, blocker: { intent: 'C' }, latest: { intent: 'C' } };
+            }
+            if (failure === 'newer-blocker-status-unavailable' && cAvailable) {
+              return { ...notFound, blocker: { intent: 'C' }, latest: { intent: 'C' } };
+            }
+            return { ...notFound, blocker: aState === 'queued' ? { intent: 'A' } : undefined, latest: { intent: 'A' } };
+          case 'text_send_cancel':
+            cancelStarted.resolve();
+            await cancelGate.promise;
+            aState = 'cancelled';
+            return { result: 'cancelled', intent: String(input.intent) };
+          default:
+            unexpected.push(operation);
+            return { result: 'unavailable' };
+        }
+      },
+    });
+    t.after(() => composer.destroy());
+    await composer.ready;
+    assert.deepEqual(reads, [['text_send_status', 'A']]);
+    const button = (label: string) => section.querySelectorAll('button').find((item) => item.textContent === label)! as PageNode & { disabled: boolean };
+    const words = section.querySelector('textarea')!;
+    words.value = 'Draft B preserved';
+    await words.fire('input');
+    await button('Review text').fire('click');
+    await button('Review proposed texts').fire('click');
+    await button('Review text from Bob').fire('click');
+
+    const cancelling = button('Cancel queued text').fire('click');
+    await cancelStarted.promise;
+    const readsBeforeInitialCheck = reads.length;
+    await button('Check send status').fire('click');
+    assert.deepEqual(reads.slice(readsBeforeInitialCheck), [
+      ['text_send_status', 'A'],
+      ['text_draft_get', key],
+    ]);
+
+    // Check confirmed queued A (originChecked = true), cleared pending.cancel, retained R1.
+    const retained = unresolved.get(key) as { cancel: unknown; cancelIds: Record<string, string> };
+    assert.equal(retained.cancel, null);
+    assert.equal(typeof retained.cancelIds.A, 'string');
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+
+    // Late successful Cancel reply arrives, exact status confirms A cancelled, but follow-up origin check fails.
+    const readsBeforeLateCancel = reads.length;
+    failNextOrigin = true;
+    cancelGate.resolve();
+    await cancelling;
+    assert.deepEqual(
+      reads.slice(readsBeforeLateCancel),
+      failure === 'origin-unavailable'
+        ? [['text_send_status', 'A'], ['text_draft_get', key]]
+        : [['text_send_status', 'A'], ['text_draft_get', key], ['text_send_status', 'C']],
+    );
+
+    assert.match(section.textContent, /The install could not answer\. Check the saved status before sending again\./);
+    assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true],
+      'both personal and proposal approvals must stay fenced when origin check fails');
+    assert.equal(words.value, 'Draft B preserved');
+    assert.equal(button('Check send status').hidden, false);
+    assert.equal(button('Check send status').disabled, false);
+    assert.deepEqual(
+      { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide') },
+      { cancel: 1, send: 0, decide: 0 },
+    );
+
+    // Subsequent successful Check reconciles accurately.
+    const readsBeforeRecoveryCheck = reads.length;
+    if (failure === 'newer-blocker-status-unavailable') cAvailable = true;
+    await button('Check send status').fire('click');
+    assert.deepEqual(
+      reads.slice(readsBeforeRecoveryCheck),
+      failure === 'origin-unavailable'
+        ? [['text_send_status', 'A'], ['text_draft_get', key]]
+        : [['text_send_status', 'A'], ['text_draft_get', key], ['text_send_status', 'C']],
+    );
+
+    assert.equal(words.value, 'Draft B preserved');
+    if (failure === 'origin-unavailable') {
+      assert.match(section.textContent, /The queued text was cancelled\./);
+      assert.equal(button('Cancel queued text').hidden, true);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [false, false]);
+      assert.equal(unresolved.size, 0);
+    } else {
+      assert.match(section.textContent, /The text is queued\. The phone has not sent it yet\./);
+      assert.match(section.textContent, /Resolve the previous text before sending another\./);
+      assert.equal(button('Cancel queued text').hidden, false);
+      assert.equal(button('Cancel queued text').disabled, false);
+      assert.deepEqual([button('Confirm and queue').disabled, button('Approve and queue').disabled], [true, true]);
+    }
+    assert.deepEqual(
+      { cancel: countOf('text_send_cancel'), send: countOf('text_send'), decide: countOf('text_action_decide') },
+      { cancel: 1, send: 0, decide: 0 },
+    );
+    assert.deepEqual(unexpected, []);
+  });
+}
