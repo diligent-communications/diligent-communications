@@ -2,7 +2,7 @@
 build_step: 1
 status: draft
 consumes: ["../store/CONTEXT.md", "../connections/CONTEXT.md", "../access/CONTEXT.md", "../../contracts/CONTEXT.md#reading", "../../contracts/CONTEXT.md#source-message", "../../contracts/CONTEXT.md#line", "../../contracts/CONTEXT.md#kept-words", "../../contracts/CONTEXT.md#brief-line", "../../contracts/CONTEXT.md#who-did-it", "../../contracts/CONTEXT.md#work"]
-produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "Exact revocable Mail attachment permissions for named agents", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
+produces: ["The list of source messages", "The reader a running install has", "Each account's mail check: its bookmark, its last complete check, its last try and its look back under way", "`mail_check`, and the schedule's mail check", "`source_open`", "Whether each message can still be found at its source", "Where each message came from", "`mail_labels`, `mail_changes`, `mail_list` and `thread_get`", "`attachment_get`", "Exact revocable Mail attachment permissions for named agents", "The mail of one account in a list of conversations", "`mail_change`", "Capture lines, `line_list` and `line_set`", "Kept text words and per-device daily text counts", "`text_add` and guarded text hand-overs", "Scheduled removal of expired inbound SMS and MMS bodies", "`capture_report`, `capture_status` and line freshness", "`text_threads` and `text_thread`", "`call_add`, `call_words_add` and guarded call hand-overs", "`call_list` and `call_get`"]
 ---
 # sources — What exists at each source
 
@@ -37,7 +37,7 @@ S3b serves `text_add` at the operation address and in the shared CLI and tool ca
 4. The add's one database clock reading is the inserted message's `noticed_at`. It controls the 365-day age check, five-minute allowance, UTC day and expiry, all with UTC times in millisecond form. The original event time is preserved even when it is ahead. A decision read before a landing must still hold. A repeat that compares words holds their expiry in its landing's final statement. A fresh refusal for unknown line, a date ahead, or a daily limit is not kept, so the same request can be retried. A device's refusals, `unknown_line`, `too_old`, `dated_ahead`, `id_in_use` and `limit_reached`, are held to its daily refusal bound in the [door contract](../operations/CONTEXT.md). Past it, a `too_old` or `id_in_use` answer is not kept: it says so with `answer_kept: false`, and the same request ID sent again is evaluated again. `already_have` is not a refusal and is not bounded.
 5. The proposed daily limits for each device are 1,000 texts and 3,000,000 stored UTF-8 bytes of `with`, `sender` and normalized `words` per UTC day. An accepted empty text with an attachment counts as one. The count and update use the same day. When both limits would be passed, `texts` is named first. The transport still limits the entire body to 65,536 bytes.
 
-If the host reports `unavailable`, the add may already have landed. Retry with the same request ID and checked input to recover the receipt or run afresh. No clean-out runs in this slice. Live phone capture has the refusal-write and deployed capacity gates in [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129).
+If the host reports `unavailable`, the add may already have landed. Retry with the same request ID and checked input to recover the receipt or run afresh. Live phone capture has the refusal-write and deployed capacity gates in [issue #129](https://github.com/diligent-communications/diligent-communications/issues/129).
 
 ### Outputs
 
@@ -58,6 +58,20 @@ If the host reports `unavailable`, the add may already have landed. Retry with t
 ### Outputs
 
 - `text_add` and guarded text hand-overs
+
+## Texts slice S4 — Remove expired inbound bodies
+
+The [Host schedule](../host/CONTEXT.md) gives `pruneInboundTexts` the daily UTC cutoff. In one statement it clears only `sources_words.words` for up to 100 inbound text rows with `remove_after` at or before the cutoff and the database clock. SMS and MMS use the same words field. The source kind check limits the update to texts.
+
+The partial index orders nonempty inbound bodies with no transcript producer by deadline and source ID. A transcript with words has a producer. Cleared rows leave the index, so the next wake starts at the oldest remaining eligible row across all lines. Existing read guards still apply at the precise expiry. Source IDs, capture metadata, Brief links and quotes, sorting offers, and intake receipts and counts stay available under their existing rules.
+
+### Outputs
+
+- Scheduled removal of expired inbound SMS and MMS bodies
+
+### Check
+
+[Host retention tests](../host/test/text-retention.test.ts) exercise the sweep and its query plan on a seeded previous schema. [Sorting tests](../sorting/test/texts.test.ts) exercise the sweep around a pre-expiry offer and a linked matter on a fresh install. A synthetic body marker appears in `sources_words` alone and disappears from the live database after the sweep. The source phone and [historical Host restores](../../map/target.md#what-is-stored-and-for-how-long) can still hold the original.
 
 ## Calls slice V1: a call comes in
 

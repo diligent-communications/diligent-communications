@@ -18,6 +18,7 @@ import { operationList } from '../../operations/src/list.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { pruneSmsPayloads } from '../../effects/src/sms.ts';
 import { pruneCalls } from '../../sources/src/call-add.ts';
+import { pruneInboundTexts } from '../../sources/src/text-add.ts';
 import { prunePreparedReplies } from '../../effects/src/prepared.ts';
 import { eraseAllRecovery, eraseRecoveryForMailbox, RECOVERY_UNAVAILABLE, replyRecovery, replyRecoveryOperations } from '../../effects/src/reply-recovery.ts';
 import { gmailReader } from '../../sources/src/reader.ts';
@@ -419,20 +420,26 @@ export function program(readerFor: ReaderFor, google: Google = noGoogleYet, cale
         if (!streaming) finish();
       }
     },
-    // The schedule: the settings file wakes the program every five minutes.
-    // It hands the mail check the time the run was scheduled for, and decides
-    // nothing itself. The check is Diligent's own work, so no caller is made,
-    // nothing goes through the door.
+    // The settings wake the program every five minutes. Scheduled work runs
+    // directly, with the time the run was scheduled for.
     async scheduled(controller, env): Promise<void> {
       const tally = trialTallies('schedule');
       try {
         const store = await openStore(env.DB, PART_TABLES);
+        const at = new Date(controller.scheduledTime);
         await pruneSmsPayloads(store, smsResolution(store));
-        await prunePreparedReplies(store, new Date(controller.scheduledTime));
-        await pruneCalls(store, new Date(controller.scheduledTime));
+        await prunePreparedReplies(store, at);
+        await pruneCalls(store, at);
         await replyRecovery(store, recoveryClock).prune();
+        const textCutoff = new Date(at);
+        textCutoff.setUTCHours(0, 0, 0, 0);
+        try {
+          await pruneInboundTexts(store, textCutoff);
+        } catch {
+          // The next wake retries the sweep. Keep the mail check on schedule.
+        }
         const connections = openConnections({ store, key: await readKey(env.SIGN_IN_KEY), google: google.observe?.(tally.google) ?? google, returnTo: null });
-        await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);
+        await scheduledMailCheck(store, connections, at, tally.schedule);
       } catch {
         // The failure's details could hold what was read.
       } finally {

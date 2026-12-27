@@ -71,7 +71,9 @@ For each request:
 
    The return is outside the rule for a capture device, on purpose. That rule's boundary is an operation's address (step 5) and the agent connection (step 4). The return is a browser's route: it never reads an `Authorization` header, so it answers a request the same whoever sends it, one that carries a capture device's token, or an agent's, included, and it refuses no request as a device. What protects it is what protected it before there were devices: the pending state its start made, and Google's own proof.
 
-9. **The schedule.** The settings file's one trigger wakes the program every five minutes. The scheduled handler opens storage, lets [effects](../effects/CONTEXT.md#mail-slice-3-prepared-replies) erase expired proposals and [kept Brief Reply edits](../effects/CONTEXT.md#kept-brief-reply-edits), and hands [sources](../sources/CONTEXT.md)' `scheduledMailCheck` the time the run was scheduled for. Sources decides from that time and the interval setting whether this run checks every mailbox, or only the ones whose look back is under way. This is Diligent's own work, outside the door and with no caller or level. The handler never starts or wakes an agent.
+9. **The schedule.** The settings file's one trigger wakes the program every five minutes. The scheduled handler opens storage, lets [effects](../effects/CONTEXT.md#mail-slice-3-prepared-replies) erase expired proposals and [kept Brief Reply edits](../effects/CONTEXT.md#kept-brief-reply-edits), and prunes expired [call words and staged parts](../sources/CONTEXT.md#calls-slice-v1-a-call-comes-in). It gives the [inbound text sweep](../sources/CONTEXT.md#texts-slice-s4--remove-expired-inbound-bodies) midnight UTC of the scheduled day. Each wake spends one statement on at most 100 bodies due by that midnight. The next wake can resume a partial sweep or retry a failed one. A failure in this statement leaves the mail check on the same wake.
+
+   `scheduledMailCheck` receives the scheduled time and uses it with the interval setting to decide whether to check every mailbox, or only those whose look back is under way. Its query budget includes the text sweep. The schedule does Diligent's own work outside the door with no caller or level. The handler never starts or wakes an agent.
 
 10. **Trial measurements.** The host emits one structured `trial_tallies` log at the end of an eligible invocation, including the failure paths. A streamed agent answer logs at stream completion or cancellation. A platform termination can prevent the line. On 2026-12-01, a custom request row observed on the trial carried the request's method, full address and path in Cloudflare metadata even with invocation logs off. Diligent writes no trial line for any request whose address has a query string. Those invocations are missing from the tallies, including Google's return and its `exchange` count.
 
@@ -107,6 +109,7 @@ For each request:
 | An operation is called only by a POST of JSON to its own address | `test/routes.test.ts`: "an operation is called with a POST of JSON" |
 | The database is the only binding, besides the two secrets, and the one trigger wakes the program every five minutes | `test/routes.test.ts`: "the database is the only thing the program is bound to" |
 | The scheduled handler runs the mail check for every connected mailbox as `diligent`, with no activity line, through the running program | [sources](../sources/CONTEXT.md)' `test/mail-ways.test.ts`: "the schedule checks every connected mailbox". Only this handler calls it: [sources](../sources/CONTEXT.md)' `test/mail-overlap.test.ts`, "only the host's scheduled handler calls" |
+| The schedule clears expired inbound SMS and MMS bodies in bounded batches across capture lines after upgrading an existing store | `test/text-retention.test.ts` |
 | Google's return is let past the other-site refusal on its own path and method only, and its address leaves the address bar | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "Google's return is let past" |
 | Every return, one that fails included, ends with that 303; a return with Google's error is refused before storage is opened or anything is sent to Google | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "every return ends with the 303", "a return that carries Google's error is refused before storage" |
 | A test install keeps no local record of a request's address: the tooling's own answer says its record is off, and an install started without the setting, on the same harness, keeps a return's address within five seconds. A request that arrives at another address follows no redirect | [connections](../connections/CONTEXT.md)' `test/connect.test.ts`: "the local runtime keeps no record", "a request that arrives at another address" |
@@ -124,7 +127,7 @@ For each request:
 
 ## Still to come in piece one (draft)
 
-Draft. The schedule runs the mail check, expires prepared replies and prunes expired [call words and staged parts](../sources/CONTEXT.md#calls-slice-v1-a-call-comes-in). The general `cleanup_run` and store clean-out are still on the [target map](../../map/target.md#the-parts).
+Draft. The general store clean-out is still on the [target map](../../map/target.md#the-parts).
 
 ### Open
 
