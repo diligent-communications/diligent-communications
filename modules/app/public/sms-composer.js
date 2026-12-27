@@ -63,8 +63,21 @@ export function mountSmsComposer(slot, {
     error: savedChoice < 0 ? 'The saved recipient or sending line changed. Review the current choices.' : '',
   };
   // Cancel can reconcile independently while an earlier approval is uncertain.
-  const pending = unresolved.get(key) ?? { approval: null, cancel: null };
+  const pending = unresolved.get(key) ?? { approval: null, cancel: null, cancelIds: Object.create(null) };
+  pending.cancelIds ??= Object.create(null);
   const hasPending = () => pending.approval !== null || pending.cancel !== null;
+  const prunePending = () => {
+    if (!hasPending() && Object.keys(pending.cancelIds).length === 0 && unresolved.get(key) === pending) {
+      unresolved.delete(key);
+    }
+  };
+  const syncCancelId = (intent, status) => {
+    if (!intent || !Object.hasOwn(pending.cancelIds, intent)) return;
+    if (status?.result === 'not_found' || (status?.result === 'found' && status.can_cancel !== true)) {
+      delete pending.cancelIds[intent];
+      prunePending();
+    }
+  };
   let serverLatest = null;
   let originChecked = false;
   let active = true;
@@ -146,16 +159,25 @@ export function mountSmsComposer(slot, {
 
   async function readStatus(intent) {
     const answer = await run('text_send_status', { intent });
-    return verified(answer, intent) || answer?.result === 'not_found' ? answer : null;
+    if (!live()) return null;
+    const checked = verified(answer, intent) || answer?.result === 'not_found' ? answer : null;
+    if (checked !== null) syncCancelId(intent, checked);
+    return checked;
   }
 
   async function refreshOrigin({ exact = null, initial } = {}) {
     if (!live()) return false;
     const origin = initial ?? await run('text_draft_get', { key });
     if (!live() || !['found', 'not_found'].includes(origin?.result)) return false;
+    const keepCancelId = origin.blocker?.intent ?? pending.cancel?.intent;
+    for (const id of Object.keys(pending.cancelIds)) {
+      if (id !== keepCancelId) delete pending.cancelIds[id];
+    }
+    prunePending();
     const intent = origin.blocker?.intent ?? exact?.intent ?? origin.latest?.intent ?? serverLatest?.intent;
+    const staleBlocker = exact?.intent === intent && blocking(exact) && origin.blocker?.intent !== intent;
     if (intent !== undefined) {
-      const status = exact?.intent === intent ? exact : await readStatus(intent);
+      const status = exact?.intent === intent && !staleBlocker ? exact : await readStatus(intent);
       if (!live() || !status || status.result !== 'found') return false;
       serverLatest = status;
     }
@@ -195,20 +217,28 @@ export function mountSmsComposer(slot, {
 
   async function reconcilePending(channel, resolveApproval = false) {
     const write = pending[channel];
-    const current = () => live() && pending[channel] === write;
-    if (!resolveApproval && write.cancelReply) await write.cancelReply;
-    if (!current()) return '';
+    const current = () => live() && unresolved.get(key) === pending && pending[channel] === write;
+    const settledBeforeRead = write.result !== undefined;
     let exact = await readStatus(write.intent);
     if (!current()) return '';
     rememberExact(write, exact);
     let refreshed = await refreshOrigin({ exact: exact?.result === 'found' ? exact : null });
     if (!current()) return '';
+    if (serverLatest?.intent === write.intent) exact = serverLatest;
     const approval = channel === 'approval';
+    if (!approval && !settledBeforeRead && write.result !== undefined && exact?.result === 'found' && exact.can_cancel) {
+      exact = await readStatus(write.intent);
+      if (!current()) return '';
+      rememberExact(write, exact);
+      refreshed = await refreshOrigin({ exact: exact?.result === 'found' ? exact : null });
+      if (!current()) return '';
+      if (serverLatest?.intent === write.intent) exact = serverLatest;
+    }
     const accepted = write.kind === 'text_send' ? 'accepted' : 'approved';
     let refusal = approval ? approvalRefusals.get(write.result)
       : write.result === 'not_found' ? 'No saved text matched.' : undefined;
     let committed = approval ? write.result === accepted && exact?.result === 'found'
-      : exact?.result === 'found' && (write.result !== undefined || !exact.can_cancel);
+      : exact?.result === 'found';
     if (approval && resolveApproval && !refusal && !committed) {
       const recovered = await run('text_send_resolve', { approval: write.kind, approval_id: write.requestId,
         intent: write.intent, key, version: write.version, digest: write.digest });
@@ -230,8 +260,9 @@ export function mountSmsComposer(slot, {
       if (!current()) return '';
     }
     if (!refreshed || !(committed || refusal)) return CHECK_AGAIN;
+    if (!approval && refusal) delete pending.cancelIds[write.intent];
     pending[channel] = null;
-    if (!hasPending() && unresolved.get(key) === pending) unresolved.delete(key);
+    prunePending();
     return committed ? '' : refusal;
   }
 
@@ -243,17 +274,44 @@ export function mountSmsComposer(slot, {
     };
     unresolved.set(key, pending);
     sync();
-    const reply = run(kind, input).then((answer) => { write.result = answer?.result; });
-    if (channel === 'cancel') write.cancelReply = reply;
-    await reply;
-    if (!live() || pending[channel] !== write) return;
-    const finish = async () => {
-      const error = await reconcilePending(channel);
-      if (live()) draftState.error = error;
-    };
-    if (channel === 'cancel') await finish();
-    else if (busy) recheck = true;
-    else await act(finish)();
+    const answer = await run(kind, input);
+    if (unresolved.get(key) === pending && pending[channel] === write) write.result = answer?.result;
+    if (!live() || unresolved.get(key) !== pending) return;
+    if (pending[channel] === write) {
+      const finish = async () => {
+        if (unresolved.get(key) !== pending || pending[channel] !== write) return;
+        const error = await reconcilePending(channel);
+        if (live()) draftState.error = error;
+      };
+      if (busy) recheck = true;
+      else await act(finish)();
+      return;
+    }
+    if (
+      channel === 'cancel' &&
+      pending.cancel === null &&
+      (answer?.result === 'cancelled' || answer?.result === 'found') &&
+      (answer.intent === undefined || answer.intent === write.intent) &&
+      pending.cancelIds[write.intent] === write.requestId &&
+      serverLatest?.intent === write.intent &&
+      blocking(serverLatest)
+    ) {
+      const refresh = async () => {
+        if (!live() || unresolved.get(key) !== pending || pending.cancel !== null ||
+            pending.cancelIds[write.intent] !== write.requestId || serverLatest?.intent !== write.intent) return;
+        originChecked = false;
+        const exact = await readStatus(write.intent);
+        if (!live() || pending.cancel !== null || (unresolved.has(key) && unresolved.get(key) !== pending)) return;
+        if (exact?.result === 'found') serverLatest = exact;
+        if (!(await refreshOrigin({ exact: exact?.result === 'found' ? exact : null })) && live()) {
+          draftState.error = CHECK_AGAIN;
+        } else if (live()) {
+          draftState.error = '';
+        }
+      };
+      if (busy) recheck = true;
+      else await act(refresh)();
+    }
   }
 
   async function save() {
@@ -309,11 +367,13 @@ export function mountSmsComposer(slot, {
   });
   const checkButton = button(controls, 'Check send status', () => reconcile(true));
   const cancelButton = button(controls, 'Cancel queued text', async () => {
-    if (pending.cancel !== null) await reconcile();
-    if (!live() || pending.cancel !== null || serverLatest?.can_cancel !== true) return;
+    if (!live() || busy || pending.cancel !== null || serverLatest?.can_cancel !== true) return;
     const { intent } = serverLatest;
-    await submit('text_send_cancel', { intent, request_id: crypto.randomUUID() }, intent);
-  });
+    const request_id = Object.hasOwn(pending.cancelIds, intent)
+      ? pending.cancelIds[intent]
+      : (pending.cancelIds[intent] = crypto.randomUUID());
+    await submit('text_send_cancel', { intent, request_id }, intent);
+  }, true);
   const originalButton = button(controls, 'Open original', async () => {
     if (!serverLatest) return;
     const { intent } = serverLatest;
@@ -391,7 +451,8 @@ export function mountSmsComposer(slot, {
     checkButton.hidden = serverLatest === null && !hasPending() && originChecked;
     cancelButton.hidden = serverLatest?.can_cancel !== true;
     originalButton.hidden = serverLatest === null;
-    checkButton.disabled = cancelButton.disabled = originalButton.disabled = busy;
+    checkButton.disabled = originalButton.disabled = busy;
+    cancelButton.disabled = busy || pending.cancel !== null;
   }
 
   function destroy() {
