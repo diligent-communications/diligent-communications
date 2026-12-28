@@ -4,6 +4,7 @@
 // sends to a real mailbox: the pretend Gmail is a function in this process.
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Write } from '../../../contracts/operation.ts';
@@ -12,7 +13,7 @@ import { GMAIL_MESSAGE_ID } from '../../connections/src/google.ts';
 import type { GmailBehaviour, PretendMailbox, SeenRequest } from '../../connections/test/helpers/pretend-gmail.ts';
 import { PART_TABLES } from '../../host/src/parts.ts';
 import { trialTallies } from '../../host/src/trial-tallies.ts';
-import { REPOSITORY } from '../../host/test/helpers/local-install.ts';
+import { REPOSITORY, startInstall } from '../../host/test/helpers/local-install.ts';
 import { scheduledMailCheck } from '../../sources/src/mail-check.ts';
 import { mailSetUp, newSub, nobody, sorter, you } from '../../sources/test/helpers/mail-install.ts';
 import type { MailSetup } from '../../sources/test/helpers/mail-install.ts';
@@ -2499,6 +2500,47 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   assert.deepEqual([open.box.sent.length, waiting.box.sent.length], [0, 0]);
   assert.equal(waiting.box.drafts.size, 1);
   assert.deepEqual(await rows(waiting), []);
+
+  // Observe the real handler's mail check with its own empty local database.
+  const install = await startInstall();
+  t.after(() => install.close());
+  const workerUrl = new URL('../../host/src/worker.ts?observe-scheduled-mail', import.meta.url);
+  const tallyUrl = new URL('../../host/src/trial-tallies.ts', import.meta.url);
+  const probeUrl = 'data:text/javascript,' + encodeURIComponent(`
+    import { trialTallies as makeTallies } from ${JSON.stringify(tallyUrl.href)};
+    export const tallies = [];
+    export const mailChecks = [];
+    export function trialTallies(trigger) {
+      const tally = makeTallies(trigger);
+      tallies.push({ trigger, schedule: tally.schedule });
+      return tally;
+    }
+    export async function scheduledMailCheck(_store, _connections, at, schedule) {
+      mailChecks.push({ time: at.getTime(), schedule });
+      return [];
+    }
+  `);
+  const { tallies: handlerTallies, mailChecks } = await import(probeUrl) as {
+    tallies: { trigger: string; schedule: unknown }[];
+    mailChecks: { time: number; schedule: unknown }[];
+  };
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const observed = context.parentURL === workerUrl.href &&
+        (specifier === '../../sources/src/mail-check.ts' || specifier === './trial-tallies.ts');
+      return next(observed ? probeUrl : specifier, context);
+    },
+  });
+  const { program } = await import(workerUrl.href).finally(() => hooks.deregister()) as typeof import('../../host/src/worker.ts');
+  const handler = program(() => { throw new Error('A scheduled wake has no reader'); });
+  const scheduledTime = Date.parse('2026-12-01T10:05:00.037Z');
+  const DB = await install.database() as unknown as D1Database;
+  await handler.scheduled!({ scheduledTime, cron: '*/5 * * * *', noRetry() {} }, { DB, SETUP_CODE: '', SIGN_IN_KEY: '' }, {} as ExecutionContext);
+  // Check the snapshot after the handler returns so its catch cannot hide a failure.
+  assert.equal(mailChecks.length, 1, 'one scheduled mail check');
+  assert.equal(mailChecks[0]!.time, scheduledTime, 'mail received the original scheduled time in milliseconds');
+  assert.deepEqual(handlerTallies.map(({ trigger }) => trigger), ['schedule']);
+  assert.strictEqual(mailChecks[0]!.schedule, handlerTallies[0]!.schedule, 'mail received the original schedule tally callback');
 
   // In the code: the schedule runs the mail check and nothing of effects, the
   // settings file names no queue, and effects holds no timer and no loop
