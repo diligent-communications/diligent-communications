@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { madeUp, newFolder, REPOSITORY, startInstall } from '../../host/test/helpers/local-install.ts';
+import { madeUp, newFolder, REPOSITORY, sendHere, startInstall } from '../../host/test/helpers/local-install.ts';
 import { northbank } from './fixtures/northbank.ts';
 import { seedNorthbank } from './try-diligent.ts';
 
@@ -65,10 +65,9 @@ async function openChrome(t: TestContext, executable: string, paused: (event: Pa
     const active = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
     return Number(active.split('\n')[0]);
   });
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`, {
-    redirect: 'error', signal: AbortSignal.timeout(timeout),
-  })).json() as
-    { type: string; webSocketDebuggerUrl: string }[];
+  const response = await sendHere(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(timeout) });
+  assert.ok(response.ok, `Chromium's page list returned HTTP ${response.status}`);
+  const pages = await response.json() as { type: string; webSocketDebuggerUrl: string }[];
   const page = pages.find(({ type }) => type === 'page');
   assert.ok(page, 'Chromium opened a page');
   assert.equal(new URL(page.webSocketDebuggerUrl).origin, `ws://127.0.0.1:${port}`);
