@@ -38,6 +38,7 @@ async function openChrome(t: TestContext, executable: string, paused: (event: Pa
   const browser = spawn(executable, [
     '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--disable-features=MediaRouter',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
   ], { stdio: 'ignore', windowsHide: true });
   let launchError: Error | undefined;
