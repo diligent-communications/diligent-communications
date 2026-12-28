@@ -353,16 +353,24 @@ for (const readAgain of [true, false]) {
     cutoff.setUTCHours(0, 0, 0, 0);
     await f.setExpiry(id, cutoff.toISOString());
     async function scrub() {
-      const words = () => f.db('SELECT * FROM sources_words WHERE message = ?', id).all<{ words: string }>();
-      const message = () => f.db('SELECT * FROM sources_messages WHERE id = ?', id).all();
-      const beforeWords = (await words()).results;
-      assert.equal(beforeWords[0]?.words, marker.words);
+      async function rows(sql: string, ...values: unknown[]) {
+        const result = await f.db(sql, ...values).all<Record<string, unknown>>();
+        assert.ok('success' in result && result.success === true, sql);
+        return result.results;
+      }
+      const words = () => rows('SELECT * FROM sources_words WHERE message = ?', id);
+      const message = () => rows('SELECT * FROM sources_messages WHERE id = ?', id);
+      const offer = () => rows('SELECT * FROM sorting_offers WHERE run = ? AND message = ?', run, id);
+      const beforeWords = await words();
       const beforeMessage = await message();
-      const beforeOffer = await f.offers(run, id);
+      const beforeOffer = await offer();
+      assert.deepEqual(beforeWords.map((row) => [row.message, row.words]), [[id, marker.words]]);
+      assert.deepEqual(beforeMessage.map((row) => row.id), [id]);
+      assert.deepEqual(beforeOffer.map((row) => [row.run, row.message]), [[run, id]]);
       await f.install.scheduled(cutoff);
-      assert.deepEqual((await words()).results, beforeWords.map((row) => ({ ...row, words: '' })));
+      assert.deepEqual(await words(), beforeWords.map((row) => ({ ...row, words: '' })));
       assert.deepEqual(await message(), beforeMessage);
-      assert.deepEqual(await f.offers(run, id), beforeOffer);
+      assert.deepEqual(await offer(), beforeOffer);
     }
     if (!readAgain) await scrub();
     // A text's quote keeps the limit of 300, however short the text is.
