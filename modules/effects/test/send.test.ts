@@ -2507,6 +2507,10 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   const worker = await code('modules/host/src/worker.ts');
   const scheduled = worker.slice(worker.indexOf('async scheduled('), worker.indexOf('export default'));
   assert.match(scheduled, /^[ \t]*const at = new Date\(controller\.scheduledTime\);$/m);
+  // Text retention rounds its own copy to midnight. Mail uses the scheduled time.
+  assert.match(scheduled, /^[ \t]*const textCutoff = new Date\(at\);\n[ \t]*textCutoff\.setUTCHours\(0, 0, 0, 0\);$/m);
+  assert.match(scheduled, /^[ \t]*await pruneInboundTexts\(store, textCutoff\);$/m);
+  assert.doesNotMatch(scheduled, /\bat\s*\.\s*set[A-Z]\w*\s*\(/);
   assert.match(scheduled, /^[ \t]*await scheduledMailCheck\(store, connections, at, tally\.schedule\);$/m);
   assert.doesNotMatch(scheduled, /door|partsWork|effects|mail_send|sendWork/);
   assert.doesNotMatch(worker, /\bqueue\s*\(|alarm\s*\(/);
