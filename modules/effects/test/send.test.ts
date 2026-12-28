@@ -2506,7 +2506,8 @@ test('nothing on the server sends by itself: the schedule, a start-up, a mail ch
   const code = async (file: string) => (await readFile(path.join(REPOSITORY, file), 'utf8')).split(/\r?\n/).filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
   const worker = await code('modules/host/src/worker.ts');
   const scheduled = worker.slice(worker.indexOf('async scheduled('), worker.indexOf('export default'));
-  assert.ok(scheduled.includes('await scheduledMailCheck(store, connections, new Date(controller.scheduledTime), tally.schedule);'));
+  assert.match(scheduled, /^[ \t]*const at = new Date\(controller\.scheduledTime\);$/m);
+  assert.match(scheduled, /^[ \t]*await scheduledMailCheck\(store, connections, at, tally\.schedule\);$/m);
   assert.doesNotMatch(scheduled, /door|partsWork|effects|mail_send|sendWork/);
   assert.doesNotMatch(worker, /\bqueue\s*\(|alarm\s*\(/);
   // The one piece of work the entry lets run on after its answer is the
