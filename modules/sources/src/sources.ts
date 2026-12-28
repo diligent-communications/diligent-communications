@@ -9,7 +9,7 @@ import type { Store, Tables } from '../../store/src/store.ts';
 import { callSteps, callV2Steps, directVoicemailSteps } from './call-add.ts';
 import { captureHealthSteps } from './capture-health.ts';
 import { linesStep } from './lines.ts';
-import { textSteps } from './text-add.ts';
+import { inboundTextExpiryStep, textSteps } from './text-add.ts';
 
 // The list of source messages. A row has a column for each field of a source
 // message and no other, so it has nowhere to put a subject, a sender or a
@@ -108,6 +108,7 @@ export const sourcesTables: Tables = {
     ...callSteps,
     ...callV2Steps,
     ...directVoicemailSteps,
+    inboundTextExpiryStep,
   ],
 };
 

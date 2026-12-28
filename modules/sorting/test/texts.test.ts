@@ -326,7 +326,7 @@ test('Source and the first offer use the actual final guard across expiry, inclu
 });
 
 for (const readAgain of [true, false]) {
-  test(`a first offer survives expiry ${readAgain ? 'with' : 'without'} another read and can still be recorded`, async (t) => {
+  test(`a first offer survives expiry and scheduled cleanup ${readAgain ? 'after' : 'before'} recording`, async (t) => {
     const f = await fixture(t);
     const old = epoch(Date.now() - 365 * 86_400_000 + 3_600_000);
     const fields = f.input({ happened_at: old });
@@ -348,11 +348,31 @@ for (const readAgain of [true, false]) {
       afterExpiry.push((await f.source(id, { 'x-fixture-id': crypto.randomUUID(), ...atExpiry })).answer);
       assert.equal(afterExpiry.at(-1)?.result, 'gone');
       afterExpiry.push(next);
-    } else {
-      // The normal recording call reads no expiry clock. Make the text
-      // expired even without an instrumented hand-over or Source call.
-      await f.setExpiry(id, epoch(Date.now() - 60_000));
     }
+    const cutoff = new Date();
+    cutoff.setUTCHours(0, 0, 0, 0);
+    await f.setExpiry(id, cutoff.toISOString());
+    async function scrub() {
+      async function rows(sql: string, ...values: unknown[]) {
+        const result = await f.db(sql, ...values).all<Record<string, unknown>>();
+        assert.ok('success' in result && result.success === true, sql);
+        return result.results;
+      }
+      const words = () => rows('SELECT * FROM sources_words WHERE message = ?', id);
+      const message = () => rows('SELECT * FROM sources_messages WHERE id = ?', id);
+      const offer = () => rows('SELECT * FROM sorting_offers WHERE run = ? AND message = ?', run, id);
+      const beforeWords = await words();
+      const beforeMessage = await message();
+      const beforeOffer = await offer();
+      assert.deepEqual(beforeWords.map((row) => [row.message, row.words]), [[id, marker.words]]);
+      assert.deepEqual(beforeMessage.map((row) => row.id), [id]);
+      assert.deepEqual(beforeOffer.map((row) => [row.run, row.message]), [[run, id]]);
+      await f.install.scheduled(cutoff);
+      assert.deepEqual(await words(), beforeWords.map((row) => ({ ...row, words: '' })));
+      assert.deepEqual(await message(), beforeMessage);
+      assert.deepEqual(await offer(), beforeOffer);
+    }
+    if (!readAgain) await scrub();
     // A text's quote keeps the limit of 300, however short the text is.
     const quote = 'Fixture agent quote retained '.padEnd(300, 'x');
     const summary = 'Fixture agent summary retained';
@@ -360,14 +380,30 @@ for (const readAgain of [true, false]) {
     assert.equal((await f.sorter.call('sort_record', linking)).result, 'invalid_input');
     const over = await f.sorter.call('sort_record', { ...linking, quote: `${quote}x` });
     assert.deepEqual([over.result, over.field, over.limit], ['too_long', 'quote', 300]);
-    const record = await f.sorter.call('sort_record', { ...linking, quote });
+    const recordInput = { ...linking, quote, request_id: crypto.randomUUID() };
+    const record = await f.sorter.call('sort_record', recordInput);
     assert.equal(record.result, 'recorded', record.description);
-    const matter = await f.person.call('matter_get', { matter: (record.matter as { id: string }).id });
+    const getMatter = () => f.person.call('matter_get', { matter: (record.matter as { id: string }).id });
+    const matter = await getMatter();
     assert.equal(matter.result, 'matter');
     assert.match(JSON.stringify(matter), /"reachable":"gone"/);
     assert.match(JSON.stringify(matter), new RegExp(quote));
     assert.match(JSON.stringify(matter), new RegExp(summary));
-    await f.setExpiry(id, epoch(Date.now() - 60_000));
+    if (readAgain) {
+      async function bodyCopies() {
+        const tables = (await f.db("SELECT name FROM sqlite_schema WHERE type = 'table'").all<{ name: string }>()).results;
+        const matches = await Promise.all(tables.map(async ({ name }) => {
+          const rows = await f.db(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all();
+          return JSON.stringify(rows.results).includes('QWWX') ? name : null;
+        }));
+        return matches.filter((name) => name !== null);
+      }
+      assert.deepEqual(await bodyCopies(), ['sources_words']);
+      await scrub();
+      assert.deepEqual(await bodyCopies(), []);
+      assert.deepEqual(await getMatter(), matter);
+      assert.deepEqual(await f.sorter.call('sort_record', recordInput), record);
+    }
     const send = async (more: Record<string, unknown>) => (await post(f.install, 'text_add', { ...fields, ...more }, bearer(f.paired.token))).answer;
     const replay = await send({});
     const newTime = await send({ request_id: crypto.randomUUID(), happened_at: now() });

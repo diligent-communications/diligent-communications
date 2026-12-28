@@ -89,7 +89,7 @@ test('the host upgrades a retained voicemail without marking its historical inta
   assert.deepEqual({ message: call.message, provider_id: call.provider_id, revision: call.revision, words: call.words },
     { message, provider_id, revision: 1, words });
   assert.deepEqual(await store.rows("SELECT step FROM store_upgrades WHERE part = 'sources' AND step > 35 ORDER BY step"),
-    [{ step: 36 }, { step: 37 }, { step: 38 }]);
+    [{ step: 36 }, { step: 37 }, { step: 38 }, { step: 39 }]);
 });
 
 test('the first canonical landing determines proof without changing provider, request or exact-replay identity', async (t) => {

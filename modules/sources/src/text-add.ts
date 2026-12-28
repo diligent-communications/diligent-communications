@@ -25,6 +25,23 @@ const oldest = (from: string) => time(from, `, '-${TEXT_KEEP_DAYS} days'`);
 const newest = (from: string) => time(from, `, '+${MINUTES_AHEAD} minutes'`);
 const expiry = (from: string) => time(from, `, '+${TEXT_KEEP_DAYS} days'`);
 
+// Text intake leaves words_by empty. A call with words always names a producer.
+const INBOUND_TEXT_BODY = "direction = 'in' AND words_by = '' AND words <> ''";
+export const inboundTextExpiryStep =
+  `CREATE INDEX sources_inbound_text_expiry ON sources_words (remove_after, message) WHERE ${INBOUND_TEXT_BODY}`;
+
+export async function pruneInboundTexts(store: Store, cutoff: Date): Promise<void> {
+  await store.landOne({
+    sql: `UPDATE sources_words SET words = '' WHERE message IN (
+      SELECT w.message FROM sources_words AS w WHERE ${INBOUND_TEXT_BODY}
+        AND w.remove_after <= min(?, ${NOW})
+        AND EXISTS (SELECT 1 FROM sources_messages AS m WHERE m.id = w.message AND m.kind = 'text')
+      ORDER BY w.remove_after, w.message LIMIT 100
+    )`,
+    values: [cutoff.toISOString()],
+  });
+}
+
 export const textSteps = [
   `CREATE TABLE sources_words (
     message TEXT PRIMARY KEY REFERENCES sources_messages(id),

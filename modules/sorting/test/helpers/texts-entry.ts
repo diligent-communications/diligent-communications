@@ -101,4 +101,5 @@ export default {
     } as unknown as D1Database;
     return inner.fetch!(request, { ...env, DB }, ctx);
   },
+  scheduled(controller, env, ctx) { return inner.scheduled!(controller, env, ctx); },
 } satisfies ExportedHandler<Env>;

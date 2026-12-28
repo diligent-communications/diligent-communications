@@ -1390,6 +1390,7 @@ test('outside the door, a landing is made only at the points listed in the contr
   // a copy. The original owner claim path stays separate. Send also marks the
   // start of a withdrawal and Gmail's confirmation of its delete.
   // The schedule separately closes and scrubs expired hosted SMS payloads.
+  // Sources clears expired inbound text bodies in its own scheduled landing.
   assert.deepEqual(found, [
     'access/src/access.ts: landOne',
     'connections/src/connections.ts: landOne',
@@ -1439,6 +1440,7 @@ test('outside the door, a landing is made only at the points listed in the contr
     'sources/src/mail-check.ts: landOne',
     'sources/src/mail-check.ts: land',
     'sources/src/mail-check.ts: landOne',
+    'sources/src/text-add.ts: landOne',
   ]);
 });
 

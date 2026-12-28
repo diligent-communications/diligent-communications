@@ -57,7 +57,7 @@ Press **Ctrl+C** to stop, or let the server stop on its own one hour after the s
 
 - Open a follow-up, edit its details, mark it Done, or move it to Waiting. The Brief has filters, groups and saved column layouts.
 - Local tests cover Gmail, text conversations, and importing call and voicemail transcripts. A linked source may show a message or transcript, depending on what is available. Sending SMS and a Contacts directory are future work.
-- The server reads received Gmail bodies on demand without storing them. It saves follow-up details, source references and short quotes. Access to captured texts and call or voicemail transcripts expires after up to 365 days. The scheduled cleanup prunes expired call content. Expired text content can remain stored. The browser can show locally cached mail for up to 24 hours after reading it and clears the cache at sign-out. See the [target retention policy](map/target.md#what-is-stored-and-for-how-long).
+- The server reads received Gmail bodies on demand without storing them. It saves follow-up details, source references and short quotes. Access to captured texts and call or voicemail transcripts expires after up to 365 days. The schedule prunes expired call content and clears expired inbound SMS and MMS bodies in batches, keeping the text links and capture metadata. The browser can show locally cached mail for up to 24 hours after reading it and clears the cache at sign-out. See the [target retention policy](map/target.md#what-is-stored-and-for-how-long).
 
 ## Where it's going
 
